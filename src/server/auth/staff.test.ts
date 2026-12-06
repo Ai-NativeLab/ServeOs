@@ -4,11 +4,15 @@ import { db } from "@/db/client";
 import { tenants } from "@/server/tenancy/schema";
 import { users, sessions, roles, userRoles } from "./schema";
 import { createSession } from "./session";
-import { createStaff, listStaff, setStaffRole, deactivateStaff } from "./staff";
+import { createStaff, listStaff, setStaffRole, deactivateStaff, assignableStaffRoles } from "./staff";
 import { StaffContactTakenError } from "./errors";
+import { loadUserRoleKeys } from "./current-user";
+import { can } from "@/server/rbac/authorize";
+import { CapabilityNotEnabledError } from "@/server/verticals";
+import type { VerticalId } from "@/server/verticals";
 
-async function makeTenant(slug: string) {
-  const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG" }).returning();
+async function makeTenant(slug: string, vertical: VerticalId = "restaurant") {
+  const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG", vertical }).returning();
   return t;
 }
 
@@ -81,5 +85,42 @@ describe("staff management", () => {
     const staff = await listStaff(t.id);
     expect(staff).toHaveLength(1);
     expect(staff[0].name).toBe("Nour");
+  });
+
+  it("refuses to appoint a pharmacist where the vertical has no pharmacist review", async () => {
+    const t = await makeTenant("staff-rx-restaurant", "restaurant");
+    await expect(
+      createStaff(t.id, { name: "Hana", email: "hana@roma.com", password: "pass1234", roleKey: "pharmacist" }),
+    ).rejects.toBeInstanceOf(CapabilityNotEnabledError);
+    expect(await listStaff(t.id)).toHaveLength(0);
+  });
+
+  it("appoints a pharmacist in a pharmacy, under a role named for what it is, holding rx:review", async () => {
+    const t = await makeTenant("staff-rx-pharmacy", "pharmacy");
+    const user = await createStaff(t.id, { name: "Hana", email: "hana@seha.com", password: "pass1234", roleKey: "pharmacist" });
+
+    expect(await listStaff(t.id)).toMatchObject([{ id: user.id, roleKey: "pharmacist" }]);
+    const [role] = await db.select().from(roles).where(eq(roles.tenantId, t.id));
+    expect(role).toMatchObject({ key: "pharmacist", name: "Pharmacist" });
+
+    const roleKeys = await loadUserRoleKeys(user.id);
+    expect(can(roleKeys, "rx:review")).toBe(true);
+    // Nothing administrative rides along with the appointment.
+    expect(can(roleKeys, "staff:invite")).toBe(false);
+    expect(can(roleKeys, "inventory:manage")).toBe(false);
+  });
+
+  it("offers the pharmacist role only to verticals that review prescriptions", () => {
+    expect(assignableStaffRoles("pharmacy")).toEqual(["manager", "staff", "pharmacist"]);
+    for (const vertical of ["restaurant", "retail", "timber"] as const) {
+      expect(assignableStaffRoles(vertical), vertical).toEqual(["manager", "staff"]);
+    }
+  });
+
+  it("leaves a staff member's role untouched when a pharmacist promotion is refused", async () => {
+    const t = await makeTenant("staff-rx-promote-refused", "retail");
+    const user = await createStaff(t.id, { name: "Omar", email: "omar@shop.com", password: "pass1234", roleKey: "staff" });
+    await expect(setStaffRole(t.id, user.id, "pharmacist")).rejects.toBeInstanceOf(CapabilityNotEnabledError);
+    expect(await listStaff(t.id)).toMatchObject([{ id: user.id, roleKey: "staff" }]);
   });
 });

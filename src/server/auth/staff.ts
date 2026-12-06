@@ -8,8 +8,14 @@ import { hashPassword } from "./password";
 import { emailMatches, normalizeEmail } from "./email";
 import { StaffContactTakenError } from "./errors";
 import { getOrCreateRole } from "./roles";
+import { tenants } from "@/server/tenancy/schema";
+import { getCapabilities, requireCapability, type VerticalId } from "@/server/verticals";
 
-export type StaffRoleKey = "manager" | "staff";
+export type StaffRoleKey = "manager" | "staff" | "pharmacist";
+/** The name a role is created under and shown as on the staff screen. */
+export const STAFF_ROLE_LABELS: Record<StaffRoleKey, string> = {
+  manager: "Manager", staff: "Staff", pharmacist: "Pharmacist",
+};
 export type StaffMember = {
   id: string; name: string; email: string | null; phone: string | null; status: string; roleKey: StaffRoleKey;
 };
@@ -17,8 +23,35 @@ export type CreateStaffInput = { name: string; email?: string; phone?: string; p
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-function getOrCreateTenantRole(tx: Tx, tenantId: string, key: StaffRoleKey): Promise<{ id: string }> {
-  return getOrCreateRole(tx, tenantId, key, key === "manager" ? "Manager" : "Staff");
+/** Reads a posted role, falling back to the least-privileged one for anything unrecognised. */
+export function parseStaffRoleKey(raw: unknown): StaffRoleKey {
+  return typeof raw === "string" && Object.hasOwn(STAFF_ROLE_LABELS, raw) ? (raw as StaffRoleKey) : "staff";
+}
+
+/**
+ * The roles an owner or manager may hand out, in the order the staff screen
+ * lists them. A pharmacist exists to sign off prescriptions, so the role is
+ * only on offer where the vertical gates orders on that review.
+ */
+export function assignableStaffRoles(vertical: VerticalId): StaffRoleKey[] {
+  return getCapabilities(vertical).pharmacistReview ? ["manager", "staff", "pharmacist"] : ["manager", "staff"];
+}
+
+/**
+ * Enforces the same rule in the service, because the dashboard dropdown is not
+ * a boundary: a hand-built form post would otherwise mint a pharmacist in a
+ * restaurant.
+ */
+async function assertRoleAssignable(tx: Tx, tenantId: string, key: StaffRoleKey): Promise<void> {
+  if (key !== "pharmacist") return;
+  const [tenant] = await tx.select({ vertical: tenants.vertical }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  if (!tenant) throw new Error("Tenant not found");
+  requireCapability(tenant.vertical as VerticalId, "pharmacistReview");
+}
+
+async function getOrCreateTenantRole(tx: Tx, tenantId: string, key: StaffRoleKey): Promise<{ id: string }> {
+  await assertRoleAssignable(tx, tenantId, key);
+  return getOrCreateRole(tx, tenantId, key, STAFF_ROLE_LABELS[key]);
 }
 
 export async function listStaff(tenantId: string): Promise<StaffMember[]> {
