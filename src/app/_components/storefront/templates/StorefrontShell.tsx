@@ -12,6 +12,7 @@ import { StorefrontFooter } from "../StorefrontFooter";
 import { BranchSelector } from "@/app/_components/BranchSelector";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
+import { createI18n, type Locale } from "@/lib/i18n";
 
 export type StorefrontTemplateProps = {
   tenant: Pick<Tenant, "name" | "logoUrl" | "coverImageUrl" | "tagline" | "cuisine" | "currency" | "primaryColor">;
@@ -32,6 +33,8 @@ export type StorefrontTemplateProps = {
   openLabel?: string | null;
   etaLabel?: string | null;
   minOrderLabel?: string | null;
+  /** The shopper's language (proxy `x-locale`). Defaults to English. */
+  locale?: Locale;
   /** Shop verticals inject their catalog UI here; undefined = restaurant menu. */
   catalog?: React.ReactNode;
 };
@@ -42,6 +45,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
     activeBranch, openState, paused, orderingEnabled, slug, popularIds,
     whatsappNumber, openLabel, etaLabel, minOrderLabel,
   } = props;
+  const { t, text } = createI18n(props.locale ?? "en");
 
   // The merchant's own colour wins when they picked one (with a foreground
   // chosen by contrast); otherwise the vertical's accent, exactly as before.
@@ -69,7 +73,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
         minOrderLabel={minOrderLabel}
       />
 
-      {openState && <OpenStateBanner state={openState} paused={paused} />}
+      {openState && <OpenStateBanner state={openState} paused={paused} t={t} />}
 
       {/* The design is phone-first; on desktop everything below the full-bleed
           hero lives in the same 1024px column the dashboard uses. */}
@@ -81,7 +85,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
           {banners.map((b) => (
             <a key={b.id} href={b.linkUrl ?? "#"} className="shrink-0">
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={b.imageUrl} alt={b.titleEn ?? ""} className="h-36 rounded-xl object-cover" />
+              <img src={b.imageUrl} alt={text(b.titleEn, b.titleAr)} className="h-36 rounded-xl object-cover" />
             </a>
           ))}
         </section>
@@ -119,6 +123,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
       <StorefrontFooter
         branch={activeBranch ?? branches[0] ?? null}
         whatsappNumber={config.showWhatsapp ? whatsappNumber : null}
+        t={t}
       />
     </main>
   );

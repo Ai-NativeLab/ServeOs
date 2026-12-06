@@ -23,6 +23,8 @@ import { ShopProductCard } from "./ShopProductCard";
 import { CartAnnouncer, quantityAnnouncement } from "@/app/_components/storefront/QuickAddControl";
 import { RetailProductSheet } from "./RetailProductSheet";
 import { filterCatalog } from "./shop-search";
+import { useI18n } from "@/lib/i18n/client";
+import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
   menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly,
@@ -35,6 +37,7 @@ export function ShopBrowser({
   branches: { id: string; name: string; open: boolean }[];
   currency: string;
 }) {
+  const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(null);
@@ -61,10 +64,12 @@ export function ShopBrowser({
       productId: p.id,
       variantId: v?.id,
       variantNameEn: v?.nameEn,
+      variantNameAr: v?.nameAr,
       nameEn: p.nameEn, nameAr: p.nameAr, quantity,
       unitPrice,
       selectedOptionIds: [],
       modifierSummaryEn: v?.nameEn ?? "", // CartDrawer renders this as the line summary
+      modifierSummaryAr: v ? v.nameAr?.trim() || v.nameEn : "",
       dimensions,
       requiresPrescription: p.requiresPrescription,
     }));
@@ -83,7 +88,7 @@ export function ShopBrowser({
       delta,
     );
     setCart(next);
-    setAnnouncement(quantityAnnouncement(p.nameEn, getSimpleProductQuantity(next, p.id, branchId)));
+    setAnnouncement(quantityAnnouncement(text(p.nameEn, p.nameAr), getSimpleProductQuantity(next, p.id, branchId), t));
   }
 
   const itemCount = cart.lines.reduce((s, l) => s + l.quantity, 0);
@@ -96,19 +101,19 @@ export function ShopBrowser({
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search products or brands…"
-          aria-label="Search products"
+          placeholder={t("shop.searchPlaceholder")}
+          aria-label={t("shop.searchAria")}
           className="w-full rounded-full border border-border bg-card px-4 py-2.5 text-base text-ink outline-none transition-colors focus:border-primary-ink/60 sm:text-sm"
         />
       </div>
 
       {visible.length === 0 && (
-        <p className="py-12 text-center text-sm text-muted-foreground">No products match “{query}”.</p>
+        <p className="py-12 text-center text-sm text-muted-foreground">{t("shop.noMatch", { query })}</p>
       )}
 
       {visible.map((cat) => (
         <div key={cat.id} id={`category-${cat.id}`} className="scroll-mt-32 py-6">
-          <SectionHeader eyebrow={cat.nameAr} title={cat.nameEn} count={cat.products.length} />
+          <SectionHeader {...categoryHeading(locale, cat)} count={cat.products.length} />
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
             {cat.products.map((p) => {
               const simpleQty = getSimpleProductQuantity(cart, p.id, branchId);

@@ -209,6 +209,30 @@
   border-radius: 100px;
 }
 
+/* Arabic storefront. Arabic is a joined script: letter-spacing pulls the
+   letters of a word apart, and the Latin mono face has no Arabic glyphs, so
+   the tracked, uppercase mono labels fall back to the Arabic sans untracked
+   (and a touch larger — 9px is below what Arabic stays legible at).
+   Scoped to the storefront surface so marketing, which sets its own Arabic
+   type, is untouched. */
+[dir="rtl"] body[data-surface="storefront"] .eyebrow,
+[dir="rtl"] body[data-surface="storefront"] .sf-badge,
+[dir="rtl"] body[data-surface="storefront"] .sf-badge-soft {
+  font-family: var(--font-plex-arabic), var(--font-sans);
+  letter-spacing: 0;
+}
+[dir="rtl"] body[data-surface="storefront"] .eyebrow { font-size: 12px; }
+[dir="rtl"] body[data-surface="storefront"] .sf-badge,
+[dir="rtl"] body[data-surface="storefront"] .sf-badge-soft { font-size: 11px; }
+/* Prices and headings keep their Latin faces for digits; Arabic currency
+   names and headings fall through to the Arabic sans rather than a system font. */
+[dir="rtl"] body[data-surface="storefront"] .font-display {
+  font-family: var(--font-bricolage), var(--font-plex-arabic), ui-sans-serif, sans-serif;
+}
+[dir="rtl"] body[data-surface="storefront"] .font-mono {
+  font-family: var(--font-jetbrains), var(--font-plex-arabic), ui-monospace, monospace;
+}
+
 /* Marketing hero: the docket re-enters when the trade changes, so the switch reads
    as the same card being re-filled rather than the page repainting. Motion-safe only. */
 @keyframes ticket-in {

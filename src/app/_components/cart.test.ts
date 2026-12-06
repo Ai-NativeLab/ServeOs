@@ -271,3 +271,25 @@ describe("changeSimpleProductQuantity", () => {
     expect(next.lines[1].variantId).toBeUndefined();
   });
 });
+
+describe("cart lines in the shopper's language", () => {
+  const line = { nameEn: "Diavola", nameAr: "ديافولا", modifierSummaryEn: "Large, Extra cheese", modifierSummaryAr: "كبير، جبنة إضافية" };
+
+  it("names the line in Arabic on an Arabic page", async () => {
+    const { lineName, lineSummary } = await import("./cart");
+    expect(lineName(line, "ar")).toBe("ديافولا");
+    expect(lineSummary(line, "ar")).toBe("كبير، جبنة إضافية");
+  });
+
+  it("names the line in English on an English page", async () => {
+    const { lineName, lineSummary } = await import("./cart");
+    expect(lineName(line, "en")).toBe("Diavola");
+    expect(lineSummary(line, "en")).toBe("Large, Extra cheese");
+  });
+
+  it("falls back to English for a line saved before Arabic summaries existed", async () => {
+    const { lineName, lineSummary } = await import("./cart");
+    expect(lineSummary({ modifierSummaryEn: "Large" }, "ar")).toBe("Large");
+    expect(lineName({ nameEn: "Diavola", nameAr: "" }, "ar")).toBe("Diavola");
+  });
+});

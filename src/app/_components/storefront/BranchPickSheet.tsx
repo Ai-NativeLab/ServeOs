@@ -1,5 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
+import { useI18n } from "@/lib/i18n/client";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 
 export function BranchPickSheet({
@@ -11,12 +12,13 @@ export function BranchPickSheet({
   productId: string | null;
 }) {
   const router = useRouter();
+  const { t } = useI18n();
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent>
+      <SheetContent closeLabel={t("common.close")}>
         <SheetHeader>
-          <SheetTitle>Choose a branch</SheetTitle>
-          <SheetDescription>Prices and availability can differ per branch.</SheetDescription>
+          <SheetTitle>{t("branch.choose")}</SheetTitle>
+          <SheetDescription>{t("branch.pricesDiffer")}</SheetDescription>
         </SheetHeader>
         <div className="mt-4 flex flex-col gap-2">
           {branches.map((b) => (
@@ -30,7 +32,7 @@ export function BranchPickSheet({
                 router.push(`?${params.toString()}`);
                 onOpenChange(false);
               }}
-              className="card-lift flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 text-left transition-colors hover:border-primary-ink"
+              className="card-lift flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 text-start transition-colors hover:border-primary-ink"
             >
               <span className="font-sans font-semibold text-ink">{b.name}</span>
               <span
@@ -39,7 +41,7 @@ export function BranchPickSheet({
                 }`}
               >
                 <span className={`size-1.5 rounded-full ${b.open ? "bg-status-ready" : "bg-muted-foreground"}`} />
-                {b.open ? "Open" : "Closed · pre-order"}
+                {b.open ? t("branch.open") : t("branch.closedPreorder")}
               </span>
             </button>
           ))}

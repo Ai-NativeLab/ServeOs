@@ -9,7 +9,7 @@ import { hasFeature } from "@/server/entitlements/service";
 import { getBranchOpenState, isBranchOrderableAt } from "@/server/branches/slots";
 import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { getPopularProductIds } from "@/server/catalog/popular";
-import { formatMoney } from "@/lib/money";
+import { createI18n } from "@/lib/i18n";
 import { selectStorefrontTemplate, getVerticalTerms, type VerticalId } from "@/server/verticals";
 import { redeemHandoff } from "@/server/whatsapp/handoff";
 import { HandoffCartSeed } from "./_components/storefront/HandoffCartSeed";
@@ -29,13 +29,15 @@ export default async function Home({
   const h = await headers();
   const surface = h.get("x-surface");
   const slug = h.get("x-tenant-slug");
+  const locale = h.get("x-locale") === "ar" ? "ar" : "en";
+  const { t, money } = createI18n(locale);
 
   if (surface === "storefront" && slug) {
     const tenant = await getRequestTenantBySlug(slug);
     if (!tenant) {
       return (
         <main className="grid min-h-screen place-items-center bg-background p-6">
-          <EmptyState title="Not found" />
+          <EmptyState title={t("common.notFound")} />
         </main>
       );
     }
@@ -43,7 +45,7 @@ export default async function Home({
       const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
       return (
         <main className="grid min-h-screen place-items-center bg-background p-6">
-          <EmptyState title={tenant.name} description={terms.gettingReadyBody.en} />
+          <EmptyState title={tenant.name} description={terms.gettingReadyBody[locale]} />
         </main>
       );
     }
@@ -82,8 +84,8 @@ export default async function Home({
     const openLabel = !openState
       ? undefined
       : openState.open
-        ? `Open${openState.closesAt ? ` · closes ${openState.closesAt}` : ""}`
-        : `Closed${openState.opensAt ? ` · opens ${openState.opensAt}` : ""}`;
+        ? openState.closesAt ? t("store.openCloses", { time: openState.closesAt }) : t("store.open")
+        : openState.opensAt ? t("store.closedOpens", { time: openState.opensAt }) : t("store.closed");
 
     const etaMinutesList = activeAreas
       .map((a) => a.etaMinutes)
@@ -94,7 +96,7 @@ export default async function Home({
         : (() => {
             const min = Math.min(...etaMinutesList);
             const max = Math.max(...etaMinutesList);
-            return min === max ? `~${min} min` : `~${min}–${max} min`;
+            return min === max ? t("store.eta", { min }) : t("store.etaRange", { min, max });
           })();
 
     const minOrderAmounts = activeAreas
@@ -103,7 +105,7 @@ export default async function Home({
     const minOrderLabel =
       minOrderAmounts.length === 0
         ? undefined
-        : `Min ${formatMoney(Math.min(...minOrderAmounts), tenant.currency)}`;
+        : t("store.minOrder", { amount: money(Math.min(...minOrderAmounts), tenant.currency) });
 
     const resolvedVertical = selectStorefrontTemplate(tenant.vertical);
     const Template = {
@@ -147,6 +149,7 @@ export default async function Home({
         openLabel={openLabel}
         etaLabel={etaLabel}
         minOrderLabel={minOrderLabel}
+        locale={locale}
         />
       </>
     );

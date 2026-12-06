@@ -1,7 +1,7 @@
 "use client";
 import type { PublishedMenu } from "@/server/catalog/schema";
-import { arabicDescription } from "./bilingual";
-import { formatMoney } from "@/lib/money";
+import { productText } from "./bilingual";
+import { useI18n } from "@/lib/i18n/client";
 import { Badge } from "./Badge";
 import { isProductConfigurable } from "../cart";
 import { QuickAddControl } from "./QuickAddControl";
@@ -29,6 +29,8 @@ export function ProductCard({
   onIncrement?: () => void;
   onDecrement?: () => void;
 }) {
+  const { t, money, locale } = useI18n();
+  const text = productText(locale, product);
   const configurable = isProductConfigurable(product);
   const inStock = product.inStock !== false;
 
@@ -46,10 +48,10 @@ export function ProductCard({
         disabled={!clickable}
         aria-label={
           !inStock
-            ? `${product.nameEn} (Out of stock)`
+            ? t("product.outOfStockAria", { name: text.name })
             : clickable
-              ? `${configurable ? "Configure" : "View"} ${product.nameEn}`
-              : product.nameEn
+              ? t(configurable ? "product.configureAria" : "product.viewAria", { name: text.name })
+              : text.name
         }
         className="flex flex-1 flex-col text-start outline-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-primary-ink disabled:cursor-default"
       >
@@ -70,34 +72,34 @@ export function ProductCard({
               {badge && <Badge kind={badge} />}
               {!inStock && (
                 <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                  Out of stock
+                  {t("common.outOfStock")}
                 </span>
               )}
             </span>
           )}
         </div>
         <div className="flex flex-1 flex-col px-3 pt-3">
-          <h3 className="line-clamp-2 font-sans text-sm font-semibold leading-tight text-ink">{product.nameEn}</h3>
-          <span dir="rtl" className="text-xs text-muted-foreground">{product.nameAr}</span>
+          <h3 className="line-clamp-2 font-sans text-sm font-semibold leading-tight text-ink">{text.name}</h3>
+          {text.secondaryName && <span dir="rtl" className="text-xs text-muted-foreground">{text.secondaryName}</span>}
           {/* Both languages, the same way the name above shows both. The Arabic
               description is stored, editable in the dashboard and carried in the
               published menu, but no storefront template rendered it — so an
               Arabic-first storefront showed its customers English prose under a
               bilingual product name. */}
-          {product.descriptionEn && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{product.descriptionEn}</p>}
-          {arabicDescription(product.descriptionEn, product.descriptionAr) && (
+          {text.description && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{text.description}</p>}
+          {text.secondaryDescription && (
             <p dir="rtl" className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
-              {arabicDescription(product.descriptionEn, product.descriptionAr)}
+              {text.secondaryDescription}
             </p>
           )}
         </div>
       </button>
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-3 pt-2.5">
-        <span className="font-display font-bold text-ink">{formatMoney(product.effectivePrice, currency)}</span>
+        <span className="font-display font-bold text-ink">{money(product.effectivePrice, currency)}</span>
         {clickable && (
           <div className="relative z-10">
             <QuickAddControl
-              productName={product.nameEn}
+              productName={text.name}
               configurable={configurable}
               quantity={quantity}
               onOpen={onOpen}

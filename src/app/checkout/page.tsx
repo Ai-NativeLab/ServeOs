@@ -5,6 +5,8 @@ import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { listBranches } from "@/server/branches/service";
 import { getBranchOpenState, listSlots, localDateKey } from "@/server/branches/slots";
 import { formatSlotLabel } from "@/lib/datetime";
+import { getI18n } from "@/lib/i18n/server";
+import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
 import { listEnabledOfflineMethods } from "@/server/payments/offline/methods";
 import { listRxProductIds } from "@/server/catalog/service";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
@@ -23,10 +25,11 @@ export default async function CheckoutPage({
   const headerSlug = h.get("x-tenant-slug");
   const { slug: querySlug, branch: branchParam } = await searchParams;
   const slug = headerSlug ?? querySlug;
+  const { t } = await getI18n();
   if (!slug) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
-        <EmptyState title="Not found" />
+        <EmptyState title={t("common.notFound")} />
       </main>
     );
   }
@@ -35,7 +38,7 @@ export default async function CheckoutPage({
   if (!tenant || !isTenantServable(tenant)) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
-        <EmptyState title="Restaurant not available" />
+        <EmptyState title={t("store.unavailable")} />
       </main>
     );
   }
@@ -67,8 +70,8 @@ export default async function CheckoutPage({
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
         <EmptyState
-          title="Choose a branch first"
-          description="Head back to the menu and pick a branch before checking out."
+          title={t("checkout.chooseBranchTitle")}
+          description={t("checkout.chooseBranchBody")}
         />
       </main>
     );
@@ -93,8 +96,9 @@ export default async function CheckoutPage({
             To keep that test passing, "Checkout" is the <h1> here and the tenant
             name is a <p> styled as the brief's h1 was. Task 12 may reconcile this
             further when the full e2e suite is rebuilt. */}
-        <header className="border-b border-border pb-4">
-          <h1 className="eyebrow text-muted-foreground">Checkout</h1>
+        <header className="relative border-b border-border pb-4">
+          <LanguageSwitch className="absolute end-0 top-0" />
+          <h1 className="eyebrow text-muted-foreground">{t("checkout.title")}</h1>
           <p className="mt-1 font-display text-2xl font-extrabold text-ink">{tenant.name}</p>
           <p className="text-sm text-muted-foreground">{branch.name}</p>
         </header>

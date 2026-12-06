@@ -19,8 +19,10 @@ import { CartBar } from "./storefront/CartBar";
 import { BranchPickSheet } from "./storefront/BranchPickSheet";
 import { CartDrawer } from "./storefront/CartDrawer";
 import { SectionHeader } from "./storefront/SectionHeader";
+import { categoryHeading } from "./storefront/bilingual";
 import { FeaturedCard } from "./storefront/FeaturedCard";
 import { isNewProduct } from "@/lib/product-badges";
+import { useI18n } from "@/lib/i18n/client";
 
 export function StorefrontMenu({
   menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, popularIds,
@@ -34,6 +36,7 @@ export function StorefrontMenu({
   currency: string;
   popularIds: string[];
 }) {
+  const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(null);
@@ -62,10 +65,14 @@ export function StorefrontMenu({
 
   function add(p: MenuProduct, optionIds: string[], quantity: number) {
     const deltas = p.modifierGroups.flatMap((g) => g.options).filter((o) => optionIds.includes(o.id)).reduce((s, o) => s + Number(o.priceDelta), 0);
-    const summary = p.modifierGroups.flatMap((g) => g.options).filter((o) => optionIds.includes(o.id)).map((o) => o.nameEn).join(", ");
+    const chosen = p.modifierGroups.flatMap((g) => g.options).filter((o) => optionIds.includes(o.id));
+    const summary = chosen.map((o) => o.nameEn).join(", ");
+    // Arabic twin, option by option, so one untranslated option falls back
+    // alone instead of dragging the whole summary to English.
+    const summaryAr = chosen.map((o) => o.nameAr?.trim() || o.nameEn).join("، ");
     setCart(addLine(branchId, {
       productId: p.id, nameEn: p.nameEn, nameAr: p.nameAr, quantity,
-      unitPrice: p.effectivePrice + deltas, selectedOptionIds: optionIds, modifierSummaryEn: summary,
+      unitPrice: p.effectivePrice + deltas, selectedOptionIds: optionIds, modifierSummaryEn: summary, modifierSummaryAr: summaryAr,
       requiresPrescription: p.requiresPrescription,
     }));
   }
@@ -83,21 +90,21 @@ export function StorefrontMenu({
       delta,
     );
     setCart(next);
-    setAnnouncement(quantityAnnouncement(p.nameEn, getSimpleProductQuantity(next, p.id, branchId)));
+    setAnnouncement(quantityAnnouncement(text(p.nameEn, p.nameAr), getSimpleProductQuantity(next, p.id, branchId), t));
   }
 
   const itemCount = cart.lines.reduce((s, l) => s + l.quantity, 0);
 
   return (
     <>
-      <CategoryNav categories={menu.categories.map((c) => ({ id: c.id, nameEn: c.nameEn }))} />
+      <CategoryNav categories={menu.categories.map((c) => ({ id: c.id, nameEn: c.nameEn, nameAr: c.nameAr }))} />
 
       {menu.categories.map((cat) => {
         const featured = cat.products.find((p) => p.isFeatured) ?? null;
         const rest = cat.products.filter((p) => p.id !== featured?.id);
         return (
           <div key={cat.id} id={`category-${cat.id}`} className="scroll-mt-32 py-6">
-            <SectionHeader eyebrow={cat.nameAr} title={cat.nameEn} count={cat.products.length} />
+            <SectionHeader {...categoryHeading(locale, cat)} count={cat.products.length} />
             {featured && (
               <div className="mt-4">
                 <FeaturedCard

@@ -5,6 +5,6 @@ export {
 } from "./types";
 export {
   getVerticalDescriptor, getCapabilities, getVerticalTerms, requireCapability,
-  VERTICAL_ACCENTS, VERTICAL_STOREFRONT_COPY, selectStorefrontTemplate,
+  VERTICAL_ACCENTS, VERTICAL_STOREFRONT_COPY, getVerticalStorefrontCopy, selectStorefrontTemplate,
 } from "./registry";
 export { CapabilityNotEnabledError } from "./errors";

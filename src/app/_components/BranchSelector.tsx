@@ -1,6 +1,7 @@
 "use client";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
+import { useI18n } from "@/lib/i18n/client";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 type Branch = { id: string; name: string };
@@ -15,6 +16,7 @@ function BranchSelectorInner({
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { t } = useI18n();
 
   function handleChange(value: string) {
     const params = new URLSearchParams(searchParams.toString());
@@ -29,10 +31,10 @@ function BranchSelectorInner({
   return (
     <Select value={currentBranchId ?? ALL} onValueChange={handleChange}>
       <SelectTrigger className="w-full sm:w-64">
-        <SelectValue placeholder="Choose a branch" />
+        <SelectValue placeholder={t("branch.choose")} />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={ALL}>All branches</SelectItem>
+        <SelectItem value={ALL}>{t("branch.all")}</SelectItem>
         {branches.map((b) => (
           <SelectItem key={b.id} value={b.id}>
             {b.name}
