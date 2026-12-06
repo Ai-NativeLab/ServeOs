@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
-import { checkQuota } from "@/server/entitlements/service";
+import { checkQuota, checkUsage } from "@/server/entitlements/service";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { branches, deliveryAreas, type Branch, type NewBranch, type DeliveryArea, type OpeningHours } from "./schema";
@@ -49,6 +49,8 @@ export async function createBranch(tenantId: string, input: CreateBranchInput, a
       .where(and(eq(branches.tenantId, tenantId), eq(branches.isActive, true))),
   );
   await checkQuota(tenantId, "branches", current.length);
+  // The monthly order cap's merchant-side consequence (see placeOrder).
+  await checkUsage(tenantId, "orders");
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.insert(branches).values({ ...input, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, row.id, audit), {

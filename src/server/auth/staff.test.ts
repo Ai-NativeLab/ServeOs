@@ -6,9 +6,16 @@ import { users, sessions, roles, userRoles } from "./schema";
 import { createSession } from "./session";
 import { createStaff, listStaff, setStaffRole, deactivateStaff } from "./staff";
 import { StaffContactTakenError } from "./errors";
+import { seedDefaultPlans } from "@/server/subscription/plans.seed";
+import { startTrial } from "@/server/subscription/service";
+import { QuotaExceededError } from "@/server/entitlements";
 
-async function makeTenant(slug: string) {
+// Staff are a plan-limited resource (issue #217), so every tenant here needs a
+// plan. Starter allows ten, which none of the non-quota tests approach.
+async function makeTenant(slug: string, planKey = "pro") {
   const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG" }).returning();
+  await seedDefaultPlans();
+  await startTrial(t.id, planKey);
   return t;
 }
 
@@ -81,5 +88,25 @@ describe("staff management", () => {
     const staff = await listStaff(t.id);
     expect(staff).toHaveLength(1);
     expect(staff[0].name).toBe("Nour");
+  });
+
+  // Free allows two staff besides the owner.
+  it("refuses a staff member beyond the plan's staff limit", async () => {
+    const t = await makeTenant("staff-quota", "basic");
+    await createStaff(t.id, { name: "One", email: "one@quota.test", password: "pass1234", roleKey: "staff" });
+    await createStaff(t.id, { name: "Two", email: "two@quota.test", password: "pass1234", roleKey: "staff" });
+    const refused = createStaff(t.id, { name: "Three", email: "three@quota.test", password: "pass1234", roleKey: "staff" });
+    await expect(refused).rejects.toBeInstanceOf(QuotaExceededError);
+    await expect(refused).rejects.toMatchObject({ resource: "staff", limit: 2 });
+    expect(await listStaff(t.id)).toHaveLength(2);
+  });
+
+  it("does not count a deactivated staff member against the limit", async () => {
+    const t = await makeTenant("staff-quota-freed", "basic");
+    const one = await createStaff(t.id, { name: "One", email: "one@freed.test", password: "pass1234", roleKey: "staff" });
+    await createStaff(t.id, { name: "Two", email: "two@freed.test", password: "pass1234", roleKey: "staff" });
+    await deactivateStaff(t.id, one.id);
+    await expect(createStaff(t.id, { name: "Three", email: "three@freed.test", password: "pass1234", roleKey: "staff" }))
+      .resolves.toMatchObject({ name: "Three" });
   });
 });
