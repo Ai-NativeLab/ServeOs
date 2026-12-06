@@ -9,7 +9,7 @@
 **Date:** 2026-07-28
 **Status:** Draft — Pending Review
 **Target release:** Rolling. Nearest committed increment: Spec 10 (Cross-Channel Reporting) — next sprint.
-**Version:** 1.1
+**Version:** 1.2
 
 ## Changelog
 
@@ -17,6 +17,7 @@
 |---|---|---|---|
 | 1.0 | 2026-07-28 | Mohaned Sayed | Initial draft, reverse-engineered from the shipped codebase, `docs/ROADMAP.md`, and the spec/plan set under `docs/` |
 | 1.1 | 2026-07-28 | Mohaned Sayed | Owner confirmations: all four verticals are real and in-market; Saudi Arabia is in scope this year. Open questions 5 and 7 resolved; SA compliance risk added. |
+| 1.2 | 2026-12-07 | Docs refresh (issue #220) | Factual corrections only, checked against `main`: four plans and their prices, limits and feature flags (§3); status of shipped work in §6, §8, §11, §12, §13, §14, §16, §17 and §19 (offline POS, shifts, refunds, audit, inventory, purchasing, reporting and ETA have merged); status flows in §10 aligned with the code; hosts are on `serveos.tech`. Goals, metrics, scope, the header's target-release line and every owner-input placeholder are unchanged. |
 
 > **Note on provenance:** this PRD was written **after** substantial implementation, by scanning the codebase rather than ahead of it. Sections 6, 10, 12 and 13 describe what exists today and are accurate as of this date. Sections 4, 5 and 17 are the ones most likely to need owner correction — they encode commercial intent that is not derivable from code.
 
@@ -58,13 +59,16 @@ graph TD
 
 **Subscription tiers** (seeded in `plans.seed.ts`, currency EGP):
 
-| Plan | Price/mo | Branches | Staff | Products | Orders/mo | Key features |
+| Plan (key) | Price/mo | Branches | Staff | Products | Orders/mo | Key features |
 |---|---|---|---|---|---|---|
-| **Basic** | 0 | 1 | 2 | 50 | 200 | Online ordering only |
-| **Pro** | 499 | 3 | 10 | 500 | 2,000 | + WhatsApp, custom theme, reservations |
-| **Enterprise** | 1,499 | 50 | 200 | 100,000 | 100,000 | + custom domain, **advanced analytics** |
+| **Free** (`basic`) | 0 | 1 | 2 | 50 | 200 | Online ordering only |
+| **Starter** (`pro`) | 499 | 3 | 10 | 500 | 2,000 | + WhatsApp (1 number), custom theme |
+| **Growth** (`growth`) | 699 | 5 | 25 | 2,000 | 10,000 | + **advanced analytics**, 2 WhatsApp numbers |
+| **Professional** (`enterprise`) | 1,099 | 50 | 200 | 100,000 | 100,000 | + custom domain, 10 WhatsApp numbers |
 
-Revenue is subscription-only today. Billing runs behind a provider interface with a LemonSqueezy variant mapping on the plan record; manual billing is the current path.
+`reservations` is `false` on every plan; no reservations feature exists. `custom_theme` and `custom_domain` are flags on the plan that no code reads yet, and the staff and orders-per-month limits are stored but not enforced (`docs/requirements/functional.md` §3.10).
+
+Revenue is subscription-only today. Billing runs behind a provider interface; manual billing (payment proof confirmed by a platform admin) is the only path. The plan record no longer carries a LemonSqueezy variant mapping, and no LemonSqueezy client exists in the code.
 
 ## 4. Business Goals
 
@@ -114,13 +118,15 @@ Revenue is subscription-only today. Billing runs behind a provider interface wit
 | `audit:view` / `reconciliation:manage` | ✅ | ✅ | — | — |
 | `platform:*` | — | — | — | ✅ |
 
-**Planned additions** (Spec 10 / Epic #28): `reports:view` and `reports:financial`, both Owner + Manager. `reports:financial` is the first permission that a Manager may hold **separately** from operational access — it is what lets an owner delegate day-to-day reporting without exposing the day's take.
+**Added since this matrix was written** (full matrix: `docs/requirements/functional.md` §4): a `pharmacist` role; `customers:manage`, `inventory:view` / `inventory:manage` / `inventory:count`, `purchasing:manage`, `suppliers:manage` (Owner + Manager; Staff holds `inventory:view` and `inventory:count`); `rx:review` (Owner + Pharmacist); `fiscal:manage` (Owner only).
+
+**Shipped with Spec 10** (Epic #28): `reports:view` and `reports:financial`, both Owner + Manager. `reports:financial` is the first permission that a Manager may hold **separately** from operational access — it is what lets an owner delegate day-to-day reporting without exposing the day's take.
 
 ## 7. Core User Journeys
 
 ### 7.1 Tenant onboarding
 
-A business applies, a Platform Admin approves, and the tenant gets a live storefront on `{slug}.serveos.com`.
+A business applies, a Platform Admin approves, and the tenant gets a live storefront on `{slug}.serveos.tech`.
 
 ```mermaid
 sequenceDiagram
@@ -134,7 +140,7 @@ sequenceDiagram
     System->>System: Create tenant, seed plan (trial), provision slug
     System-->>Applicant: Credentials + dashboard access
     Applicant->>System: Add branch, build catalog, publish
-    System-->>Applicant: Storefront live at {slug}.serveos.com
+    System-->>Applicant: Storefront live at {slug}.serveos.tech
 ```
 
 ### 7.2 Online order (storefront → fulfilment)
@@ -171,7 +177,7 @@ sequenceDiagram
     System-->>POS: Receipt — tenders, VAT, change
 ```
 
-### 7.4 Close of day *(target state — Specs 2 + 10)*
+### 7.4 Close of day *(Specs 2 + 10 — shipped)*
 
 ```mermaid
 sequenceDiagram
@@ -190,12 +196,12 @@ sequenceDiagram
 ## 8. Solution Overview
 
 1. **Multi-tenant core** — tenancy with Postgres FORCE Row-Level Security, self-hosted auth, RBAC, plans and entitlements, manual billing behind a provider interface.
-2. **Per-tenant storefront PWA** — installable, branded, host-routed on `{slug}.serveos.com`, with vertical-specific templates and terminology.
+2. **Per-tenant storefront PWA** — installable, branded, host-routed on `{slug}.serveos.tech`, with vertical-specific templates and terminology.
 3. **Web dashboard** — catalog, branches, orders, fulfilment, settings, billing, and reporting.
-4. **Electron POS** — device pairing, cashier sign-in, cart, split tender, discounts/voids with manager authorisation, held tickets; shifts and cash drawer in flight.
-5. **Operations layer** *(roadmap)* — tamper-evident audit log, payments gateway, reconciliation, inventory with recipe-level deduction, suppliers and purchasing.
-6. **Cross-channel reporting** *(Spec 10, Epic #28)* — one reporting layer over both channels on the dashboard, plus operational X/Z reports on the POS.
-7. **Fiscal compliance** *(Spec 11)* — ETA e-invoicing and e-receipts with signed QR.
+4. **Electron POS** — device pairing, cashier sign-in, cart, split tender, discounts/voids with manager authorisation, held tickets, shifts and cash drawer, refunds and sales history, X/Z reports, offline selling with sync on reconnect.
+5. **Operations layer** — tamper-evident audit log, inventory with recipe-level deduction, suppliers and purchasing are shipped; the payments gateway is parked and reconciliation is not built *(roadmap)*.
+6. **Cross-channel reporting** *(Spec 10, Epic #28 — shipped)* — one reporting layer over all channels on the dashboard, plus operational X/Z reports on the POS.
+7. **Fiscal compliance** *(Spec 11 — merged in PR #198, not yet run against ETA's preproduction environment)* — ETA e-invoicing and e-receipts; e-receipts carry a QR.
 
 ## 9. Business Rules
 
@@ -205,7 +211,7 @@ sequenceDiagram
 - **Money-sensitive data is omitted server-side, never hidden client-side.** A user without the permission must not receive the figures at all.
 - **A cashier cannot discount, void or refund unaided** — those require `pos:discount` / `pos:void` / `pos:refund`, i.e. manager authorisation at the till.
 - **All day-bucketing uses the tenant's timezone**, not UTC. A 01:00 sale belongs to the correct business day.
-- **Revenue excludes cancelled and rejected orders** *(decision pending in issue #31 — currently violated in shipped code)*.
+- **Revenue excludes cancelled and rejected orders** *(issue #31, closed: `src/server/analytics/service.ts` now defines one shared `status NOT IN ('cancelled', 'rejected')` filter and the revenue trend uses it; not every aggregation was re-checked in the 1.2 revision)*.
 - **Device scoping on the POS.** A signed-in cashier's reads are scoped to their device and branch; till 1 cannot read till 2.
 
 ## 10. Status Flows
@@ -217,6 +223,7 @@ stateDiagram-v2
     [*] --> pending
     pending --> confirmed
     pending --> rejected
+    pending --> cancelled
     confirmed --> preparing
     preparing --> ready
     ready --> out_for_delivery: delivery
@@ -224,6 +231,8 @@ stateDiagram-v2
     out_for_delivery --> completed
     confirmed --> cancelled
     preparing --> cancelled
+    ready --> cancelled
+    out_for_delivery --> cancelled
     completed --> [*]
     rejected --> [*]
     cancelled --> [*]
@@ -235,25 +244,32 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> trialing
     trialing --> active
+    trialing --> past_due
     trialing --> canceled
     active --> past_due
     past_due --> active
     past_due --> suspended
+    past_due --> canceled
     suspended --> active
+    suspended --> canceled
     active --> canceled
     canceled --> [*]
 ```
+
+This is the allowed-transition map in `src/server/subscription/service.ts`. Today only `trialing`, `active` and `canceled` are ever set by running code; nothing moves a subscription to `past_due` or `suspended` automatically (`docs/flows/state-machines.md` §6).
 
 ### 10.3 Tenant status flow
 
 ```mermaid
 stateDiagram-v2
-    [*] --> onboarding
-    onboarding --> live: Platform Admin approves
-    live --> suspended
-    suspended --> live
-    suspended --> [*]
+    [*] --> trial: registration
+    trial --> active: Platform Admin approves
+    trial --> rejected: Platform Admin rejects
+    active --> suspended
+    suspended --> active
 ```
+
+Values are the `tenant_status` enum (`onboarding`, `trial`, `active`, `suspended`, `rejected`); `onboarding` is the column default but registration creates the tenant as `trial` (`docs/flows/state-machines.md` §7).
 
 **Cross-platform status mapping:**
 
@@ -276,16 +292,16 @@ stateDiagram-v2
 
 | Host | Surface |
 |---|---|
-| `{slug}.serveos.com` | Tenant storefront PWA (installable) |
-| `app.serveos.com` | Restaurant/business dashboard |
-| `admin.serveos.com` | Platform admin approval queue |
+| `{slug}.serveos.tech` | Tenant storefront PWA (installable) |
+| `app.serveos.tech` | Restaurant/business dashboard |
+| `admin.serveos.tech` | Platform admin approval queue |
 | bare root | Marketing site |
 
 Local development uses `.localhost` equivalents.
 
 **Dashboard navigation:** Home · Analytics · Orders · Menu/Products · Branches · Banners · Settings (incl. Billing).
 
-**POS screens:** pairing → cashier sign-in → sale/cart → payment → orders queue → held tickets. Reports (X/Z) and drawer screens are planned.
+**POS screens:** pairing → cashier sign-in → sale/cart → payment → orders queue → held tickets, plus drawer (open, movements, close), sales history with refunds, and X/Z reports (`apps/pos/src/screens/`).
 
 **Figma:** ⚠️ **None.** There is no design file for any surface. Brand identity exists as concept assets (`Serve OS Brand Identity Concepts/`) and brand-identity design docs under `docs/adham-ai/specs/`. **This is a standing gap** — six upcoming surfaces in Epic #28 alone have no design reference.
 
@@ -305,18 +321,21 @@ Local development uses `.localhost` equivalents.
 - **Category → Product → ProductVariant**; **ModifierGroup → ModifierOption** (restaurant); **BranchProductAvailability** — per-branch stock/visibility.
 
 **Ordering**
-- **Order** — the central record. Carries `channel` (`web`|`pos`), `branchId`, `cashierUserId`, `status`, `fulfillmentType`, `paymentStatus`, and the money columns (`subtotal`, `vatAmount`, `serviceChargeAmount`, `deliveryFee`, `discountAmount`, `total`). **This single table spanning both channels is what makes cross-channel reporting a query rather than an integration.**
+- **Order** — the central record. Carries `channel` (`web`|`pos`|`whatsapp`), `branchId`, `cashierUserId`, `status`, `fulfillmentType`, `paymentStatus`, and the money columns (`subtotal`, `vatAmount`, `serviceChargeAmount`, `deliveryFee`, `discountAmount`, `total`). **This single table spanning every channel is what makes cross-channel reporting a query rather than an integration.**
 - **OrderItem** — line items with name snapshots. **OrderStatusEvent** — status transition history.
 
 **POS**
 - **PosDevice / PosPairingCode** — device registration. **PosOrderReceipt** — receipt records.
 - **OrderPayment** — tenders: method, amount, tip, tendered, change, taken-by. **PosAdjustmentEvent** — discounts and voids with reason codes.
-- **PosShift / CashCount** — shift sessions and drawer counts *(in flight, `feat/shifts-cash-drawer`)*.
+- **PosShift / CashCount / CashMovement** — shift sessions, drawer counts and non-sale cash movements.
+- **Refund / RefundLine / RefundPayment** — refunds against a sale and the tenders paid back.
 
 **Audit**
 - **AuditEvent / AuditChainHead** — append-only, hash-chained tenant audit log. **AuditLog** — platform-level.
 
-**Planned** *(roadmap, not yet migrated)*: refunds; settlement batches; reconciliation runs/exceptions; inventory items, lots, stock ledger, stock counts, storage locations; suppliers, purchase orders, PO receipts.
+**Added since this section was written** (all migrated; `docs/database/tables.md`): inventory items, lots, stock ledger, stock counts, storage locations, recipes and product-inventory links; suppliers, purchase orders, PO receipts and reorder rules; notifications, the email outbox and email events; customers and customer sessions; prescriptions; WhatsApp accounts, conversations and messages; tenant offline payment methods; ETA submissions, tenant configuration, device credentials and product tax codes.
+
+**Planned** *(roadmap, not yet migrated)*: settlement batches; reconciliation runs/exceptions.
 
 ## 13. Integration Points
 
@@ -324,20 +343,20 @@ Local development uses `.localhost` equivalents.
 |---|---|---|
 | **Supabase Postgres** | Primary datastore; RLS enforcement | Live |
 | **Vercel** | Hosting for the Next.js surfaces | Live |
-| **LemonSqueezy** | Subscription billing (variant ID on plan) | Interface in place; manual billing is the current path |
-| **Resend** | Transactional/outbound email, behind an `EmailProvider` interface | Decided (D7); needs verified sending domain + DNS |
-| **WhatsApp** | Tenant customer messaging | Plan feature flag exists; entitlement-gated |
-| **Payment gateway (Paymob)** | Online card payments + settlement | ⏸ **PARKED** — provider decision open |
-| **Egyptian Tax Authority (ETA)** | E-invoicing / e-receipts with signed QR | Spec 11, not built |
+| **LemonSqueezy** | Subscription billing | Not integrated: no client, webhook or plan mapping in the code; manual billing behind the `BillingProvider` interface is the only path |
+| **Resend** | Transactional/outbound email, behind an `EmailProvider` interface | Implemented (D7, Spec 5); sending-domain and DNS state is not visible from the repo |
+| **WhatsApp** (Cloud API) | Customer ordering in chat and order-status messages | Implemented; gated by the `whatsapp` plan feature and the `whatsapp_numbers` limit |
+| **Payment gateway (Paymob)** | Online card payments + settlement | ⏸ **PARKED** — provider decision open; no gateway code. Manual InstaPay / Vodafone Cash / mobile-wallet payment with merchant confirmation is live instead |
+| **Egyptian Tax Authority (ETA)** | E-invoicing / e-receipts | Spec 11 merged (PR #198, `src/server/fiscal`); not yet run against ETA's preproduction environment |
 
 ## 14. Non-Functional Requirements
 
 - **Tenant isolation** — FORCE RLS on every tenant table, `NOBYPASSRLS` DB role, isolation asserted by test for each new table. This is the product's core security property.
 - **Localisation** — Arabic default locale with RTL, English secondary. EGP default currency; `Africa/Cairo` default timezone.
-- **Offline resilience** — ⚠️ the POS is **online-first and fails hard on network loss**. `apps/pos/electron/_offline/` is parked. The roadmap names this the highest operational priority in the backlog.
+- **Offline resilience** — the POS is **offline-first** since PR #138: it records every action in a local event store (`apps/pos/electron/_offline/`), keeps selling and signing cashiers in through an outage, and replays queued events to the server on reconnect. (Before that it was online-first and failed hard on network loss; the roadmap had named this the highest operational priority in the backlog.)
 - **Auditability** — hash-chained, append-only audit events; sensitive actions (discounts, voids, refunds) are attributed to a user.
 - **Reporting performance** — on-the-fly aggregation is the shipped strategy; a 365-day live query is acceptable. Nightly rollups are specced as a deferred escape hatch.
-- **Compliance** — ETA e-invoicing is a legal requirement in Egypt, not a feature.
+- **Compliance** — ETA e-invoicing is a legal requirement in Egypt, not a feature. It is implemented in code (Spec 11) but has not yet been run against ETA's preproduction environment.
 
 ## 15. Scope
 
@@ -365,8 +384,8 @@ Local development uses `.localhost` equivalents.
 ## 16. Dependencies
 
 - **Payment gateway decision** — Specs 6 and 7's settlement layer is blocked on the owner choosing a provider.
-- **Resend sending domain + DNS records** — needed from the owner before Spec 5's outbound email can ship.
-- **ETA integration requirements** — mandate scope and thresholds to be verified during Spec 11.
+- **Resend sending domain + DNS records** — needed from the owner for Spec 5's outbound email to deliver (the code has shipped; domain state is not visible from the repo).
+- **ETA integration requirements** — researched during Spec 11 (`docs/references/eta/regulations.md`); the checks that need ETA's preproduction environment are still open (`docs/ailab/plans/2026-08-31-eta-round-2.md`, Task 11).
 - **Spec sequencing** — `docs/ROADMAP.md` defines the dependency graph across Specs 1–11. Spec 10 (reporting) sits at the end and depends on 2, 3, 6, 7, 8 and 9.
 - **Design capacity** — no Figma exists; every upcoming surface currently ships design-less.
 
@@ -374,8 +393,8 @@ Local development uses `.localhost` equivalents.
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| POS fails during an internet outage; tenant cannot sell | High | Critical | Offline-first resilience is the top backlog item; prioritise it |
-| ETA compliance deadline missed | Medium | Critical | Spec 11 promoted out of backlog and numbered |
+| POS fails during an internet outage; tenant cannot sell | High | Critical | Offline-first resilience is the top backlog item; prioritise it — **mitigation shipped** (PR #138: offline event store and replay) |
+| ETA compliance deadline missed | Medium | Critical | Spec 11 promoted out of backlog and numbered — **merged** (PR #198); preproduction verification against ETA still outstanding |
 | Payment gateway decision stays parked, blocking reconciliation | Medium | High | Cash + integrity reconciliation layers built independently of the gateway |
 | Reporting definitions inconsistent across surfaces (revenue means different things) | High | High | Issue #31 — write `reporting-metrics.md` and fix the shipped aggregations |
 | Six upcoming surfaces built without design | High | Medium | Flagged per-issue; needs a design decision, not an engineering one |
@@ -400,18 +419,18 @@ Local development uses `.localhost` equivalents.
 |---|---|
 | **Tenant** | A business customer of ServeOS. The unit of data isolation and billing. |
 | **Vertical** | The business type a tenant operates: `restaurant`, `retail`, `pharmacy`, `timber`. Determines capabilities, storefront template and terminology. |
-| **Channel** | Where an order originated: `web` (storefront) or `pos` (counter). A column on `orders`. |
+| **Channel** | Where an order originated: `web` (storefront), `pos` (counter) or `whatsapp`. A column on `orders`. |
 | **RLS** | Row-Level Security. Postgres enforcement that a query only returns rows for the active tenant. |
 | **`withTenant()`** | The transaction wrapper that sets tenant context so RLS applies. All tenant-scoped queries go through it. |
 | **Entitlement** | A plan-level capability flag (e.g. `advanced_analytics`) gating whether a tenant's subscription includes a feature. |
 | **Permission** | A role-level grant (e.g. `reports:financial`) gating whether a *person* may perform an action. Distinct from an entitlement. |
 | **Tender** | A payment applied to an order: method, amount, tip, tendered and change. An order may have several. |
 | **Void** | Cancelling a line or an order at the till before completion. Distinct from a refund. |
-| **Refund** | Returning money after a sale completed. Owned by Spec 3, not yet built. |
+| **Refund** | Returning money after a sale completed. Owned by Spec 3 (shipped). |
 | **X report** | A mid-shift POS snapshot. Non-resetting, repeatable, changes nothing. A peek. |
 | **Z report** | The POS shift-close report. Freezes totals, includes blind over/short, one immutable snapshot per shift. |
 | **Blind count** | Counting the drawer without seeing the expected figure first, so the count is not anchored. |
 | **Over/short** | The variance between counted drawer cash and expected drawer cash. |
 | **Held ticket** | A parked POS cart, recalled later. A partial stand-in for table tabs. |
-| **ETA** | Egyptian Tax Authority. Mandates electronic invoicing/receipts with a signed QR. |
+| **ETA** | Egyptian Tax Authority. Mandates electronic invoicing/receipts; e-receipts carry a QR. |
 | **Spec N** | A numbered technical design in `docs/ROADMAP.md`, each with a design doc and implementation plan under `docs/`. |
