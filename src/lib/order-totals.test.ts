@@ -109,3 +109,85 @@ describe("computeCartTotals", () => {
     expect(t.total).toBe(275.88);
   });
 });
+
+/**
+ * VAT is rounded HALF-UP ON DECIMALS (ZATCA XML Implementation Standard §10;
+ * the same rule ETA's line equations assume). `Math.round(x * 100) / 100` on a
+ * binary float is not that: 1.50 × 15% is exactly 0.225, which a double holds
+ * as 0.22499999999999998 and rounds DOWN to 0.22.
+ */
+describe("VAT and service charge round half-up on decimals, not on binary floats", () => {
+  const exclusive = (vatRate: number, serviceChargeRate = 0): CheckoutPricing =>
+    ({ vatEnabled: true, vatRate, pricesIncludeVat: false, serviceChargeRate });
+  const inclusive = (vatRate: number): CheckoutPricing =>
+    ({ vatEnabled: true, vatRate, pricesIncludeVat: true, serviceChargeRate: 0 });
+
+  it("rounds 15% of 1.50 to 0.23, where float arithmetic gives 0.22", () => {
+    expect(computeOrderTotals(exclusive(15), 1.5, 0)).toMatchObject({ vatAmount: 0.23, total: 1.73 });
+  });
+
+  it("rounds a service charge the same way", () => {
+    // 10% of 0.45 is exactly 0.045 -> 0.05 (a double holds 0.045000000000000005, so this one was already right);
+    // 15% of 1.50 is the case a double gets wrong.
+    expect(computeOrderTotals({ vatEnabled: false, vatRate: 0, pricesIncludeVat: false, serviceChargeRate: 15 }, 1.5, 0))
+      .toMatchObject({ serviceChargeAmount: 0.23, total: 1.73 });
+  });
+
+  /** The implementation this replaced, kept verbatim as the reference. */
+  const legacyRound2 = (n: number) => Math.round(n * 100) / 100;
+  const legacyVat = (pricing: CheckoutPricing, taxable: number) => pricing.pricesIncludeVat
+    ? legacyRound2(taxable * (pricing.vatRate / (100 + pricing.vatRate)))
+    : legacyRound2(taxable * (pricing.vatRate / 100));
+
+  /** Exact arithmetic: is `cents × rate / base` (in cents) exactly half-way between two cents? */
+  function exactHalfUp(cents: number, rate: number, base: number): { cents: number; tie: boolean } {
+    const numerator = BigInt(cents) * BigInt(rate);
+    const denominator = BigInt(base);
+    const doubled = BigInt(2) * numerator;
+    return {
+      cents: Number((doubled + denominator) / (BigInt(2) * denominator)),
+      tie: doubled % (BigInt(2) * denominator) === denominator,
+    };
+  }
+
+  it.each([
+    ["14% on top", exclusive(14), 14, 100],
+    ["15% on top", exclusive(15), 15, 100],
+    ["5% on top", exclusive(5), 5, 100],
+    ["14% included", inclusive(14), 14, 114],
+    ["15% included", inclusive(15), 15, 115],
+  ] as const)("differs from the old arithmetic only on exact half-cent ties, and only upward (%s)", (_label, pricing, rate, base) => {
+    let changed = 0;
+    for (let cents = 0; cents <= 300_000; cents++) {
+      const taxable = cents / 100;
+      const now = computeOrderTotals(pricing, taxable, 0).vatAmount;
+      const exact = exactHalfUp(cents, rate, base);
+      // Always the exact decimal answer…
+      expect(Math.round(now * 100)).toBe(exact.cents);
+      const before = legacyVat(pricing, taxable);
+      if (now === before) continue;
+      // …and where that is not what the old code produced, the true value was a
+      // half-cent tie that the float had landed just under.
+      changed++;
+      expect(exact.tie).toBe(true);
+      expect(Math.round((now - before) * 100)).toBe(1);
+    }
+    // Non-vacuity for the on-top rates, where ties exist (e.g. 1.50 at 15%).
+    if (!pricing.pricesIncludeVat && rate !== 14) expect(changed).toBeGreaterThan(0);
+  });
+
+  it("leaves every non-tie total exactly as it was", () => {
+    for (const subtotal of [0, 0.01, 1, 9.99, 100, 115, 199.95, 1234.56, 99999.99]) {
+      for (const pricing of [exclusive(14), exclusive(15), exclusive(14, 12), inclusive(14), inclusive(15)]) {
+        const now = computeOrderTotals(pricing, subtotal, 7.5);
+        const service = legacyRound2(subtotal * (pricing.serviceChargeRate / 100));
+        const taxable = legacyRound2(subtotal + service);
+        const vat = legacyVat(pricing, taxable);
+        expect(now).toMatchObject({
+          serviceChargeAmount: service, vatAmount: vat,
+          total: legacyRound2(taxable + (pricing.pricesIncludeVat ? 0 : vat) + 7.5),
+        });
+      }
+    }
+  });
+});
