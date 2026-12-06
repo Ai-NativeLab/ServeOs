@@ -12,6 +12,7 @@ import type { OfflineMethodType } from "@/server/payments/offline/types";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
+import { offersOrderUpdates } from "@/server/whatsapp/sender";
 
 export default async function CheckoutPage({
   searchParams,
@@ -40,7 +41,7 @@ export default async function CheckoutPage({
   }
 
   const caps = getCapabilities(tenant.vertical as VerticalId);
-  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled] = await Promise.all([
+  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, whatsappUpdates] = await Promise.all([
     listBranches(tenant.id),
     getCheckoutPricing(tenant.id),
     // #174 last AC: a stored row that fails validation is warned about in
@@ -58,6 +59,8 @@ export default async function CheckoutPage({
     // The tax-receipt email field is an ETA feature: only a tenant that files
     // (EG AND activation `active`) asks for it. A non-EG tenant pays no query.
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
+    // Whether to offer the WhatsApp order-updates opt-in at all (#218).
+    offersOrderUpdates(tenant.id),
   ]);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
@@ -104,6 +107,7 @@ export default async function CheckoutPage({
           initialAddress={me?.defaultAddressText ?? ""}
           initialEmail={fiscalEnabled ? (me?.email ?? "") : ""}
           fiscalEnabled={fiscalEnabled}
+          whatsappUpdates={whatsappUpdates}
           branchId={branch.id}
           branchName={branch.name}
           pricing={pricing}

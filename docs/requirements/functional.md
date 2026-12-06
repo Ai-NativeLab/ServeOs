@@ -94,7 +94,7 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 
 ### 3.9 Notifications
 - In-app notifications targeted at users or roles, with type and severity (`low_stock`, `reorder_suggested`, `po_sent`, `po_received`, `shift_variance`, `reconciliation_exception`, `refund_issued`, `system_alert`).
-- Email via an outbox drained by `GET /api/notifications/worker` (Vercel Cron) through Resend; Resend delivery events come back through a signed webhook.
+- Email via an outbox drained by `GET /api/notifications/worker` (a GitHub scheduled workflow, every five minutes) through Resend; Resend delivery events come back through a signed webhook.
 
 ### 3.10 Tenancy & billing
 - Sign-up at `/register` creates the tenant in `trial` with a 14-day trialing subscription and an onboarding application; a platform admin approves (tenant `active`) or rejects it.

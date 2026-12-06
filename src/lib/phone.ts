@@ -72,6 +72,29 @@ export function isValidCustomerPhone(
 }
 
 /**
+ * The customer's WhatsApp id (`wa_id`): the full international number as bare
+ * digits, no plus — `01012345678` in Egypt is `201012345678`.
+ *
+ * Returns null whenever the number is not a valid mobile for the tenant's
+ * country, which includes the POS walk-in sentinel: an order with nobody on the
+ * other end must never produce an outbound message. Country rules are the same
+ * ones checkout enforces (`isValidCustomerPhone`), so a number that was good
+ * enough to place the order is good enough to message.
+ */
+export function toWhatsappId(
+  phone: string | null | undefined,
+  country: CountryCode | null | undefined,
+): string | null {
+  if (!isValidCustomerPhone(phone, country)) return null;
+  const clean = normalizePhone(phone as string);
+  const dial = country === "SA" ? "966" : "20";
+  if (clean.startsWith("+")) return clean.slice(1);
+  if (clean.startsWith("00")) return clean.slice(2);
+  // National form: drop the trunk zero, prepend the country code.
+  return dial + clean.slice(1);
+}
+
+/**
  * Returns localized format helper text for the customer phone input.
  */
 export function getPhoneFormatHint(country: CountryCode | null | undefined, locale: "en" | "ar" = "en"): string {

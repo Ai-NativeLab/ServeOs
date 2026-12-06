@@ -6,7 +6,14 @@ import type { CartLine, ConversationState } from "./schema";
 
 export type CatalogSlice = {
   categories: { id: string; name: string }[];
-  products: { id: string; categoryId: string; name: string; price: number; hasVariants: boolean; hasRequiredModifiers: boolean }[];
+  products: {
+    id: string; categoryId: string; name: string; price: number; hasVariants: boolean; hasRequiredModifiers: boolean;
+    /** Prescription-only in a vertical that reviews scripts: placeOrder needs a
+     *  signed-in customer and an upload, neither of which a chat can supply. */
+    requiresPrescription?: boolean;
+    /** Sold by length/area: placeOrder needs dimensions the chat cannot capture. */
+    dimensional?: boolean;
+  }[];
   variants: { id: string; productId: string; name: string; price: number }[];
 };
 
@@ -229,7 +236,20 @@ export function reduce(input: ReducerInput): ReducerOutput {
       const product = input.catalog.products.find((p) => p.id === tap.payload);
       if (!product) return reprompt(input, "That item is no longer available.");
 
-      // Anything the chat cannot configure goes to the storefront with the cart.
+      // Anything the chat cannot configure goes to the storefront with the cart
+      // (design D6: required modifiers, prescriptions, dimensional pricing).
+      // The product is NOT added: a basket holding it could never be placed
+      // from here (#150), so the customer picks it up on the storefront.
+      if (product.requiresPrescription) {
+        return keep(input, [{ kind: "text", body: `${product.name} needs a prescription — I'll send you a link with your basket ready, where you can add it and upload your prescription.` }], {
+          effects: [{ kind: "mintHandoff" }],
+        });
+      }
+      if (product.dimensional) {
+        return keep(input, [{ kind: "text", body: `${product.name} is cut to size — I'll send you a link with your basket ready, where you can add it with your measurements.` }], {
+          effects: [{ kind: "mintHandoff" }],
+        });
+      }
       if (product.hasRequiredModifiers) {
         return keep(input, [{ kind: "text", body: `${product.name} needs a few choices — I'll send you a link with your basket ready.` }], {
           effects: [{ kind: "mintHandoff" }],

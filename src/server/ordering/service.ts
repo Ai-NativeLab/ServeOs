@@ -107,6 +107,13 @@ export type PlaceOrderInput = {
   paymentReference?: string;
   paymentProofUrl?: string;
   channel?: "web" | "pos" | "whatsapp";
+  /**
+   * The customer explicitly agreed to WhatsApp updates about THIS order (the
+   * storefront's unchecked-by-default box). Honoured for web orders only: a
+   * chat order is opted in by being a chat order, and a POS sale never is. See
+   * `orders.whatsappOptIn`.
+   */
+  whatsappOptIn?: boolean;
   cashierUserId?: string;
   /** Server-resolved from the customer session — NEVER accepted from a client body. */
   customerId?: string;
@@ -608,6 +615,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // The canonical form the validator above checked (#187 review) — spacing,
       // bidi marks and Arabic-Indic digits are presentation, not the number.
       customerPhone: normalizePhone(input.customerPhone), customerEmail, notes: input.notes?.trim() || null,
+      whatsappOptIn: channel === "whatsapp" ? true : channel === "pos" ? false : input.whatsappOptIn === true,
       deliveryAreaId, deliveryAreaNameSnapshot: deliveryAreaName, deliveryAddressText: deliveryAddress,
       subtotal: money(totals.subtotal),
       vatRateSnapshot: money(totals.vatRate),
@@ -965,10 +973,11 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
       .returning();
     if (!updated) throw new InvalidTransitionError(order.status, to);
     if (to === "cancelled" || to === "rejected") await restockOrderItems(tx, tenantId, orderId, caps);
-    // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
-    // chat — enqueued here so the row commits with the transition, sent later
-    // by the scheduled worker (Phase 3, D7).
-    await enqueueStatusUpdate(tx, updated, to);
+    // confirmed/ready/out_for_delivery are announced to the customer on
+    // WhatsApp — for an order from ANY channel, when the tenant has a connected
+    // number and the phone is reachable (#218). Enqueued here so the row
+    // commits with the transition; sent later by the scheduled worker.
+    await enqueueStatusUpdate(tx, updated, to, { country: tenant?.country ?? "EG" });
     await tx.insert(orderStatusEvents).values({ tenantId, orderId, fromStatus: order.status, toStatus: to, changedByUserId: userId, reason: reason ?? null });
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },

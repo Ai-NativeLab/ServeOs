@@ -3,6 +3,7 @@ import { ResendEmailProvider } from "./resend-provider";
 import { FakeEmailProvider } from "./fake-provider";
 
 export type { EmailProvider, EmailMessage, ParsedEmailEvent } from "./provider";
+export { EmailNotConfiguredError } from "./provider";
 export { ResendEmailProvider } from "./resend-provider";
 export { FakeEmailProvider } from "./fake-provider";
 export { verifySvixSignature, parseResendWebhook, WebhookSignatureError } from "./webhook";

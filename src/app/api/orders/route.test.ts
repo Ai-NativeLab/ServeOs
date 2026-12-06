@@ -79,3 +79,19 @@ describe("/api/orders prescriptionId (#187 review)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] ?? {}).prescriptionId).toBe(id);
   });
 });
+
+describe("/api/orders WhatsApp opt-in (#218)", () => {
+  const sent = () => (placeOrderMock.mock.lastCall?.[1] ?? {}) as Record<string, unknown>;
+
+  it("forwards an explicit opt-in", async () => {
+    await POST(req({ whatsappOptIn: true }));
+    expect(sent().whatsappOptIn).toBe(true);
+  });
+
+  it("treats anything but a literal true as no consent", async () => {
+    for (const v of [undefined, false, "true", 1, "yes", null]) {
+      await POST(req({ whatsappOptIn: v }));
+      expect(sent().whatsappOptIn, String(v)).toBe(false);
+    }
+  });
+});

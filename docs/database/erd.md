@@ -316,7 +316,7 @@ erDiagram
 | `src/server/purchasing/schema.ts` | `po_receipt_lines`, `po_receipts`, `purchase_order_lines`, `purchase_orders`, `supplier_items`, `suppliers` |
 | `src/server/subscription/schema.ts` | `plans` †, `subscriptions` †, `usage_counters` † |
 | `src/server/tenancy/schema.ts` | `tenant_settings`, `tenants` † |
-| `src/server/whatsapp/schema.ts` | `cart_handoff_tokens`, `whatsapp_accounts` †, `whatsapp_conversations`, `whatsapp_messages`, `whatsapp_order_receipts`, `whatsapp_status_queue` |
+| `src/server/whatsapp/schema.ts` | `cart_handoff_tokens`, `whatsapp_accounts` †, `whatsapp_conversations`, `whatsapp_messages`, `whatsapp_order_receipts`, `whatsapp_status_queue`, `whatsapp_templates`, `whatsapp_account_secrets` |
 
 ## 4. Enums
 

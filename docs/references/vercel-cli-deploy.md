@@ -8,7 +8,7 @@ Vercel's **Hobby** plan refuses to deploy a **private** repository owned by a **
 
 Building in GitHub Actions and uploading a *prebuilt* deployment sidesteps the restriction: Vercel never pulls the source, it just receives an already-built artifact.
 
-**What this does not fix:** Hobby still caps crons at once per day (`vercel.json` runs the notifications worker at `0 3 * * *` for that reason), and Hobby is **not licensed for commercial use**. If either matters, Pro at $20/user/month is the honest answer and makes this workflow unnecessary.
+**What this does not fix:** Hobby still caps crons at once per day (which is why the notifications and fiscal workers are driven by GitHub scheduled workflows instead of `vercel.json`), and Hobby is **not licensed for commercial use**. If either matters, Pro at $20/user/month is the honest answer and makes this workflow unnecessary.
 
 ## What you need
 

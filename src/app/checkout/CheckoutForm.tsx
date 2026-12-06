@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
+import { CHECKOUT_WHATSAPP_COPY, checkoutWhatsappPayload } from "./checkout-whatsapp";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -36,6 +37,7 @@ export function CheckoutForm({
   country = "EG",
   initialName = "", initialPhone = "", initialAddress = "", initialEmail = "",
   fiscalEnabled = false,
+  whatsappUpdates = false,
   customer = null,
   initialCart,
   rxProductIds = [],
@@ -56,6 +58,8 @@ export function CheckoutForm({
   /** EG AND ETA activation `active`. Only then is the tax-receipt email field
    *  shown or sent — every other tenant's checkout is what it was before ETA. */
   fiscalEnabled?: boolean;
+  /** The store has a connected WhatsApp number: offer the (unchecked) opt-in. */
+  whatsappUpdates?: boolean;
   customer?: { id: string; name: string; email: string } | null;
   /** Test seam only: production hydrates the cart from localStorage inside the
    *  form (see the sync effect below). Passing it from the server is impossible
@@ -77,6 +81,7 @@ export function CheckoutForm({
   const [phone, setPhone] = useState(initialPhone);
   const [address, setAddress] = useState(initialAddress);
   const [email, setEmail] = useState(initialEmail);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
   const [notes, setNotes] = useState("");
   const [payMethod, setPayMethod] = useState<string>("cash");
   const [payRef, setPayRef] = useState("");
@@ -186,6 +191,7 @@ export function CheckoutForm({
           slug, branchId, fulfillmentType: fulfillment,
           customerName: name, customerPhone: phone, notes,
           ...checkoutEmailPayload(fiscalEnabled, email),
+          ...checkoutWhatsappPayload(whatsappUpdates, whatsappOptIn),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
           scheduledFor: when === "scheduled" ? slotIso : undefined,
@@ -453,6 +459,16 @@ export function CheckoutForm({
             onChange={(e) => setPhone(e.target.value)}
           />
         </div>
+        {whatsappUpdates && (
+          <label htmlFor="co-whatsapp" className="flex items-start gap-2 text-sm text-ink">
+            <input id="co-whatsapp" type="checkbox" className="mt-1" checked={whatsappOptIn} onChange={(e) => setWhatsappOptIn(e.target.checked)} />
+            <span>
+              {CHECKOUT_WHATSAPP_COPY.en.label}
+              <span className="block text-xs text-muted-foreground">{CHECKOUT_WHATSAPP_COPY.en.hint}</span>
+              <span className="block text-xs text-muted-foreground" dir="rtl" lang="ar">{CHECKOUT_WHATSAPP_COPY.ar.label} — {CHECKOUT_WHATSAPP_COPY.ar.hint}</span>
+            </span>
+          </label>
+        )}
         {/* OPTIONAL, and the label says what it is FOR rather than just what it
             is. An address asked for with no stated purpose reads as a mailing
             list, which is both why people decline and why the column it lands

@@ -2,7 +2,8 @@ import { withTenant } from "@/db/with-tenant";
 import { getTenantById, isTenantServable } from "@/server/tenancy/service";
 import { hasFeature } from "@/server/entitlements/service";
 import { verifyWebhookSignature } from "./signature";
-import { parseWebhook } from "./payload";
+import { parseWebhook, parseTemplateUpdates, type TemplateUpdate } from "./payload";
+import { recordTemplateStatus } from "./templates";
 import { eq } from "drizzle-orm";
 import { resolveAccount, recordInbound } from "./routing";
 import { whatsappMessages } from "./schema";
@@ -33,8 +34,11 @@ export async function ingestWebhook(
   if (!verifyWebhookSignature(rawBody, signature, appSecret())) throw new WebhookSignatureError();
 
   let parsed;
+  let templateUpdates: TemplateUpdate[];
   try {
-    parsed = parseWebhook(JSON.parse(rawBody));
+    const json = JSON.parse(rawBody);
+    parsed = parseWebhook(json);
+    templateUpdates = parseTemplateUpdates(json);
   } catch {
     return { accepted: 0, skipped: 0 };
   }
@@ -68,6 +72,12 @@ export async function ingestWebhook(
       tx.update(whatsappMessages)
         .set({ deliveryStatus: st.status })
         .where(eq(whatsappMessages.providerMessageId, st.providerMessageId)));
+  }
+
+  // Template review outcomes (#98): Meta approving, pausing or disabling a
+  // utility template is what turns the out-of-window status path on and off.
+  for (const u of templateUpdates) {
+    await recordTemplateStatus(u.wabaId, { ...u, at: u.at ? new Date(u.at * 1000) : null });
   }
 
   return { accepted, skipped };
