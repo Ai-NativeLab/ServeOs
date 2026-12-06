@@ -27,10 +27,19 @@ export const whatsappAccounts = pgTable("whatsapp_accounts", {
   coexistence: boolean("coexistence").notNull().default(true),
   linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
   disconnectedAt: timestamp("disconnected_at", { withTimezone: true }),
+  /** The tenant's chosen sender for PROACTIVE (template) messages when it has
+   *  more than one number. With none flagged, the oldest active number is it. */
+  isDefault: boolean("is_default").notNull().default(false),
+  /** Set when this number's stored token could not be used (undecryptable after
+   *  a key change, or missing). The number stays `active` — it still routes and
+   *  still holds its plan slot — but the dashboard shows "needs reconnecting"
+   *  instead of "connected", and reconnecting it clears this. */
+  needsReconnectAt: timestamp("needs_reconnect_at", { withTimezone: true }),
 }, (t) => [
   // PARTIAL unique: a churned number must be re-linkable by its next owner.
   // Verify the WHERE predicate survives generation (plan Task 1 Step 5).
   uniqueIndex("whatsapp_accounts_phone_active").on(t.phoneNumberId).where(sql`status = 'active'`),
+  uniqueIndex("whatsapp_accounts_tenant_default").on(t.tenantId).where(sql`is_default`),
 ]);
 
 export type WhatsappAccount = typeof whatsappAccounts.$inferSelect;
@@ -67,6 +76,12 @@ export type CartLine = { productId: string; variantId?: string; quantity: number
 export const whatsappConversations = pgTable("whatsapp_conversations", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  /** WHICH of the tenant's numbers this customer is talking to. A customer can
+   *  message two numbers of the same store; each is its own conversation, and a
+   *  reply inside the 24h window must leave from the number they wrote to.
+   *  Null only on rows created before the column existed — the runner adopts
+   *  such a row for the number that next receives a message from that customer. */
+  accountId: uuid("account_id").references(() => whatsappAccounts.id, { onDelete: "set null" }),
   waId: text("wa_id").notNull(),
   branchId: uuid("branch_id").references(() => branches.id, { onDelete: "set null" }),
   state: whatsappStateEnum("state").notNull().default("idle"),
@@ -79,7 +94,11 @@ export const whatsappConversations = pgTable("whatsapp_conversations", {
   profileName: text("profile_name"),
   lastInboundAt: timestamp("last_inbound_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-}, (t) => [uniqueIndex("whatsapp_conversations_tenant_wa").on(t.tenantId, t.waId)]);
+}, (t) => [
+  uniqueIndex("whatsapp_conversations_tenant_account_wa").on(t.tenantId, t.accountId, t.waId),
+  // Legacy rows (no number recorded) stay one per customer, as they always were.
+  uniqueIndex("whatsapp_conversations_tenant_wa_legacy").on(t.tenantId, t.waId).where(sql`account_id IS NULL`),
+]);
 
 /** Idempotency for the place-order effect — the pos_order_receipts pattern. */
 export const whatsappOrderReceipts = pgTable("whatsapp_order_receipts", {
@@ -134,6 +153,8 @@ export const whatsappStatusQueue = pgTable("whatsapp_status_queue", {
   templateName: text("template_name"),
   attempts: integer("attempts").notNull().default(0),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Why the last attempt failed. Never a token or a provider response body. */
+  lastError: text("last_error"),
   /** Provider message id once sent — joins delivery callbacks back. */
   wamid: text("wamid"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -163,6 +184,10 @@ export const whatsappTemplates = pgTable("whatsapp_templates", {
   previousStatus: text("previous_status"),
   metaTemplateId: text("meta_template_id"),
   reason: text("reason"),
+  /** When Meta says this status took effect (the webhook entry's own time, or
+   *  the moment of a sync). An event older than this is ignored, which makes
+   *  redelivered and out-of-order webhooks harmless. */
+  statusAt: timestamp("status_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("whatsapp_templates_account_name_lang").on(t.accountId, t.name, t.language)]);
 
@@ -184,3 +209,17 @@ export const whatsappAccountSecrets = pgTable("whatsapp_account_secrets", {
   ciphertext: text("ciphertext").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * A customer told this store to stop messaging them ("stop" / "إيقاف" sent to
+ * one of its numbers). Per tenant and phone: it suppresses every PROACTIVE
+ * message from that store to that number, whatever the order's own opt-in
+ * says, until the customer sends "start" again. Replies inside a conversation
+ * the customer is driving are not proactive and are unaffected.
+ */
+export const whatsappOptOuts = pgTable("whatsapp_opt_outs", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  waId: text("wa_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("whatsapp_opt_outs_tenant_wa").on(t.tenantId, t.waId)]);

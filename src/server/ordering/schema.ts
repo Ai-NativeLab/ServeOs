@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum, boolean } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 
@@ -66,6 +66,16 @@ export const orders = pgTable("orders", {
    * who leaves this blank is simply not emailed.
    */
   customerEmail: text("customer_email"),
+  /**
+   * The customer agreed to receive THIS ORDER's status updates on WhatsApp.
+   * Meta requires opt-in before a business-initiated message, so nothing is
+   * queued for an order where this is false. It is per order, never a standing
+   * subscription: a storefront customer ticks a box that is unchecked by
+   * default; an order placed inside a WhatsApp chat counts as opted in; a POS
+   * sale never is (the till captures neither a phone nor consent). A later
+   * "stop" from the customer (`whatsapp_opt_outs`) overrides it.
+   */
+  whatsappOptIn: boolean("whatsapp_opt_in").notNull().default(false),
   notes: text("notes"),
   cashierUserId: uuid("cashier_user_id"),
   rxReviewStatus: rxReviewStatusEnum("rx_review_status").notNull().default("not_required"),

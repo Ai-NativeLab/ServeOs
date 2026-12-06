@@ -61,6 +61,7 @@ const order: Order = {
   customerName: "Walk-in",
   customerPhone: "+201000000000",
   customerEmail: null,
+  whatsappOptIn: false,
   notes: null,
   cashierUserId: null,
   rxReviewStatus: "not_required",
