@@ -84,3 +84,20 @@ export function getPhoneFormatHint(country: CountryCode | null | undefined, loca
     ? "مثال: 01XXXXXXXXX"
     : "e.g. 01XXXXXXXXX";
 }
+
+/**
+ * The one spelling every form of a mobile number reduces to: the national
+ * number without its trunk zero ("1012345678" for 010 1234 5678, however it
+ * was typed — nationally, with +20 / 0020, or as a WhatsApp id). Used to
+ * recognise the same buyer across orders; never shown, never dialled.
+ *
+ * Empty for a blank and for the POS walk-in placeholder (all zeros), which
+ * identify nobody. Mirrored by the database function `customer_phone_key`
+ * (migration 0059) — `phone-key.test.ts` keeps the two in agreement.
+ */
+export function phoneKey(raw: string | null | undefined): string {
+  const digits = normalizePhone(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
+  if (/^201[0125]\d{8}$/.test(digits)) return digits.slice(2);
+  if (/^9665\d{8}$/.test(digits)) return digits.slice(3);
+  return digits;
+}

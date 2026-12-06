@@ -1,0 +1,45 @@
+import { describe, it, expect } from "vitest";
+import { sql } from "drizzle-orm";
+import { db } from "@/db/client";
+import { phoneKey } from "@/lib/phone";
+
+/**
+ * A buyer is "the same person" to a merchant when the number is the same, and
+ * the same number reaches the orders table spelled several ways: typed
+ * nationally at checkout, typed internationally, or as the WhatsApp id (country
+ * code, no plus). `phoneKey` is the one spelling they all reduce to.
+ */
+const SAME_EGYPTIAN_NUMBER = [
+  "01012345678", "+201012345678", "00201012345678", "201012345678",
+  "(010) 1234-5678", "+20 101 234 5678", "٠١٠١٢٣٤٥٦٧٨",
+];
+const SAME_SAUDI_NUMBER = ["0512345678", "+966512345678", "00966512345678", "966512345678", "۰۵۱۲۳۴۵۶۷۸"];
+
+describe("phoneKey", () => {
+  it("reduces every spelling of one Egyptian mobile to the same key", () => {
+    expect([...new Set(SAME_EGYPTIAN_NUMBER.map(phoneKey))]).toEqual(["1012345678"]);
+  });
+
+  it("reduces every spelling of one Saudi mobile to the same key", () => {
+    expect([...new Set(SAME_SAUDI_NUMBER.map(phoneKey))]).toEqual(["512345678"]);
+  });
+
+  it("keeps different numbers apart", () => {
+    expect(phoneKey("01012345678")).not.toBe(phoneKey("01112345678"));
+  });
+
+  it("gives nothing usable for a blank or the POS walk-in placeholder", () => {
+    expect(phoneKey("")).toBe("");
+    expect(phoneKey("000000000")).toBe("");
+  });
+
+  // The dashboard groups guests in SQL, so the database must agree with the
+  // TypeScript on every spelling — a disagreement would split one buyer in two.
+  it("matches the database's customer_phone_key() on every spelling", async () => {
+    const inputs = [...SAME_EGYPTIAN_NUMBER, ...SAME_SAUDI_NUMBER, "", "000000000", "12345", "+1 (415) 555-0100", "0020 abc"];
+    for (const raw of inputs) {
+      const { rows } = await db.execute<{ key: string }>(sql`SELECT customer_phone_key(${raw}) AS key`);
+      expect(rows[0].key, raw).toBe(phoneKey(raw));
+    }
+  });
+});
