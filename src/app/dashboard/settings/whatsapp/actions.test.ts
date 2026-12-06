@@ -46,7 +46,10 @@ vi.mock("@/server/whatsapp/cloud-api-provider", async () => {
 });
 
 import * as cloud from "@/server/whatsapp/cloud-api-provider";
-import { connectWhatsappAction, disconnectWhatsappAction } from "./actions";
+import { connectWhatsappAction, disconnectWhatsappAction, setDefaultWhatsappAction, refreshWhatsappTemplatesAction } from "./actions";
+import { withTenant } from "@/db/with-tenant";
+import { whatsappTemplates } from "@/server/whatsapp/schema";
+import { WhatsAppSendError } from "@/server/whatsapp/provider";
 
 const fakeMeta = (cloud as unknown as { fakeMeta: FakeWhatsAppProvider }).fakeMeta;
 
@@ -69,7 +72,7 @@ afterEach(() => {
 });
 
 let n = 0;
-async function signIn(role: "owner" | "manager" | "staff", plan: "basic" | "pro" = "pro") {
+async function signIn(role: "owner" | "manager" | "staff", plan: "basic" | "pro" | "growth" = "pro") {
   const i = n++;
   const [t] = await db.insert(tenants).values({
     slug: `wa-act-${i}`, name: "Roma", country: "EG", vertical: "restaurant", status: "active",
@@ -151,5 +154,95 @@ describe("disconnectWhatsappAction", () => {
 
     const [after] = await db.select().from(whatsappAccounts);
     expect(after.status).toBe("active");
+  });
+});
+
+describe("connectWhatsappAction with the popup's selection", () => {
+  it("links the number the merchant picked on a business account with several", async () => {
+    const { tenantId } = await signIn("owner");
+    fakeMeta.onSignup("multi", {
+      accessToken: "tok",
+      assets: [{ wabaId: "111", numbers: [
+        { phoneNumberId: "9001", displayPhoneNumber: "+20 10 0000 9001" },
+        { phoneNumberId: "9002", displayPhoneNumber: "+20 10 0000 9002" },
+      ] }],
+    });
+
+    const result = await connectWhatsappAction("multi", { wabaId: "111", phoneNumberId: "9002" });
+
+    expect(result).toBeUndefined();
+    const [row] = await db.select().from(whatsappAccounts);
+    expect(row).toMatchObject({ tenantId, phoneNumberId: "9002" });
+  });
+
+  it("ignores a selection that is not shaped like Meta ids, rather than passing it on", async () => {
+    await signIn("owner");
+    fakeMeta.onSignup("single", {
+      accessToken: "tok", assets: [{ wabaId: "222", numbers: [{ phoneNumberId: "9003", displayPhoneNumber: "+20 10 0000 9003" }] }],
+    });
+
+    const result = await connectWhatsappAction("single", { wabaId: { $ne: null }, phoneNumberId: "9003; DROP" } as never);
+
+    expect(result).toBeUndefined();
+    expect((await db.select().from(whatsappAccounts))[0].phoneNumberId).toBe("9003");
+  });
+});
+
+describe("setDefaultWhatsappAction", () => {
+  it("lets an owner choose the default number and refuses a manager", async () => {
+    const { tenantId, code } = await signIn("owner", "growth");
+    await connectWhatsappAction(code);
+    const [second] = await db.insert(whatsappAccounts).values({
+      tenantId, wabaId: "w2", phoneNumberId: "pn-second", displayPhoneNumber: "+20 11 0000 0002", tokenRef: "env://X", status: "active",
+    }).returning();
+
+    await setDefaultWhatsappAction(second.id);
+    expect((await db.select().from(whatsappAccounts)).filter((a) => a.isDefault).map((a) => a.id)).toEqual([second.id]);
+
+    current = { ...current!, roleKeys: ["manager"] } as DashboardContext;
+    const [first] = (await db.select().from(whatsappAccounts)).filter((a) => a.id !== second.id);
+    await expect(setDefaultWhatsappAction(first.id)).rejects.toThrow(/NEXT_REDIRECT/);
+    expect((await db.select().from(whatsappAccounts)).filter((a) => a.isDefault).map((a) => a.id)).toEqual([second.id]);
+  });
+});
+
+describe("refreshWhatsappTemplatesAction", () => {
+  it("pulls template status from Meta for a manager — it changes nothing a manager could not already see", async () => {
+    const { tenantId, code } = await signIn("owner");
+    await connectWhatsappAction(code);
+    const [account] = await db.select().from(whatsappAccounts);
+    fakeMeta.templates.set(account.wabaId, [{ id: "1", name: "order_confirmed", language: "en_US", status: "APPROVED" }]);
+    current = { ...current!, roleKeys: ["manager"] } as DashboardContext;
+
+    const result = await refreshWhatsappTemplatesAction(account.id);
+
+    expect(result).toBeUndefined();
+    const rows = await withTenant(tenantId, (tx) => tx.select().from(whatsappTemplates));
+    expect(rows.map((r) => [r.name, r.status])).toEqual([["order_confirmed", "approved"]]);
+  });
+
+  it("says the number needs reconnecting, and flags it, when Meta rejects the token", async () => {
+    const { code } = await signIn("owner");
+    await connectWhatsappAction(code);
+    const [account] = await db.select().from(whatsappAccounts);
+    fakeMeta.failListTemplates = new WhatsAppSendError(401);
+
+    const result = await refreshWhatsappTemplatesAction(account.id);
+    fakeMeta.failListTemplates = null;
+
+    expect(result?.error).toMatch(/reconnect/i);
+    expect((await db.select().from(whatsappAccounts))[0].needsReconnectAt).not.toBeNull();
+  });
+
+  it("returns a plain message when Meta cannot be reached", async () => {
+    const { code } = await signIn("owner");
+    await connectWhatsappAction(code);
+    const [account] = await db.select().from(whatsappAccounts);
+    fakeMeta.failListTemplates = new Error("WhatsApp template list failed: 500");
+
+    const result = await refreshWhatsappTemplatesAction(account.id);
+    fakeMeta.failListTemplates = null;
+
+    expect(result?.error).toMatch(/try again/i);
   });
 });

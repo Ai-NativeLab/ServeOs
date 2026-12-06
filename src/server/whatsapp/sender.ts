@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
+import { hasFeature } from "@/server/entitlements";
 import { whatsappAccounts, whatsappConversations, type WhatsappAccount } from "./schema";
 
 /** Meta's customer-service window: replies within 24h of the customer's last
@@ -53,4 +54,15 @@ export async function chooseSender(
     if (account) return { account, windowOpen: true };
   }
   return { account: fallback, windowOpen: false };
+}
+
+/**
+ * Does this store send order updates on WhatsApp at all — a connected number
+ * on a plan that includes WhatsApp? It is what decides whether checkout shows
+ * the opt-in box: asking for consent to messages that could never be sent
+ * would be noise. Never throws: a store with no plan simply does not.
+ */
+export async function offersOrderUpdates(tenantId: string): Promise<boolean> {
+  if ((await activeAccounts(tenantId)).length === 0) return false;
+  return hasFeature(tenantId, "whatsapp").catch(() => false);
 }

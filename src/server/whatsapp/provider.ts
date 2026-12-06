@@ -74,13 +74,14 @@ export type ExchangeResult = {
 };
 
 /**
- * Meta answered a send with a non-2xx status. Carries the status and nothing
- * else — never the token or the response body. 401 means the token itself was
- * rejected: the number needs reconnecting, and retrying will not help.
+ * Meta answered a call made WITH A NUMBER'S TOKEN (a send, a template listing)
+ * with a non-2xx status. Carries the status and nothing else — never the token
+ * or the response body. 401 means the token itself was rejected: the number
+ * needs reconnecting, and retrying will not help.
  */
 export class WhatsAppSendError extends Error {
-  constructor(public readonly status: number) {
-    super(`WhatsApp send failed: ${status}`);
+  constructor(public readonly status: number, what = "send") {
+    super(`WhatsApp ${what} failed: ${status}`);
     this.name = "WhatsAppSendError";
   }
 }

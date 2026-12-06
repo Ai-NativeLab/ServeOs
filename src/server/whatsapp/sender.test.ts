@@ -11,6 +11,8 @@ import { handleInbound } from "./runner";
 import { drainWhatsappStatus } from "./status-worker";
 import { recordTemplateStatus } from "./templates";
 import { setDefaultAccount } from "./linking";
+import { offersOrderUpdates } from "./sender";
+import { subscriptions } from "@/server/subscription/schema";
 import { seedWhatsappContext, inboundText } from "./test-helpers";
 
 const audit = {
@@ -180,5 +182,24 @@ describe("setDefaultAccount", () => {
     const rows = await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.tenantId, s.tenantId));
     expect(rows.filter((r) => r.isDefault).map((r) => r.id)).toEqual([s.a.id]);
     expect((await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.id, other.a.id)))[0].isDefault).toBe(false);
+  });
+});
+
+describe("offersOrderUpdates — whether checkout shows the opt-in box", () => {
+  it("is true for a store on a WhatsApp plan with a connected number", async () => {
+    const ctx = await seedWhatsappContext();
+    expect(await offersOrderUpdates(ctx.tenantId)).toBe(true);
+  });
+
+  it("is false once the number is disconnected", async () => {
+    const ctx = await seedWhatsappContext();
+    await db.update(whatsappAccounts).set({ status: "disconnected" }).where(eq(whatsappAccounts.id, ctx.account.id));
+    expect(await offersOrderUpdates(ctx.tenantId)).toBe(false);
+  });
+
+  it("is false — not an error — for a store with no plan at all", async () => {
+    const ctx = await seedWhatsappContext();
+    await db.delete(subscriptions).where(eq(subscriptions.tenantId, ctx.tenantId));
+    expect(await offersOrderUpdates(ctx.tenantId)).toBe(false);
   });
 });

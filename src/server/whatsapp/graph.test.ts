@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { exchangeCode, subscribeApp, listMessageTemplates } from "./graph";
+import { isCredentialFailure } from "./account-health";
 
 /**
  * No real call to Meta is ever made here: `fetch` is replaced with a stand-in
@@ -131,5 +132,20 @@ describe("listMessageTemplates", () => {
       { id: "2", name: "order_ready", language: "ar", status: "REJECTED" },
     ]);
     expect(calls[0].auth).toBe("Bearer BUSINESS-TOKEN");
+  });
+});
+
+describe("listMessageTemplates when Meta rejects the token", () => {
+  it("raises an error the caller recognises as 'this number needs reconnecting'", async () => {
+    stubGraph({ "/waba-77/message_templates": { status: 401, body: {} } });
+    const err = await listMessageTemplates("waba-77", "BUSINESS-TOKEN").catch((e) => e);
+    expect(isCredentialFailure(err)).toBe(true);
+    expect((err as Error).message).not.toContain("BUSINESS-TOKEN");
+  });
+
+  it("does not mistake an outage for a credential problem", async () => {
+    stubGraph({ "/waba-77/message_templates": { status: 500, body: {} } });
+    const err = await listMessageTemplates("waba-77", "BUSINESS-TOKEN").catch((e) => e);
+    expect(isCredentialFailure(err)).toBe(false);
   });
 });

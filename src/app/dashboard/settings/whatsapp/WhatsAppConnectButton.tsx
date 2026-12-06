@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { connectWhatsappAction } from "./actions";
@@ -45,11 +45,35 @@ function loadSdk(appId: string, version: string): Promise<FacebookSdk> {
   return sdk;
 }
 
+/** What the popup reports the merchant picked. Sent to the server as a hint
+ *  only: it chooses among what the signup covers and is never trusted alone. */
+type Selection = { wabaId?: string; phoneNumberId?: string };
+
+/** Reads Meta's `WA_EMBEDDED_SIGNUP` session message, or null for anything else. */
+function readSelection(event: MessageEvent): Selection | null {
+  let host: string;
+  try {
+    host = new URL(event.origin).hostname;
+  } catch {
+    return null;
+  }
+  if (host !== "facebook.com" && !host.endsWith(".facebook.com")) return null;
+  try {
+    const data = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+    if (data?.type !== "WA_EMBEDDED_SIGNUP" || typeof data.data !== "object" || data.data === null) return null;
+    const id = (v: unknown) => (typeof v === "string" && /^\d{1,32}$/.test(v) ? v : undefined);
+    return { wabaId: id(data.data.waba_id), phoneNumberId: id(data.data.phone_number_id) };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Launches Meta's Embedded Signup popup and hands the one-time code it returns
- * to the server. Nothing else from the popup is trusted or sent: which business
- * account and phone number the code stands for is read back from Meta on the
- * server (see `exchangeCode`).
+ * Launches Meta's Embedded Signup popup and hands the server the one-time code
+ * it returns, plus which business account and number the popup says the
+ * merchant picked. The server reads the real identifiers back from Meta (see
+ * `exchangeCode`); the selection only tells it WHICH of them to link when the
+ * account has several.
  *
  * The SDK is loaded when this button mounts rather than on click, because
  * `FB.login` must run inside the click itself or browsers block the popup. It
@@ -59,8 +83,13 @@ function loadSdk(appId: string, version: string): Promise<FacebookSdk> {
  * the merchant keeps using the WhatsApp Business app on the same number.
  */
 export function WhatsAppConnectButton({
-  appId, configId, graphVersion,
-}: { appId: string; configId: string; graphVersion: string }) {
+  appId, configId, graphVersion, label = "Connect WhatsApp number", variant,
+}: {
+  appId: string; configId: string; graphVersion: string;
+  label?: string;
+  variant?: React.ComponentProps<typeof Button>["variant"];
+}) {
+  const selection = useRef<Selection>({});
   const [fb, setFb] = useState<FacebookSdk | null>(null);
   const [sdkFailed, setSdkFailed] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -74,8 +103,19 @@ export function WhatsAppConnectButton({
     return () => { live = false; };
   }, [appId, graphVersion]);
 
+  // The popup posts the merchant's selection to this window while it is open.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const picked = readSelection(event);
+      if (picked) selection.current = { ...selection.current, ...picked };
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
   function launch() {
     if (!fb) return;
+    selection.current = {};
     setWaiting(true);
     // Meta's SDK requires a plain (non-async) callback here.
     fb.login(
@@ -89,7 +129,7 @@ export function WhatsAppConnectButton({
         // The code expires in about 30 seconds — exchange it straight away.
         startTransition(async () => {
           try {
-            const result = await connectWhatsappAction(code);
+            const result = await connectWhatsappAction(code, selection.current);
             if (result?.error) toast.error(result.error);
             else toast.success("WhatsApp number connected");
           } catch {
@@ -116,8 +156,8 @@ export function WhatsAppConnectButton({
 
   const busy = waiting || pending;
   return (
-    <Button type="button" onClick={launch} disabled={!fb || busy}>
-      {pending ? "Connecting…" : waiting ? "Waiting for Meta…" : !fb ? "Loading…" : "Connect WhatsApp number"}
+    <Button type="button" variant={variant} onClick={launch} disabled={!fb || busy}>
+      {pending ? "Connecting…" : waiting ? "Waiting for Meta…" : !fb ? "Loading…" : label}
     </Button>
   );
 }

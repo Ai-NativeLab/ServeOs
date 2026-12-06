@@ -4,7 +4,7 @@ import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { getWhatsappConnectState, type ConnectedNumber } from "@/server/whatsapp/connect";
 import { can } from "@/server/rbac/authorize";
 import { whatsappChatLink, buildOrderWhatsappMessage } from "@/lib/whatsapp";
-import { setWhatsappNumberAction, disconnectWhatsappAction } from "./actions";
+import { setWhatsappNumberAction, disconnectWhatsappAction, setDefaultWhatsappAction, refreshWhatsappTemplatesAction } from "./actions";
 import { WhatsAppConnectButton } from "./WhatsAppConnectButton";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -83,8 +83,8 @@ export default async function WhatsAppSettingsPage() {
         <h2 className="eyebrow text-primary mb-1">WhatsApp ordering</h2>
         <p className="text-sm text-muted-foreground mb-4">
           Connect your business number and customers can order by chatting with it. They also get a message
-          when their order is confirmed, ready, or out for delivery — for orders placed on your website and
-          at the till too, whenever we have their mobile number.
+          when their order is confirmed, ready, or out for delivery — for orders placed on your website
+          too, when they tick the box at checkout.
         </p>
 
         {connect.accounts.length > 0 && (
@@ -94,7 +94,12 @@ export default async function WhatsAppSettingsPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="font-mono text-sm font-medium">{a.displayPhoneNumber}</span>{" "}
-                    <Badge variant={a.status === "active" ? "default" : "outline"}>{STATUS_LABEL[a.status]}</Badge>
+                    {a.needsReconnect ? (
+                      <Badge variant="destructive">Needs reconnecting</Badge>
+                    ) : (
+                      <Badge variant={a.status === "active" ? "default" : "outline"}>{STATUS_LABEL[a.status]}</Badge>
+                    )}
+                    {a.isDefault && connect.activeCount > 1 && <> <Badge variant="secondary">Default for order updates</Badge></>}
                     <p className="text-xs text-muted-foreground mt-0.5">
                       {a.status === "active"
                         ? `Connected ${a.linkedAt.toLocaleDateString()}`
@@ -102,33 +107,65 @@ export default async function WhatsAppSettingsPage() {
                     </p>
                   </div>
                   {a.status === "active" && canManage && (
-                    <ConfirmActionButton
-                      action={disconnectWhatsappAction.bind(null, a.id)}
-                      label="Disconnect"
-                      size="sm"
-                      variant="ghost"
-                      title={`Disconnect ${a.displayPhoneNumber}?`}
-                      description="Customers will no longer be able to order by messaging this number, and order updates will stop. You can connect it again later."
-                      successMessage="WhatsApp number disconnected"
-                    />
+                    <div className="flex flex-wrap items-center gap-1">
+                      {a.needsReconnect && connect.config.available && (
+                        <WhatsAppConnectButton
+                          appId={connect.config.appId}
+                          configId={connect.config.configId}
+                          graphVersion={connect.config.graphVersion}
+                          label="Reconnect"
+                        />
+                      )}
+                      {!a.isDefault && connect.activeCount > 1 && (
+                        <ToastForm action={setDefaultWhatsappAction.bind(null, a.id)} successMessage="Default number updated">
+                          <SubmitButton size="sm" variant="ghost">Make default</SubmitButton>
+                        </ToastForm>
+                      )}
+                      <ConfirmActionButton
+                        action={disconnectWhatsappAction.bind(null, a.id)}
+                        label="Disconnect"
+                        size="sm"
+                        variant="ghost"
+                        title={`Disconnect ${a.displayPhoneNumber}?`}
+                        description="Customers will no longer be able to order by messaging this number, and order updates will stop. You can connect it again later."
+                        successMessage="WhatsApp number disconnected"
+                      />
+                    </div>
                   )}
                 </div>
-                {a.status === "active" && (
-                  <p className="text-xs text-muted-foreground mt-2">
-                    Order updates reach anyone who messaged this number in the last 24 hours. Later than that,
-                    WhatsApp only allows pre-approved templates:{" "}
-                    {a.templates.map((t, i) => (
-                      <span key={t.event}>
-                        {i > 0 && " · "}
-                        {EVENT_LABEL[t.event] ?? t.event} — {t.status === "approved" ? "approved" : t.status ? `not usable (${t.status})` : "not approved yet"}
-                      </span>
-                    ))}
-                    .
+                {a.needsReconnect && (
+                  <p className="text-xs text-destructive mt-2">
+                    We can no longer send from this number, so customers are not getting replies or order updates
+                    from it. {canManage ? "Reconnect it to restore them." : "Ask the store owner to reconnect it."}
                   </p>
+                )}
+                {a.status === "active" && (
+                  <div className="mt-2 flex flex-wrap items-start justify-between gap-2">
+                    <p className="text-xs text-muted-foreground max-w-prose">
+                      Order updates reach anyone who messaged this number in the last 24 hours. Later than that,
+                      WhatsApp only allows pre-approved templates:{" "}
+                      {a.templates.map((t, i) => (
+                        <span key={t.event}>
+                          {i > 0 && " · "}
+                          {EVENT_LABEL[t.event] ?? t.event} — {t.status === "approved" ? "approved" : t.status ? `not usable (${t.status})` : "not approved yet"}
+                        </span>
+                      ))}
+                      .
+                    </p>
+                    <ToastForm action={refreshWhatsappTemplatesAction.bind(null, a.id)} successMessage="Template status refreshed">
+                      <SubmitButton size="sm" variant="outline">Refresh</SubmitButton>
+                    </ToastForm>
+                  </div>
                 )}
               </li>
             ))}
           </ul>
+        )}
+        {connect.activeCount > 1 && (
+          <p className="text-xs text-muted-foreground mb-4">
+            With more than one number, a reply always comes from the number the customer messaged. Updates sent
+            later than 24 hours come from the default number.
+          </p>
         )}
 
         {connect.blockedBy ? (

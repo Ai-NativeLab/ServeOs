@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import type { AuditActorInput } from "@/server/audit/service";
 import { checkQuota, hasFeature, QuotaExceededError } from "@/server/entitlements";
@@ -6,10 +6,12 @@ import { DomainError } from "@/shared/errors";
 import { whatsappAccounts, type WhatsappAccount } from "./schema";
 import { GRAPH_VERSION } from "./graph";
 import { tokenEncryptionConfigured } from "./secrets";
-import { listStatusTemplates } from "./templates";
+import { listStatusTemplates, syncTemplates } from "./templates";
+import { CloudApiProvider } from "./cloud-api-provider";
+import { isCredentialFailure, markNeedsReconnect } from "./account-health";
 import { defaultAccountOf } from "./sender";
 import { linkAccount } from "./linking";
-import { WhatsappNotConfiguredError, WhatsappSignupFailedError } from "./errors";
+import { WhatsappNotConfiguredError, WhatsappSignupFailedError, WhatsappNeedsReconnectError, WhatsappUnreachableError } from "./errors";
 import type { WhatsAppProvider } from "./provider";
 import type { SignupSelection } from "./signup-selection";
 
@@ -133,5 +135,37 @@ export async function connectAccount(
     if (e instanceof DomainError) throw e;
     console.error("whatsapp: connect failed", e instanceof Error ? e.message : e);
     throw new WhatsappSignupFailedError();
+  }
+}
+
+/**
+ * The settings page's "Refresh" for one number: reads its templates' review
+ * status from Meta and updates what the store sees. For a template approved
+ * before the number was connected, or a webhook that never arrived.
+ *
+ * Returns how many templates changed. A number that is not this store's active
+ * number is a no-op. If Meta rejects the stored credential the number is
+ * flagged for reconnecting, exactly as a failed send would flag it.
+ */
+export async function refreshAccountTemplates(
+  tenantId: string,
+  accountId: string,
+  provider: Pick<WhatsAppProvider, "listTemplates"> = new CloudApiProvider(),
+): Promise<number> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) return 0;
+  const [account] = await withTenant(tenantId, (tx) => tx.select().from(whatsappAccounts)
+    .where(and(eq(whatsappAccounts.id, accountId), eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.status, "active")))
+    .limit(1));
+  if (!account) return 0;
+
+  try {
+    return await syncTemplates(account, provider);
+  } catch (e) {
+    if (isCredentialFailure(e)) {
+      await markNeedsReconnect(account, e);
+      throw new WhatsappNeedsReconnectError();
+    }
+    console.error("whatsapp: template refresh failed", e instanceof Error ? e.message : e);
+    throw new WhatsappUnreachableError();
   }
 }

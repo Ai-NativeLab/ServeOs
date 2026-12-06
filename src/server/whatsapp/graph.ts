@@ -1,4 +1,4 @@
-import type { ExchangeResult, RemoteTemplate } from "./provider";
+import { WhatsAppSendError, type ExchangeResult, type RemoteTemplate } from "./provider";
 import { selectSignupNumber, type SignupAssets, type SignupNumber, type SignupSelection } from "./signup-selection";
 
 export type { ExchangeResult };
@@ -111,7 +111,7 @@ export async function listMessageTemplates(wabaId: string, accessToken: string):
     `${GRAPH}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,language,status&limit=200`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
   );
-  if (!res.ok) throw new Error(`WhatsApp template list failed: ${res.status}`);
+  if (!res.ok) throw new WhatsAppSendError(res.status, "template list");
   const json = (await res.json()) as { data?: { id?: string; name?: string; language?: string; status?: string }[] };
   return (json.data ?? [])
     .filter((t) => typeof t.name === "string" && typeof t.language === "string" && typeof t.status === "string")

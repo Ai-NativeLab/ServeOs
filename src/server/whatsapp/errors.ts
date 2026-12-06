@@ -58,3 +58,31 @@ export class WhatsappNumberSelectionError extends WhatsappSignupFailedError {
       : "We couldn't tell which number you chose. Please try again and pick the number in the WhatsApp window.";
   }
 }
+
+/** The number's stored credential no longer works; only reconnecting fixes it. */
+export class WhatsappNeedsReconnectError extends DomainError {
+  readonly code = "whatsapp_needs_reconnect";
+  constructor() {
+    super("WhatsApp number needs reconnecting");
+    this.name = "WhatsappNeedsReconnectError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "يحتاج هذا الرقم إلى إعادة الربط. استخدم «إعادة الربط»."
+      : "This number needs reconnecting. Use Reconnect to restore it.";
+  }
+}
+
+/** WhatsApp could not be reached just now. Nothing was changed. */
+export class WhatsappUnreachableError extends DomainError {
+  readonly code = "whatsapp_unreachable";
+  constructor() {
+    super("WhatsApp could not be reached");
+    this.name = "WhatsappUnreachableError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "تعذر الوصول إلى واتساب الآن. يرجى المحاولة مرة أخرى."
+      : "We couldn't reach WhatsApp just now. Please try again.";
+  }
+}
