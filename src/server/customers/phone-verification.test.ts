@@ -11,7 +11,7 @@ import { FakeWhatsAppProvider } from "@/server/whatsapp/fake-provider";
 import { whatsappAccounts } from "@/server/whatsapp/schema";
 import { customers, customerOtpCodes } from "./schema";
 import { registerCustomer } from "./service";
-import { startPhoneVerification, confirmPhoneVerification, resolveOtpProvider } from "./phone-verification";
+import { startPhoneVerification, confirmPhoneVerification, resolveOtpProvider, hasLivePhoneCode } from "./phone-verification";
 import { OTP_PER_CUSTOMER_HOURLY, OTP_RESEND_COOLDOWN_MS } from "./limits";
 
 async function seedShop(slug: string, country = "EG") {
@@ -184,6 +184,24 @@ describe("phone verification by one-time code", () => {
     logged.mockRestore();
     // No cooldown is owed for a code that never left.
     expect((await startPhoneVerification(tenantId, customer.id, { locale: "en", provider })).ok).toBe(true);
+  });
+});
+
+describe("whether a code is waiting to be entered", () => {
+  it("is true from the moment a code is sent until it is used, expires, or the number changes", async () => {
+    const { tenantId, customer, mail, provider } = await withPhone("pv-30");
+    expect(await hasLivePhoneCode(tenantId, customer.id)).toBe(false);
+
+    await startPhoneVerification(tenantId, customer.id, { locale: "en", provider });
+    expect(await hasLivePhoneCode(tenantId, customer.id)).toBe(true);
+    expect(await hasLivePhoneCode(tenantId, customer.id, new Date(Date.now() + OTP_TTL_MS + 1000))).toBe(false);
+
+    await withTenant(tenantId, (tx) => tx.update(customers).set({ phone: "01199999999" }).where(eq(customers.id, customer.id)));
+    expect(await hasLivePhoneCode(tenantId, customer.id)).toBe(false);
+    await withTenant(tenantId, (tx) => tx.update(customers).set({ phone: "01012345678" }).where(eq(customers.id, customer.id)));
+
+    await confirmPhoneVerification(tenantId, customer.id, codeIn(mail.sent[0].html));
+    expect(await hasLivePhoneCode(tenantId, customer.id)).toBe(false);
   });
 });
 

@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { isPasswordResetTokenUsable } from "@/server/customers";
 import { getI18n } from "@/lib/i18n/server";
 import { AccountFrame, accountTenant } from "../AccountFrame";
@@ -20,17 +19,8 @@ export default async function ResetPasswordPage({ searchParams }: {
   const usable = tenant !== null && token !== "" && (await isPasswordResetTokenUsable(tenant.id, token));
 
   return (
-    <AccountFrame title={t("account.reset.title")} intro={usable ? t("account.reset.intro") : undefined}>
-      {usable ? (
-        <ResetPasswordForm token={token} />
-      ) : (
-        <div className="mt-4 space-y-4 text-center">
-          <p role="alert" className="text-sm text-status-danger-fg">{t("account.reset.invalid")}</p>
-          <Link href="/account/forgot" className="inline-block rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground">
-            {t("account.reset.requestAnother")}
-          </Link>
-        </div>
-      )}
+    <AccountFrame title={t("account.reset.title")}>
+      <ResetPasswordForm token={token} usable={usable} />
     </AccountFrame>
   );
 }

@@ -17,13 +17,15 @@ type Notice = { error?: string; message?: string };
  * and finishes whichever is not. Nothing here gates ordering — it is a status
  * and two optional chores.
  */
-export function VerificationPanel({ email, emailVerified, phone, phoneVerified }: {
+export function VerificationPanel({ email, emailVerified, phone, phoneVerified, phoneCodePending }: {
   email: string; emailVerified: boolean; phone: string | null; phoneVerified: boolean;
+  /** A code was already sent and is still waiting to be entered. */
+  phoneCodePending: boolean;
 }) {
   const { t } = useI18n();
   const [emailNotice, setEmailNotice] = useState<Notice>({});
   const [phoneNotice, setPhoneNotice] = useState<Notice>({});
-  const [codeRequested, setCodeRequested] = useState(false);
+  const [codeRequested, setCodeRequested] = useState(phoneCodePending);
   const [resending, startResend] = useTransition();
   const [sendingCode, startSendCode] = useTransition();
   const [confirmState, confirmAction, confirming] = useActionState(customerConfirmPhoneAction, undefined);

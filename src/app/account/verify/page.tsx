@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { isEmailVerificationTokenUsable } from "@/server/customers";
 import { getI18n } from "@/lib/i18n/server";
 import { AccountFrame, accountTenant } from "../AccountFrame";
@@ -23,17 +22,8 @@ export default async function VerifyEmailPage({ searchParams }: {
   const usable = tenant !== null && token !== "" && (await isEmailVerificationTokenUsable(tenant.id, token));
 
   return (
-    <AccountFrame title={t("account.verify.title")} intro={usable ? t("account.verify.intro") : undefined}>
-      {usable ? (
-        <VerifyEmailForm token={token} />
-      ) : (
-        <div className="mt-4 space-y-4 text-center">
-          <p role="alert" className="text-sm text-status-danger-fg">{t("account.verify.invalid")}</p>
-          <Link href="/account" className="inline-block rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground">
-            {t("account.verify.toAccount")}
-          </Link>
-        </div>
-      )}
+    <AccountFrame title={t("account.verify.title")}>
+      <VerifyEmailForm token={token} usable={usable} />
     </AccountFrame>
   );
 }

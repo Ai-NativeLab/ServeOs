@@ -146,6 +146,22 @@ export async function startPhoneVerification(
   return { ok: true, channel: provider.channel, sentTo: issued.sentTo };
 }
 
+/**
+ * Whether the customer has a code waiting to be entered — so the account page
+ * can keep showing the code box after they leave to read the message and come
+ * back. Says nothing about the code itself.
+ */
+export async function hasLivePhoneCode(tenantId: string, customerId: string, now: Date = new Date()): Promise<boolean> {
+  return withTenant(tenantId, async (tx) => {
+    const [row] = await tx.select({ destination: customerOtpCodes.destination, attempts: customerOtpCodes.attempts, phone: customers.phone })
+      .from(customerOtpCodes)
+      .innerJoin(customers, eq(customers.id, customerOtpCodes.customerId))
+      .where(and(eq(customerOtpCodes.customerId, customerId), isNull(customerOtpCodes.consumedAt), gt(customerOtpCodes.expiresAt, now)))
+      .orderBy(desc(customerOtpCodes.createdAt)).limit(1);
+    return row !== undefined && row.attempts < OTP_MAX_ATTEMPTS && row.destination === phoneKey(row.phone);
+  });
+}
+
 export type ConfirmPhoneVerificationResult =
   | { ok: true }
   | { ok: false; code: "no_code" | "invalid_code" | "too_many_attempts" };

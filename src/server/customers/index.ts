@@ -22,7 +22,7 @@ export {
   type SendVerificationResult, type VerifyEmailResult,
 } from "./email-verification";
 export {
-  startPhoneVerification, confirmPhoneVerification, resolveOtpProvider,
+  startPhoneVerification, confirmPhoneVerification, hasLivePhoneCode, resolveOtpProvider,
   type StartPhoneVerificationResult, type ConfirmPhoneVerificationResult,
 } from "./phone-verification";
 export {

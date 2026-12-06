@@ -4,6 +4,7 @@ import { isTenantServable } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { currentCustomer } from "@/server/customers/require-customer";
 import { listCustomerOrders } from "@/server/customers/service";
+import { hasLivePhoneCode } from "@/server/customers";
 import { orderStatusMeta } from "@/lib/order-status";
 import { getI18n } from "@/lib/i18n/server";
 import type { I18n, MessageKey } from "@/lib/i18n";
@@ -33,6 +34,8 @@ export default async function AccountPage() {
   }
 
   const me = await currentCustomer(tenant.id);
+  // A code they asked for and have not entered yet: keep the code box on screen.
+  const phoneCodePending = me !== null && me.phoneVerifiedAt === null && (await hasLivePhoneCode(tenant.id, me.id));
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -73,6 +76,7 @@ export default async function AccountPage() {
                 emailVerified={me.emailVerifiedAt !== null}
                 phone={me.phone}
                 phoneVerified={me.phoneVerifiedAt !== null}
+                phoneCodePending={phoneCodePending}
               />
             </section>
 
