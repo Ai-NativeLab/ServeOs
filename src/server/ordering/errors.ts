@@ -1,5 +1,5 @@
 import { DomainError, type Locale } from "@/shared/errors";
-import type { OrderLimitedField } from "@/lib/order-limits";
+import type { OrderLimitedField, OrderLimitedList } from "@/lib/order-limits";
 
 export class OrderValidationError extends DomainError {
   // `string`, not the literal: OrderFieldTooLongError below narrows it to its own code.
@@ -21,6 +21,9 @@ const FIELD_LABELS: Record<OrderLimitedField, { en: string; ar: string }> = {
   addressText: { en: "Address", ar: "العنوان" },
   paymentReference: { en: "Payment reference", ar: "مرجع الدفع" },
   paymentProofUrl: { en: "Payment proof link", ar: "رابط إثبات الدفع" },
+  orderDiscountReason: { en: "Discount reason", ar: "سبب الخصم" },
+  lineNote: { en: "Item note", ar: "ملاحظة الصنف" },
+  lineDiscountReason: { en: "Item discount reason", ar: "سبب خصم الصنف" },
 };
 
 /**
@@ -46,6 +49,32 @@ export class OrderFieldTooLongError extends OrderValidationError {
     return locale === "ar"
       ? `النص طويل جدًا في حقل «${label.ar}» — الحد الأقصى ${this.max} حرفًا`
       : `${label.en} is too long — please keep it to ${this.max} characters or fewer`;
+  }
+}
+
+/**
+ * #177: a list in the order holds more entries than `ORDER_LIST_LIMITS` allows
+ * — more lines than an order may have, or more option ids on one line than a
+ * line may have. Refused like an over-long field, and a subclass of
+ * OrderValidationError for the same reason: every handler already maps that
+ * class to "the order was refused for its content".
+ */
+export class OrderListTooLongError extends OrderValidationError {
+  override readonly code: "too_many_lines" | "too_many_options";
+  constructor(public readonly list: OrderLimitedList, public readonly max: number) {
+    super(`${list} exceeds ${max} entries`);
+    this.name = "OrderListTooLongError";
+    this.code = list === "lines" ? "too_many_lines" : "too_many_options";
+  }
+  override messageFor(locale: Locale): string {
+    if (this.list === "lines") {
+      return locale === "ar"
+        ? `عدد الأصناف في الطلب كبير جدًا — الحد الأقصى ${this.max} صنفًا`
+        : `This order has too many items — the maximum is ${this.max} lines`;
+    }
+    return locale === "ar"
+      ? `عدد الإضافات على الصنف الواحد كبير جدًا — الحد الأقصى ${this.max}`
+      : `One item has too many options — the maximum is ${this.max}`;
   }
 }
 

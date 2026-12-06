@@ -14,6 +14,7 @@ import { auditEvents } from "@/server/audit/schema";
 import { posAdjustmentEvents } from "./tender-schema";
 import { recordSale } from "./record-sale";
 import { seedPosContext, openShiftForCtx } from "./test-helpers";
+import { ORDER_LIST_LIMITS } from "@/lib/order-limits";
 
 const past = new Date(Date.now() - 60 * 60 * 1000);
 
@@ -220,6 +221,92 @@ describe("recordSale — till-wins replay", () => {
         }],
       },
     })).rejects.toThrow(/discount/i);
+  });
+});
+
+/**
+ * #177 review — "a sale replayed from an offline till must never be refused
+ * for field length". Every bound that REFUSES a live order is applied to a
+ * replay as a cut (text) or not at all (list sizes: a line cannot be dropped
+ * from a sale that happened).
+ */
+describe("recordSale — a replay is never refused for length (#177)", () => {
+  it("cuts over-long discount reasons, on the line and on the order, and says so", async () => {
+    const { ctx, productId, managerId, tenantId } = await seedPosContext("staff");
+    const pricing = await getCheckoutPricing(tenantId);
+    const expectedTotal = computeCartTotals(pricing, [{ unitPrice: 100, quantity: 1, discountAmount: 10 }], 5).total;
+    const lineReason = `${"r".repeat(119)}😀${"x".repeat(900)}`;
+    const orderReason = "o".repeat(5_000);
+
+    const res = await recordSale(ctx, {
+      clientOrderId: "replay-long-reason",
+      lines: [{ productId, quantity: 1, selectedOptionIds: [], discountAmount: 10, discountReason: lineReason }],
+      orderDiscountAmount: 5,
+      orderDiscountReason: orderReason as never,
+      expectedTotal,
+      payments: [],
+      authorizedByUserId: managerId,
+      replay: {
+        occurredAt: past,
+        lineSnapshots: [{
+          productId, productNameEn: "Margherita", productNameAr: "مارجريتا",
+          unitPrice: 100, quantity: 1, lineTotal: 90, discountAmount: 10,
+        }],
+      },
+    });
+
+    const adjustments = await withTenant(tenantId, (tx) =>
+      tx.select().from(posAdjustmentEvents).where(eq(posAdjustmentEvents.orderId, res.orderId)));
+    const reasonOf = (type: string) => adjustments.find((a) => a.type === type)!.reasonCode;
+    expect(reasonOf("line_discount")).toBe("r".repeat(119));
+    expect(reasonOf("order_discount")).toBe("o".repeat(120));
+    const [order] = await withTenant(tenantId, (tx) => tx.select().from(orders).where(eq(orders.id, res.orderId)));
+    expect(order.discountReason).toBe("o".repeat(120));
+
+    const [recorded] = await withTenant(tenantId, (tx) => tx.select().from(auditEvents)
+      .where(and(eq(auditEvents.action, "sale.recorded"), eq(auditEvents.entityId, res.orderId))));
+    expect(recorded.metadata).toMatchObject({
+      truncatedAtReplay: [
+        { field: "orderDiscountReason", max: 120, length: 5_000 },
+        { field: "lines[0].discountReason", max: 120, length: lineReason.length },
+      ],
+    });
+    // The discount audit rows carry the stored reason, not the original.
+    const discounts = await withTenant(tenantId, (tx) => tx.select().from(auditEvents)
+      .where(and(eq(auditEvents.action, "discount.line_applied"), eq(auditEvents.entityId, res.orderId))));
+    expect(discounts[0].metadata).toMatchObject({ reasonCode: "r".repeat(119) });
+  });
+
+  it("records a replay with more lines than a live order may have", async () => {
+    const { ctx, productId, tenantId } = await seedPosContext("owner");
+    const count = ORDER_LIST_LIMITS.lines + 1;
+    const res = await recordSale(ctx, {
+      clientOrderId: "replay-many-lines",
+      lines: Array.from({ length: count }, () => ({ productId, quantity: 1, selectedOptionIds: [] })),
+      expectedTotal: 100 * count,
+      payments: [],
+      replay: {
+        occurredAt: past,
+        lineSnapshots: Array.from({ length: count }, () => ({
+          productId, productNameEn: "Margherita", productNameAr: "مارجريتا", unitPrice: 100, quantity: 1, lineTotal: 100,
+        })),
+      },
+    });
+    const items = await withTenant(tenantId, (tx) => tx.select().from(orderItems).where(eq(orderItems.orderId, res.orderId)));
+    expect(items).toHaveLength(count);
+  });
+
+  it("still refuses the same over-long note on a LIVE sale, writing nothing", async () => {
+    const { ctx, productId, total } = await seedPosContext("owner");
+    await openShiftForCtx(ctx);
+    await expect(recordSale(ctx, {
+      clientOrderId: "live-long-notes",
+      lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+      notes: "n".repeat(501),
+      expectedTotal: total,
+      payments: [{ clientPaymentId: "p1", method: "cash", amount: total, tenderedAmount: total }],
+    })).rejects.toMatchObject({ code: "field_too_long", field: "notes" });
+    expect(await withTenant(ctx.tenantId, (tx) => tx.select().from(orders))).toHaveLength(0);
   });
 });
 

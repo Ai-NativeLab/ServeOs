@@ -8,9 +8,9 @@ import { createBranch, updateBranchOrdering, createDeliveryArea } from "@/server
 import { createCategory, createProduct, updateProduct } from "@/server/catalog/service";
 import { orders } from "./schema";
 import { placeOrder, getOrder, type PlaceOrderInput } from "./service";
-import { OrderValidationError, OrderFieldTooLongError } from "./errors";
-import { assertOrderFieldLengths } from "./field-limits";
-import { ORDER_FIELD_LIMITS } from "@/lib/order-limits";
+import { OrderValidationError, OrderFieldTooLongError, OrderListTooLongError } from "./errors";
+import { assertOrderFieldLengths, assertOrderListSizes, truncateOrderTextForReplay } from "./field-limits";
+import { ORDER_FIELD_LIMITS, ORDER_LINE_FIELD_LIMITS, ORDER_LIST_LIMITS } from "@/lib/order-limits";
 
 /**
  * #177 — `/api/orders` is public, unauthenticated and writes a row per call,
@@ -37,7 +37,7 @@ async function setup(slug: string) {
     ...over,
   });
   const orderCount = async () => (await withTenant(t.id, (tx) => tx.select({ id: orders.id }).from(orders))).length;
-  return { t, area, order, orderCount };
+  return { t, area, order, orderCount, pizza };
 }
 
 describe("placeOrder field length bounds (#177)", () => {
@@ -126,3 +126,108 @@ describe("assertOrderFieldLengths", () => {
     expect(err.messageFor("ar")).toContain("500");
   });
 });
+
+/**
+ * #177 review — the first pass bounded the order's own free text. What a LINE
+ * carries (its note, its discount reason), the order's discount reason, and
+ * the two lists a request can grow without limit — the lines themselves and
+ * the option ids on each — were still unbounded.
+ */
+describe("placeOrder bounds what lines carry, and how many (#177)", () => {
+  it("bounds a line note: the boundary is accepted, one more is refused", async () => {
+    const { t, order, orderCount, pizza } = await setup("fl-line-note");
+    const line = (note: string) => order({ lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [], note }] });
+    await placeOrder(t.id, line("n".repeat(ORDER_LINE_FIELD_LIMITS.lineNote)));
+    await expect(placeOrder(t.id, line("n".repeat(ORDER_LINE_FIELD_LIMITS.lineNote + 1))))
+      .rejects.toMatchObject({ code: "field_too_long", field: "lineNote", max: ORDER_LINE_FIELD_LIMITS.lineNote });
+    expect(await orderCount()).toBe(1);
+  });
+
+  it("refuses an over-long discount reason, on a line or on the order", async () => {
+    const { t, order, orderCount, pizza } = await setup("fl-reason");
+    const long = "r".repeat(ORDER_FIELD_LIMITS.orderDiscountReason + 1);
+    await expect(placeOrder(t.id, order({
+      channel: "pos", lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [], discountAmount: 5, discountReason: long }],
+    }))).rejects.toMatchObject({ code: "field_too_long", field: "lineDiscountReason" });
+    await expect(placeOrder(t.id, order({ channel: "pos", orderDiscountAmount: 5, orderDiscountReason: long })))
+      .rejects.toMatchObject({ code: "field_too_long", field: "orderDiscountReason" });
+    expect(await orderCount()).toBe(0);
+  });
+
+  it("refuses more lines than an order may have, before anything is stored", async () => {
+    const { t, order, orderCount, pizza } = await setup("fl-lines");
+    const lines = Array.from({ length: ORDER_LIST_LIMITS.lines + 1 }, () => ({ productId: pizza.id, quantity: 1, selectedOptionIds: [] }));
+    const err = await placeOrder(t.id, order({ lines })).catch((e) => e);
+    expect(err).toBeInstanceOf(OrderValidationError);
+    expect(err).toMatchObject({ code: "too_many_lines", max: ORDER_LIST_LIMITS.lines });
+    expect(await orderCount()).toBe(0);
+  });
+
+  it("refuses more option ids on one line than a line may have", async () => {
+    const { t, order, orderCount, pizza } = await setup("fl-options");
+    const selectedOptionIds = Array.from({ length: ORDER_LIST_LIMITS.selectedOptionIds + 1 }, () => crypto.randomUUID());
+    await expect(placeOrder(t.id, order({ lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds }] })))
+      .rejects.toMatchObject({ code: "too_many_options", max: ORDER_LIST_LIMITS.selectedOptionIds });
+    expect(await orderCount()).toBe(0);
+  });
+});
+
+describe("assertOrderListSizes", () => {
+  const line = (options = 0) => ({ selectedOptionIds: Array.from({ length: options }, (_, i) => `o${i}`) });
+
+  it("accepts exactly the maximum number of lines and refuses one more", () => {
+    expect(() => assertOrderListSizes({ lines: Array.from({ length: ORDER_LIST_LIMITS.lines }, () => line()) })).not.toThrow();
+    expect(() => assertOrderListSizes({ lines: Array.from({ length: ORDER_LIST_LIMITS.lines + 1 }, () => line()) }))
+      .toThrow(OrderListTooLongError);
+  });
+
+  it("accepts exactly the maximum number of option ids on a line and refuses one more", () => {
+    expect(() => assertOrderListSizes({ lines: [line(), line(ORDER_LIST_LIMITS.selectedOptionIds)] })).not.toThrow();
+    expect(() => assertOrderListSizes({ lines: [line(), line(ORDER_LIST_LIMITS.selectedOptionIds + 1)] }))
+      .toThrow(OrderListTooLongError);
+  });
+
+  it("says what the limit is, in both languages", () => {
+    const lines = new OrderListTooLongError("lines", 200);
+    expect(lines.code).toBe("too_many_lines");
+    expect(lines.messageFor("en")).toContain("200");
+    expect(lines.messageFor("ar")).toContain("200");
+    expect(new OrderListTooLongError("selectedOptionIds", 50).code).toBe("too_many_options");
+  });
+});
+
+describe("assertOrderFieldLengths on lines", () => {
+  const ok = { customerName: "A", customerPhone: "01000000000" };
+
+  it.each(Object.entries(ORDER_LINE_FIELD_LIMITS))("accepts %s at exactly %d characters and refuses one more", (field, max) => {
+    const key = field === "lineNote" ? "note" : "discountReason";
+    expect(() => assertOrderFieldLengths({ ...ok, lines: [{}, { [key]: "x".repeat(max) }] })).not.toThrow();
+    let thrown: unknown;
+    try { assertOrderFieldLengths({ ...ok, lines: [{}, { [key]: "x".repeat(max + 1) }] }); } catch (e) { thrown = e; }
+    expect(thrown).toBeInstanceOf(OrderFieldTooLongError);
+    expect(thrown).toMatchObject({ code: "field_too_long", field, max });
+  });
+});
+
+describe("truncateOrderTextForReplay", () => {
+  it("leaves text at exactly its limit alone and reports nothing", () => {
+    const input = { notes: "n".repeat(500), lines: [{ note: "x".repeat(200), discountReason: "promo" }] };
+    expect(truncateOrderTextForReplay(input)).toEqual({ input, truncated: [] });
+  });
+
+  it("cuts what is over, reports the field, the limit and the original length, and does not modify its argument", () => {
+    const input = { notes: `  ${"n".repeat(501)}  `, lines: [{ note: "ok" }, { note: "x".repeat(300) }] };
+    const { input: cut, truncated } = truncateOrderTextForReplay(input);
+    expect(cut.notes).toBe("n".repeat(500));
+    expect(cut.lines[1].note).toBe("x".repeat(200));
+    expect(cut.lines[0]).toBe(input.lines[0]);
+    expect(truncated).toEqual([
+      { field: "notes", max: 500, length: 501 },
+      { field: "lines[1].note", max: 200, length: 300 },
+    ]);
+    expect(input.lines[1].note).toHaveLength(300);
+    // Whatever it returns, the refusal it stands in for would now pass.
+    expect(() => assertOrderFieldLengths(cut)).not.toThrow();
+  });
+});
+

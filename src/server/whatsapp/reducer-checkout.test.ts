@@ -69,6 +69,36 @@ describe("checkout flow", () => {
     expect(out.nextCustomerName).toBe("P".repeat(ORDER_FIELD_LIMITS.customerName));
   });
 
+  // #177 review: the cut used to be a bare `slice`, which counts UTF-16 units
+  // and so can halve an emoji. The half left behind is an unpaired surrogate:
+  // Postgres stores U+FFFD for it and the Cloud API refuses the message.
+  it("never cuts a typed name through an emoji", () => {
+    const out = reduce(base({ state: "contact", inbound: { kind: "text", text: `${"x".repeat(119)}😀 and more` } }));
+    expect(out.nextCustomerName).toBe("x".repeat(119));
+    expect(out.nextCustomerName!.isWellFormed()).toBe(true);
+  });
+
+  it("never cuts the tapped profile name through an emoji", () => {
+    const out = reduce(base({
+      state: "contact", profileName: `${"P".repeat(119)}😀😀`,
+      inbound: { kind: "interactive", replyId: "name:5:profile" },
+    }));
+    expect(out.nextCustomerName).toBe("P".repeat(119));
+    expect(out.nextCustomerName!.isWellFormed()).toBe(true);
+  });
+
+  it("never cuts the 'Use <name>' button title through an emoji", () => {
+    // "Use " is 4 units; 15 letters bring it to 19, so the emoji straddles the 20-unit title limit.
+    const out = reduce(base({
+      state: "fulfillment", profileName: `${"n".repeat(15)}😀`,
+      inbound: { kind: "interactive", replyId: "ful:5:pickup" },
+    }));
+    const [message] = out.outbound;
+    const titles = message.kind === "buttons" ? message.buttons.map((b) => b.title) : [];
+    expect(titles[0]).toBe(`Use ${"n".repeat(15)}`);
+    expect(titles.every((t) => t.isWellFormed() && t.length <= 20)).toBe(true);
+  });
+
   it("emits the placeOrder effect on confirm", () => {
     const out = reduce(base({ state: "confirm", customerName: "Ahmed", inbound: { kind: "interactive", replyId: "confirm:5:yes" } }));
     expect(out.effects).toContainEqual({ kind: "placeOrder" });

@@ -3,7 +3,7 @@ import { renderRows, truncateTitle } from "./render";
 import type { OutboundMessage } from "./provider";
 import type { InboundEvent } from "./payload";
 import type { CartLine, ConversationState } from "./schema";
-import { ORDER_FIELD_LIMITS } from "@/lib/order-limits";
+import { ORDER_FIELD_LIMITS, truncateText } from "@/lib/order-limits";
 
 export type CatalogSlice = {
   categories: { id: string; name: string }[];
@@ -288,16 +288,18 @@ export function reduce(input: ReducerInput): ReducerOutput {
       return keep(input, [{
         kind: "buttons", body: "Almost done — what name should we put on the order?",
         buttons: [
-          { id: actionId("name", v, "profile"), title: `Use ${profile}`.slice(0, 20) },
+          { id: actionId("name", v, "profile"), title: truncateText(`Use ${profile}`, 20) },
           { id: actionId("name", v, "type"), title: "Type a name" },
         ],
       }], { nextState: "contact" });
     }
 
     case "contact": {
-      // The ONE bounded free-text field: stored verbatim, never parsed.
+      // The ONE bounded free-text field: stored verbatim, never parsed. Cut
+      // with `truncateText`, never a bare `slice`: a name ending in an emoji
+      // would otherwise be halved into an unpaired surrogate.
       if (inbound.kind === "text") {
-        const name = inbound.text.trim().slice(0, ORDER_FIELD_LIMITS.customerName);
+        const name = truncateText(inbound.text.trim(), ORDER_FIELD_LIMITS.customerName);
         if (!name) return reprompt(input, "Please send a name for the order.");
         return keep(input, [confirmSummary(input, name)], { nextState: "confirm", nextCustomerName: name });
       }
@@ -305,7 +307,7 @@ export function reduce(input: ReducerInput): ReducerOutput {
         // Cut to the same limit as a typed name (#177): placeOrder refuses a
         // longer one, and refusing here would dead-letter a confirmed order.
         // The customer sees exactly this name in the summary they confirm.
-        const name = input.profileName.trim().slice(0, ORDER_FIELD_LIMITS.customerName);
+        const name = truncateText(input.profileName.trim(), ORDER_FIELD_LIMITS.customerName);
         return keep(input, [confirmSummary(input, name)], {
           nextState: "confirm", nextCustomerName: name,
         });
