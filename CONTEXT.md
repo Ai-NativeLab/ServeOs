@@ -109,6 +109,10 @@
 
 - **Customer**: A registered end-user profile for storefront ordering.
 - **Customer Session**: An authentication session for customer-facing storefront access.
+- **Guest**: Someone who ordered without an account. Not a stored record: every order with no customer attached that shares one normalised phone number (`customer_phone_key`). Shown beside registered customers in the dashboard's customer directory; never merged into an account that merely claims the same number.
+- **Customer Token**: A single-use, expiring link mailed to a customer — password reset (1 hour) or email verification (24 hours). Only a hash of its secret is stored.
+- **Phone Code**: A six-digit one-time code that confirms a customer's phone number (10 minutes, 5 guesses). The delivery channel (`email` today, `whatsapp` when enabled) is recorded with the verification, because an emailed code does not prove possession of the handset.
+- **Verified (email / phone)**: A fact recorded on the customer, never a gate — an unverified account signs in and orders like any other.
 
 ## Prescriptions (Pharmacy Vertical)
 

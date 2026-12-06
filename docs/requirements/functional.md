@@ -85,6 +85,10 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 
 ### 3.7 Customers
 - Storefront customer accounts (email + password, `serveos_customer` session cookie, 30-day sessions).
+- Password reset by email: `/account/forgot` → single-use link (1 hour) → `/account/reset`. The request answers identically for any address and does its work after the response; a reset ends all of the customer's sessions. Limits: 3 emails per account and 10 per client address per hour.
+- Email verification: a link (24 hours) sent at registration and on request from `/account`; confirmed by a button on `/account/verify`. Verification is recorded, never required for ordering.
+- Phone verification by one-time code from `/account` (10 minutes, 5 guesses, one code a minute, 5 an hour). Delivered by email; WhatsApp delivery exists behind `OTP_CHANNEL=whatsapp` and is off by default.
+- Dashboard customer directory (`customers:manage`): registered customers and guests (orders without an account, grouped by normalised phone), paged and searchable by name, phone or email; a detail page per person with orders and totals; enable/disable for registered customers. Viewing the list or a detail page is audited (`customer.directory_viewed`, `customer.pii_viewed`).
 - Trade accounts (timber): an approved flag and a trade discount percentage, set by a user with `customers:manage`.
 
 ### 3.8 Audit
