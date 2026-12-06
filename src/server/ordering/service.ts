@@ -31,6 +31,7 @@ import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service"
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { notify } from "@/server/notifications/service";
 import { sendOrderPlacedPush } from "@/server/order-alerts/service";
+import { afterResponse } from "@/server/runtime/after-response";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
@@ -722,10 +723,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     // New-order alert (R2). Online channels only: a POS sale is rung up by the
-    // very person who would be alerted. On THIS tx, so the feed row and the
-    // queued email exist exactly when the order does. The email leaves on the
-    // outbox worker's schedule; the push below and the dashboard's own alert do
-    // not wait for it.
+    // very person who would be alerted. On THIS tx, so the feed row (and the
+    // queued email, when the tenant has opted in) exist exactly when the order
+    // does. An email leaves on the outbox worker's daily schedule; the push
+    // below and the dashboard's own alert do not wait for it.
     if (channel !== "pos") {
       const emailOn = await readOrderEmailAlerts(tx, tenantId);
       const type = input.fulfillmentType === "delivery" ? "Delivery" : "Pickup";
@@ -765,12 +766,17 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   }
   // Web push to subscribed staff devices — the alert that works with the
   // dashboard closed. After commit for the same reason as the broadcast, and
-  // it never throws: no VAPID keys, a dead device or a slow push service all
-  // leave the order exactly as placed.
+  // AFTER THE RESPONSE: the shopper who just paid is not kept waiting while we
+  // talk to a push service. In a request this hands the fan-out to Next's
+  // `after()`; outside one (tests, scripts) it runs inline. It never throws:
+  // no VAPID keys, a dead device or a slow push service all leave the order
+  // exactly as placed. No customer details are passed — see PlacedOrderAlert.
   if (channel !== "pos") {
-    await sendOrderPlacedPush(tenantId, {
-      orderId: result.orderId, orderNumber: result.orderNumber, customerName: input.customerName.trim(),
-      total: money(result.total), fulfillmentType: input.fulfillmentType,
+    await afterResponse("new-order push", async () => {
+      await sendOrderPlacedPush(tenantId, {
+        orderId: result.orderId, orderNumber: result.orderNumber,
+        total: money(result.total), fulfillmentType: input.fulfillmentType,
+      });
     });
   }
   return result;

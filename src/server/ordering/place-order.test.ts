@@ -1172,14 +1172,26 @@ describe("placeOrder — new-order alerts", () => {
     lines: [{ productId: c.pizza.id, quantity: 1, selectedOptionIds: [] }],
   });
 
-  it("a web order notifies owner and managers in-app and queues their email", async () => {
+  it("a web order notifies owner and managers in-app — and, by default, queues NO email", async () => {
     const c = await withStaff("po-alert-1");
     const res = await placeOrder(c.t.id, webOrder(c));
     const { rows, outbox } = await feed(c.t.id);
     expect(rows.map((r) => r.targetRole).sort()).toEqual(["manager", "owner"]);
     expect(rows[0]).toMatchObject({ type: "order_placed", entityType: "order", entityId: res.orderId, title: `New order #${res.orderNumber}` });
+    // Order emails are opt-in: the outbox drains once a day, 20 rows per
+    // tenant, oldest first, and must not be filled with order mail by default.
+    expect(outbox).toHaveLength(0);
+  });
+
+  it("with the tenant's email toggle on, the owner's and managers' emails are queued too", async () => {
+    const c = await withStaff("po-alert-1b");
+    const { setOrderEmailAlerts } = await import("@/server/tenancy/settings");
+    await setOrderEmailAlerts(c.t.id, true);
+    const res = await placeOrder(c.t.id, webOrder(c));
+    const { rows, outbox } = await feed(c.t.id);
+    expect(rows).toHaveLength(2);
     expect(outbox.map((o) => o.toEmail).sort()).toEqual([c.manager.email, c.owner.email].sort());
-    expect(outbox[0]).toMatchObject({ template: "order_placed", subject: `New order #${res.orderNumber}` });
+    expect(outbox[0]).toMatchObject({ template: "order_placed", subject: `New order #${res.orderNumber}`, status: "queued" });
   });
 
   it("a WhatsApp order alerts the same way", async () => {
@@ -1203,9 +1215,10 @@ describe("placeOrder — new-order alerts", () => {
     expect(provider.sent).toHaveLength(0);
   });
 
-  it("with the tenant's email toggle off, the in-app alert stays and no email is queued", async () => {
+  it("switching the email toggle back off stops the emails and keeps the in-app alert", async () => {
     const c = await withStaff("po-alert-4");
     const { setOrderEmailAlerts } = await import("@/server/tenancy/settings");
+    await setOrderEmailAlerts(c.t.id, true);
     await setOrderEmailAlerts(c.t.id, false);
     await placeOrder(c.t.id, webOrder(c));
     const { rows, outbox } = await feed(c.t.id);
@@ -1213,7 +1226,7 @@ describe("placeOrder — new-order alerts", () => {
     expect(outbox).toHaveLength(0);
   });
 
-  it("pushes to subscribed devices as soon as the order commits — no outbox worker involved", async () => {
+  it("pushes to subscribed devices once the order commits — no outbox worker involved, no customer details", async () => {
     const c = await withStaff("po-alert-5");
     const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
     await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
@@ -1222,11 +1235,37 @@ describe("placeOrder — new-order alerts", () => {
     let res;
     try { res = await placeOrder(c.t.id, webOrder(c)); } finally { release(); }
     expect(provider.sent).toHaveLength(1);
-    expect(provider.sent[0].message).toMatchObject({
-      title: `New order #${res.orderNumber}`, url: `/dashboard/orders/${res.orderId}`,
+    expect(provider.sent[0].message).toEqual({
+      title: `New order #${res.orderNumber}`, body: "Pickup · 114.00",
+      url: `/dashboard/orders/${res.orderId}`, tag: `order-${res.orderId}`,
     });
-    // The email is still only queued — nothing drained it.
-    expect((await feed(c.t.id)).outbox.every((o) => o.status === "queued")).toBe(true);
+    const payload = JSON.stringify(provider.sent[0].message);
+    expect(payload).not.toContain("Ahmed");
+    expect(payload).not.toContain("01000000000");
+    // No email was drained to make this happen — and by default none is queued.
+    expect((await feed(c.t.id)).outbox).toHaveLength(0);
+  });
+
+  it("does not make the shopper wait for the push: the order returns first, the push goes after the response", async () => {
+    const c = await withStaff("po-alert-5b");
+    const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
+    const { useAfterResponseScheduler } = await import("@/server/runtime/after-response");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const provider = new FakePushProvider();
+    const releaseProvider = usePushProvider(provider);
+    const afterTheResponse: (() => Promise<void>)[] = [];
+    const releaseScheduler = useAfterResponseScheduler((task) => { afterTheResponse.push(task); });
+    try {
+      const res = await placeOrder(c.t.id, webOrder(c));
+      expect(res.orderNumber).toBe(1);   // the shopper has their answer…
+      expect(provider.sent).toHaveLength(0); // …and nothing has been sent yet
+      expect(afterTheResponse).toHaveLength(1);
+      await afterTheResponse[0]();
+      expect(provider.sent).toHaveLength(1);
+    } finally {
+      releaseScheduler();
+      releaseProvider();
+    }
   });
 
   it("a failing push never fails the order", async () => {
@@ -1234,9 +1273,14 @@ describe("placeOrder — new-order alerts", () => {
     const { usePushProvider, savePushSubscription } = await import("@/server/order-alerts");
     await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
     const release = usePushProvider({ name: "broken", send: async () => { throw new Error("push service down"); } });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       await expect(placeOrder(c.t.id, webOrder(c))).resolves.toMatchObject({ orderNumber: 1 });
-    } finally { release(); }
+      expect(logged).toHaveBeenCalled(); // …but the failure is visible to an operator
+    } finally {
+      release();
+      logged.mockRestore();
+    }
   });
 
   it("an order that rolls back leaves no alert behind", async () => {

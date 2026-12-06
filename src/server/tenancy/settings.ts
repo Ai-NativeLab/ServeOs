@@ -38,7 +38,7 @@ export type TenantSettingsData = {
   upgradeRequest?: { planKey: string; requestedAt: string };
   shiftPolicy?: Partial<ShiftPolicy>;
   allowNegativeStock?: boolean;
-  /** Email owner + managers on every new online order. Absent = on. */
+  /** Email owner + managers on every new online order. Absent = OFF. */
   orderEmailAlerts?: boolean;
 };
 
@@ -237,10 +237,18 @@ export async function setAllowNegativeStock(tenantId: string, value: boolean | n
   await patchTenantSettings(tenantId, { allowNegativeStock: value ?? undefined });
 }
 
-/** Whether a new online order emails the owner and managers. On unless the
- *  tenant has switched it off. */
+/**
+ * Whether a new online order emails the owner and managers. OFF unless the
+ * tenant has switched it on.
+ *
+ * Opt-in on purpose. The outbox worker runs once a day and drains 20 rows per
+ * tenant, oldest first; a busy storefront with order emails on by default
+ * would fill that budget with order mail and starve the emails that have no
+ * other channel — supplier purchase orders, tax-submission failures. The
+ * immediate alerts (dashboard sound, web push) do not use the outbox at all.
+ */
 export async function getOrderEmailAlerts(tenantId: string): Promise<boolean> {
-  return (await getTenantSettings(tenantId)).orderEmailAlerts ?? true;
+  return (await getTenantSettings(tenantId)).orderEmailAlerts ?? false;
 }
 
 /** The same answer on a transaction the caller already holds — placeOrder
@@ -248,7 +256,7 @@ export async function getOrderEmailAlerts(tenantId: string): Promise<boolean> {
 export async function readOrderEmailAlerts(tx: Tx, tenantId: string): Promise<boolean> {
   const [row] = await tx.select({ data: tenantSettings.data }).from(tenantSettings)
     .where(eq(tenantSettings.tenantId, tenantId)).limit(1);
-  return (row?.data as TenantSettingsData | undefined)?.orderEmailAlerts ?? true;
+  return (row?.data as TenantSettingsData | undefined)?.orderEmailAlerts ?? false;
 }
 
 export async function setOrderEmailAlerts(tenantId: string, enabled: boolean, audit?: AuditActorInput): Promise<void> {
