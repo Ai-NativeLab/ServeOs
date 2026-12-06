@@ -165,6 +165,39 @@ describe("HttpZatcaTransport", () => {
       .toBe("This Version is not supported or not provided in the header.");
   });
 
+  it("requests a compliance CSID with the one-time password in the OTP header and no credentials", async () => {
+    const { impl, seen } = recordingFetch({ status: 200, body: "{}" });
+    await new HttpZatcaTransport(impl).requestComplianceCsid(cfg.apiBase, { otp: "123345", csrBase64: "Q1NS" });
+    expect(seen[0].url).toBe("https://zatca.test/e-invoicing/developer-portal/compliance");
+    const headers = new Headers(seen[0].init.headers);
+    expect(headers.get("otp")).toBe("123345");
+    expect(headers.get("accept-version")).toBe("V2");
+    expect(headers.get("authorization")).toBeNull();
+    expect(JSON.parse(String(seen[0].init.body))).toEqual({ csr: "Q1NS" });
+  });
+
+  it("sends compliance-check documents and the production CSID request with the compliance CSID as Basic auth", async () => {
+    const { impl, seen } = recordingFetch({ status: 200, body: "{}" });
+    const transport = new HttpZatcaTransport(impl);
+    await transport.checkComplianceInvoice(cfg.apiBase, creds, request);
+    await transport.requestProductionCsid(cfg.apiBase, creds, { complianceRequestId: "1234567890123" });
+    expect(seen.map((call) => [call.init.method, call.url.replace(cfg.apiBase, "")])).toEqual([
+      ["POST", "/compliance/invoices"], ["POST", "/production/csids"],
+    ]);
+    const basic = `Basic ${Buffer.from("TOKEN:SECRET").toString("base64")}`;
+    expect(seen.map((call) => new Headers(call.init.headers).get("authorization"))).toEqual([basic, basic]);
+    expect(JSON.parse(String(seen[1].init.body))).toEqual({ compliance_request_id: "1234567890123" });
+  });
+
+  it("renews with PATCH, carrying both the current CSID and a fresh one-time password", async () => {
+    const { impl, seen } = recordingFetch({ status: 200, body: "{}" });
+    await new HttpZatcaTransport(impl).renewProductionCsid(cfg.apiBase, creds, { otp: "654321", csrBase64: "Q1NS" });
+    expect([seen[0].init.method, seen[0].url]).toEqual(["PATCH", "https://zatca.test/e-invoicing/developer-portal/production/csids"]);
+    const headers = new Headers(seen[0].init.headers);
+    expect(headers.get("otp")).toBe("654321");
+    expect(headers.get("authorization")).toBe(`Basic ${Buffer.from("TOKEN:SECRET").toString("base64")}`);
+  });
+
   it("turns a network failure into a retryable transport error that does not leak the credentials", async () => {
     const impl = (async () => { throw new Error("connect ECONNREFUSED TOKEN:SECRET"); }) as unknown as typeof fetch;
     const failure = await new HttpZatcaTransport(impl).reportInvoice(cfg.apiBase, creds, request).catch((err: unknown) => err);

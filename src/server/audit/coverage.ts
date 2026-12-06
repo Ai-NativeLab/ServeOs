@@ -68,6 +68,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/fiscal/zatca/zatca-worker.ts",
   "src/server/fiscal/zatca/zatca-outcomes.ts",
   "src/server/fiscal/zatca/alerts.ts",
+  // Every writer here emits: registration, device creation, each onboarding
+  // step, renewal and retirement are owner actions on a compliance surface.
+  "src/server/fiscal/zatca/zatca-onboarding.ts",
   // Contributes no symbols today: drainEtaSubmissions is its only export and it
   // writes nothing directly — every status write lives in a private per-row
   // helper. Listed for the forward coverage described at the head of this list.
