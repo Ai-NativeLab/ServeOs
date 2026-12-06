@@ -4,6 +4,7 @@ import { withTenant } from "@/db/with-tenant";
 import { commitCount } from "@/server/inventory/service";
 import { InventoryConfigError } from "@/server/inventory/errors";
 import { webFingerprint } from "@/server/audit/fingerprint";
+import { invalidIdResponse } from "../../../../invalid-id";
 
 /**
  * Commits a count: one `count` ledger row per discrepant line, in a single
@@ -16,6 +17,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { ctx, denied } = await resolveInventoryContext("inventory:count");
   if (denied) return denied;
   const { id } = await params;
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
   try {
     await withTenant(ctx.tenantId, (tx) => commitCount(tx, ctx.tenantId, id, ctx.user.id, {
       actorUserId: ctx.user.id, fingerprint: webFingerprint(req),

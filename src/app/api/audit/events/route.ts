@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuditPermission } from "@/app/dashboard/audit-permission";
 import { UnauthorizedError } from "@/server/rbac/authorize";
 import { listAuditEvents } from "@/server/audit/read";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function GET(req: NextRequest) {
   let ctx;
@@ -12,6 +13,8 @@ export async function GET(req: NextRequest) {
     throw e; // requireDashboardUser redirects unauthenticated users
   }
   const p = req.nextUrl.searchParams;
+  const invalidId = invalidIdResponse({}, { actorUserId: p.get("actorUserId") || undefined });
+  if (invalidId) return invalidId;
   const events = await listAuditEvents(ctx.tenantId, {
     action: p.get("action") ?? undefined,
     entityType: p.get("entityType") ?? undefined,

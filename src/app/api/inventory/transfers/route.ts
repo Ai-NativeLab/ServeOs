@@ -4,6 +4,7 @@ import { withTenant } from "@/db/with-tenant";
 import { transferStock } from "@/server/inventory/service";
 import { DimensionalUomError, InventoryConfigError } from "@/server/inventory/errors";
 import { webFingerprint } from "@/server/audit/fingerprint";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function POST(req: NextRequest) {
   const { ctx, denied } = await resolveInventoryContext("inventory:manage");
@@ -14,6 +15,8 @@ export async function POST(req: NextRequest) {
       { error: "itemId, fromLocationId, toLocationId, uom and numeric baseQty are required" }, { status: 400 },
     );
   }
+  const invalidId = invalidIdResponse({ itemId: body.itemId, fromLocationId: body.fromLocationId, toLocationId: body.toLocationId });
+  if (invalidId) return invalidId;
   if (body.fromLocationId === body.toLocationId) {
     return NextResponse.json({ error: "source and destination must differ" }, { status: 400 });
   }

@@ -3,6 +3,7 @@ import { requirePosCashier, assertPermission } from "@/server/pos/require-cashie
 import { addTender, type TenderInput } from "@/server/pos/record-sale";
 import { posAuthResponse, NoOpenShiftError, PosCashierError, PosForbiddenError, PosSaleError } from "@/server/pos/errors";
 import { DomainError } from "@/shared/errors";
+import { invalidIdResponse } from "../../../../../invalid-id";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -21,6 +22,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     throw e;
   }
 
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
   const body = (await req.json()) as Partial<TenderInput>;
   if (!body.clientPaymentId || !body.method || body.amount === undefined) {
     return NextResponse.json({ error: "Missing clientPaymentId, method, or amount" }, { status: 400 });

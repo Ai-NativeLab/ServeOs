@@ -26,7 +26,9 @@ const req = (body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 const params = { params: Promise.resolve({ id: "11111111-1111-1111-1111-111111111111" }) };
-const line = (over = {}) => ({ poLineId: "l", receivedQty: 1, uom: "each", ...over });
+// A well-formed poLineId: since #176 the route refuses a malformed id on shape
+// alone, before it looks at quantities.
+const line = (over = {}) => ({ poLineId: "22222222-2222-2222-2222-222222222222", receivedQty: 1, uom: "each", ...over });
 
 describe("POST [id]/receipts route validation", () => {
   it('coerces a string receivedQty to a number before calling postReceipt (R4)', async () => {

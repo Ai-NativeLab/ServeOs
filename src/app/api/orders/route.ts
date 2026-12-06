@@ -7,6 +7,7 @@ import { CUSTOMER_COOKIE } from "@/server/customers/require-customer";
 import { validateCustomerSession } from "@/server/customers/service";
 import { DomainError } from "@/shared/errors";
 import { isUuid } from "@/lib/uuid";
+import { invalidIdResponse, rows } from "../invalid-id";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -33,6 +34,20 @@ export async function POST(req: NextRequest) {
   if (body.prescriptionId !== undefined && body.prescriptionId !== null && !isUuid(body.prescriptionId)) {
     return NextResponse.json({ error: "Invalid prescriptionId" }, { status: 400 });
   }
+
+  // #176: every id in the payload is shape-checked here, before the tenant
+  // lookup or any other query. The `String(...)` coercion below would otherwise
+  // hand "not-a-uuid" (or "" for a missing branchId) to a uuid column.
+  const rawLines = rows(body.lines);
+  const invalidId = invalidIdResponse(
+    { branchId: body.branchId, "lines.productId": rawLines.map((l) => l.productId) },
+    {
+      areaId: body.areaId,
+      "lines.variantId": rawLines.map((l) => l.variantId),
+      "lines.selectedOptionIds": rawLines.flatMap((l) => (Array.isArray(l.selectedOptionIds) ? l.selectedOptionIds : [])),
+    },
+  );
+  if (invalidId) return invalidId;
 
   const tenant = await getTenantBySlug(slug);
   if (!tenant || !isTenantServable(tenant)) return NextResponse.json({ error: "Not found" }, { status: 404 });

@@ -3,6 +3,7 @@ import { resolvePurchasingContext, resolvePurchasingActor } from "@/app/dashboar
 import { createDraftPo, listPurchaseOrders } from "@/server/purchasing/service";
 import { purchasingErrorResponse } from "../purchasing-errors";
 import { parseLines } from "./validation";
+import { invalidIdResponse } from "../invalid-id";
 
 export async function GET(req: NextRequest) {
   const { ctx, denied } = await resolvePurchasingContext("purchasing:manage");
@@ -29,6 +30,8 @@ export async function POST(req: NextRequest) {
   }
   const lines = parseLines(body.lines);
   if ("error" in lines) return NextResponse.json({ error: lines.error }, { status: 400 });
+  const invalidId = invalidIdResponse({ supplierId: body.supplierId, branchId: body.branchId, "lines.itemId": lines.map((l) => l.itemId) });
+  if (invalidId) return invalidId;
   try {
     const actor = await resolvePurchasingActor(ctx);
     const { poId, poNumber } = await createDraftPo(actor, {

@@ -5,6 +5,7 @@ import {
   CashCountMismatchError, NoOpenShiftError, posAuthResponse, PosCashierError, PosForbiddenError,
   ShiftClosedError,
 } from "@/server/pos/errors";
+import { invalidIdResponse } from "../../../../invalid-id";
 
 type CloseBody = Partial<CloseShiftInput> & { shiftId?: string };
 
@@ -31,6 +32,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "count.countedTotal must be a finite number" }, { status: 400 });
   }
 
+  const invalidId = invalidIdResponse({}, { shiftId: body.shiftId });
+  if (invalidId) return invalidId;
   const shiftId = body.shiftId ?? (await findOpenShift(ctx.tenantId, ctx.deviceId))?.id;
   if (!shiftId) return NextResponse.json({ error: "No open shift on this device" }, { status: 409 });
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { loginForPos } from "@/server/pos/service";
 import { webFingerprint } from "@/server/audit/fingerprint";
 import { PosLoginError, posAuthResponse } from "@/server/pos/errors";
+import { invalidIdResponse } from "../../../invalid-id";
 
 export async function POST(req: NextRequest) {
   const { slug, email, password, branchId } = (await req.json()) as {
@@ -13,6 +14,8 @@ export async function POST(req: NextRequest) {
   if (!slug || !email || !password) {
     return NextResponse.json({ error: "Missing restaurant, email, or password" }, { status: 400 });
   }
+  const invalidId = invalidIdResponse({}, { branchId });
+  if (invalidId) return invalidId;
   try {
     const res = await loginForPos(slug.trim().toLowerCase(), email.trim(), password, branchId ?? null, { fingerprint: webFingerprint(req) });
     return NextResponse.json(res);

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolvePurchasingContext, resolvePurchasingActor } from "@/app/dashboard/purchasing-permission";
 import { listReorderRules, upsertReorderRule } from "@/server/purchasing/reorder";
 import { purchasingErrorResponse } from "../../purchasing-errors";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function GET() {
   const { ctx, denied } = await resolvePurchasingContext("purchasing:manage");
@@ -25,6 +26,8 @@ export async function PUT(req: NextRequest) {
   if (typeof body.locationId !== "string" || !body.locationId) {
     return NextResponse.json({ error: "locationId is required" }, { status: 400 });
   }
+  const invalidId = invalidIdResponse({ itemId: body.itemId, locationId: body.locationId }, { preferredSupplierId: body.preferredSupplierId });
+  if (invalidId) return invalidId;
   const reorderPoint = Number(body.reorderPoint);
   const reorderQty = Number(body.reorderQty);
   if (!Number.isFinite(reorderPoint) || reorderPoint < 0) {

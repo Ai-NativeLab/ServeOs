@@ -6,6 +6,7 @@ import { inventoryItems, inventoryItemKindEnum } from "@/server/inventory/schema
 import { assertInventoryUom, assertSameDimension } from "@/server/inventory/uom";
 import { DimensionalUomError, InventoryConfigError } from "@/server/inventory/errors";
 import { invalidFactor } from "../validation";
+import { invalidIdResponse } from "../../../invalid-id";
 
 /**
  * Edits an item's descriptive fields, conversion factors and active flag.
@@ -19,6 +20,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   const { ctx, denied } = await resolveInventoryContext("inventory:manage");
   if (denied) return denied;
   const { id } = await params;
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
   const body = await req.json();
 
   if (body?.baseUom !== undefined) {

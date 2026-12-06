@@ -4,6 +4,7 @@ import { CapabilityNotEnabledError } from "@/server/verticals/errors";
 import { getRecipe, updateRecipe, setRecipeComponents } from "@/server/inventory/recipes";
 import { DimensionalUomError, InventoryConfigError } from "@/server/inventory/errors";
 import { webFingerprint } from "@/server/audit/fingerprint";
+import { invalidIdResponse, rows } from "../../../invalid-id";
 
 function toStatus(e: unknown): NextResponse | null {
   if (e instanceof CapabilityNotEnabledError) return NextResponse.json({ error: e.message }, { status: 409 });
@@ -17,6 +18,8 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const { ctx, denied } = await resolveInventoryContext("inventory:view");
   if (denied) return denied;
   const { id } = await params;
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
   const recipe = await getRecipe(ctx.tenantId, id);
   if (!recipe) return NextResponse.json({ error: "Not found" }, { status: 404 });
   return NextResponse.json(recipe);
@@ -32,6 +35,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   if (denied) return denied;
   const { id } = await params;
   const body = await req.json();
+  const invalidId = invalidIdResponse({ id, "components.itemId": rows(body?.components).map((c) => c.itemId) });
+  if (invalidId) return invalidId;
   const audit = { actorUserId: ctx.user.id, fingerprint: webFingerprint(req) };
 
   try {
