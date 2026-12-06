@@ -11,6 +11,20 @@ export type EmailMessage = {
   idempotencyKey: string;
 };
 
+/**
+ * The provider cannot send ANYTHING until an operator fixes the deployment: a
+ * missing or rejected API key, an unverified sending domain. Distinct from a
+ * send that failed, because retrying does not help and the message itself is
+ * fine — the outbox worker leaves such a row queued without spending one of
+ * its attempts. The message names the setting, never its value.
+ */
+export class EmailNotConfiguredError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "EmailNotConfiguredError";
+  }
+}
+
 /** Shaped like BillingProvider (src/server/billing/provider.ts): a tiny
  *  interface, one concrete implementation behind it, env-selected once. */
 export interface EmailProvider {

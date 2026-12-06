@@ -1,4 +1,4 @@
-import type { EmailMessage, EmailProvider } from "./provider";
+import { EmailNotConfiguredError, type EmailMessage, type EmailProvider } from "./provider";
 
 const RESEND_API = "https://api.resend.com/emails";
 
@@ -12,7 +12,7 @@ export class ResendEmailProvider implements EmailProvider {
 
   async send(message: EmailMessage): Promise<{ providerMessageId: string }> {
     const key = process.env.RESEND_API_KEY;
-    if (!key) throw new Error("RESEND_API_KEY is not set");
+    if (!key) throw new EmailNotConfiguredError("RESEND_API_KEY is not set");
 
     const res = await fetch(RESEND_API, {
       method: "POST",
@@ -31,6 +31,11 @@ export class ResendEmailProvider implements EmailProvider {
     });
     if (!res.ok) {
       // Never include the API key or the raw response body in the thrown message.
+      // 401 is a missing/revoked key and 403 an unverified sending domain or a
+      // restricted key: both are the deployment's configuration, not this email.
+      if (res.status === 401 || res.status === 403) {
+        throw new EmailNotConfiguredError(`Resend rejected the request (${res.status}): check RESEND_API_KEY and the sending domain`);
+      }
       throw new Error(`Resend send failed: ${res.status}`);
     }
     const json = (await res.json()) as { id?: string };
