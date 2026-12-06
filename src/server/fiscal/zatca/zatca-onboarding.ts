@@ -462,12 +462,34 @@ async function failure(tenantId: string, unitId: string, code: OnboardingFailure
   return { ok: false, code, message, unit: await refresh(tenantId, unitId) };
 }
 
-/** The production gate for an onboarding step: a refusal result when the
- *  tenant is in production and the gate is closed — BEFORE any key is
- *  generated or ZATCA is called. */
+/**
+ * Owner wording for a deployment that has no ZATCA address for this
+ * environment, or null when it has one. Simulation and production addresses
+ * are deployment configuration (`zatcaApiBase`); without one there is nowhere
+ * to send a request. As with the production gate, the setting's name goes to
+ * the server log and nowhere the owner reads.
+ */
+function apiAddressRefusal(environment: ZatcaEnvironment, what: string): string | null {
+  try {
+    zatcaApiBase(environment);
+    return null;
+  } catch (err) {
+    if (!(err instanceof ZatcaConfigError)) throw err;
+    console.warn(`[fiscal] ZATCA ${environment} is not reachable from this deployment (${what}): ${err.message}`);
+    return `ZATCA's ${environment} service is not set up on this ServeOS deployment yet. Contact ServeOS support; nothing has been sent to ZATCA.`;
+  }
+}
+
+/**
+ * What the DEPLOYMENT must have before an onboarding step may run: an open
+ * production gate (production only) and a ZATCA address for the tenant's
+ * environment. A refusal result when either is missing — BEFORE any key is
+ * generated or ZATCA is called, so nothing is left half-done.
+ */
 async function gateRefusal(tenantId: string, unitId: string): Promise<OnboardingResult | null> {
   const { config } = await withTenant(tenantId, (tx) => load(tx, tenantId, unitId));
-  const refusal = productionGateRefusal(config.environment, `tenant ${tenantId} onboarding EGS unit ${unitId}`);
+  const what = `tenant ${tenantId} onboarding EGS unit ${unitId}`;
+  const refusal = productionGateRefusal(config.environment, what) ?? apiAddressRefusal(config.environment, what);
   return refusal ? failure(tenantId, unitId, "not-ready", refusal) : null;
 }
 

@@ -126,6 +126,54 @@ describe("saveZatcaRegistration", () => {
     }
   });
 
+  it.each([
+    ["simulation", "ZATCA_API_BASE_SIMULATION"],
+    ["production", "ZATCA_API_BASE_PRODUCTION"],
+  ] as const)("refuses to onboard in %s when the deployment has no address for it — in owner words, calling ZATCA for nothing", async (environment, setting) => {
+    const pos = await freshTenant();
+    process.env.ZATCA_ARCHIVE_TARGET = "s3://ksa-archive"; // the production gate is open; this is a different gap
+    delete process.env[setting];
+    await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment });
+    const unit = await createEgsUnit(pos.tenantId, UNIT);
+    const zatca = fakeZatcaOnboarding();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await onboardEgsUnit(pos.tenantId, unit.id, { otp: "123345" }, { transport: zatca.transport });
+      expect(result).toMatchObject({ ok: false, code: "not-ready", unit: { status: "draft" } });
+      expect(result.ok === false && result.message).toMatch(/contact ServeOS support/i);
+      expect(result.ok === false && result.message).not.toMatch(/ZATCA_[A-Z]|env key|process\.env/);
+      expect(zatca.calls).toHaveLength(0);
+      // No key was generated for a request that could not be sent.
+      expect((await unitRow(pos.tenantId, unit.id)).privateKeyRef).toBeNull();
+      // The setting's name is for whoever fixes the deployment: it is in the log.
+      expect(log.mock.calls.flat().join(" ")).toContain(setting);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("refuses a renewal the same way when the address has gone missing after go-live", async () => {
+    const pos = await freshTenant();
+    process.env.ZATCA_API_BASE_SIMULATION = "https://zatca.test/simulation";
+    const zatca = fakeZatcaOnboarding();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "simulation" });
+      const unit = await createEgsUnit(pos.tenantId, UNIT);
+      expect(await onboardEgsUnit(pos.tenantId, unit.id, { otp: "123345" }, { transport: zatca.transport })).toMatchObject({ ok: true });
+      const callsBefore = zatca.calls.length;
+      delete process.env.ZATCA_API_BASE_SIMULATION;
+      const result = await renewEgsUnit(pos.tenantId, unit.id, { otp: "123345" }, { transport: zatca.transport });
+      expect(result).toMatchObject({ ok: false, code: "not-ready", unit: { status: "active" } });
+      expect(result.ok === false && result.message).not.toMatch(/ZATCA_[A-Z]/);
+      expect(zatca.calls).toHaveLength(callsBefore);
+      expect(log.mock.calls.flat().join(" ")).toContain("ZATCA_API_BASE_SIMULATION");
+    } finally {
+      log.mockRestore();
+      delete process.env.ZATCA_API_BASE_SIMULATION;
+    }
+  });
+
   it("refuses to move an active device's tenant to another environment", async () => {
     const { pos, unit } = await registered();
     await onboardEgsUnit(pos.tenantId, unit.id, { otp: "123345" }, { transport: fakeZatcaOnboarding().transport });
