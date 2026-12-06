@@ -149,6 +149,22 @@ async function countMessage(tenantId: string): Promise<void> {
   }
 }
 
+/**
+ * Whether this shopper is part-way through an order: a conversation that is past
+ * its start, not finished, and not gone stale (past the TTL handleInbound
+ * restarts it anyway). The rule that an order in progress is always finished
+ * hangs on this — both here, for the message limit, and in ingest, which would
+ * otherwise drop the shopper's next message the moment WhatsApp ordering leaves
+ * the merchant's plan.
+ */
+export async function conversationInProgress(tenantId: string, waId: string): Promise<boolean> {
+  const [conv] = await withTenant(tenantId, (tx) => tx.select().from(whatsappConversations)
+    .where(and(eq(whatsappConversations.tenantId, tenantId), eq(whatsappConversations.waId, waId)))
+    .limit(1));
+  if (!conv || conv.state === "idle" || conv.state === "placed") return false;
+  return conv.updatedAt.getTime() >= Date.now() - CONVERSATION_TTL_MS;
+}
+
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
 
 async function runPlaceOrder(

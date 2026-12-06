@@ -5,7 +5,9 @@ import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
-import { whatsappAccounts, whatsappMessages } from "./schema";
+import { eq } from "drizzle-orm";
+import { subscriptions } from "@/server/subscription/schema";
+import { whatsappAccounts, whatsappConversations, whatsappMessages } from "./schema";
 import { ingestWebhook } from "./ingest";
 import { FakeWhatsAppProvider } from "./fake-provider";
 
@@ -122,5 +124,43 @@ describe("delivery status callbacks", () => {
     const [row] = await withTenant(tenantId, (tx) =>
       tx.select().from(whatsappMessages));
     expect(row.deliveryStatus).toBe("delivered");
+  });
+});
+
+describe("ingestWebhook when the plan lapses", () => {
+  const lapse = (tenantId: string) =>
+    db.update(subscriptions).set({ trialEndsAt: new Date(Date.now() - 60_000) }).where(eq(subscriptions.tenantId, tenantId));
+
+  it("still answers a shopper who is already part-way through an order", async () => {
+    const tenantId = await seedLinkedTenant("wa-ing-lapse-1", "pn-lapse-1");
+    // Mid-checkout: the shopper has a cart and is choosing how to receive it.
+    await withTenant(tenantId, (tx) => tx.insert(whatsappConversations).values({
+      tenantId, waId: "201111111111", state: "fulfillment", cart: [], lastInboundAt: new Date(1749999000 * 1000),
+    }));
+    await lapse(tenantId); // the trial ends: the Free plan has no WhatsApp ordering
+
+    const p = new FakeWhatsAppProvider();
+    const body = payload("pn-lapse-1", "wamid.midcheckout");
+    expect(await ingestWebhook(body, sign(body), p)).toEqual({ accepted: 1, skipped: 0 });
+    expect(p.sent.length).toBeGreaterThan(0);
+  });
+
+  it("does not start a NEW conversation once WhatsApp ordering is no longer on the plan", async () => {
+    const tenantId = await seedLinkedTenant("wa-ing-lapse-2", "pn-lapse-2");
+    await lapse(tenantId);
+    const p = new FakeWhatsAppProvider();
+    const body = payload("pn-lapse-2", "wamid.fresh");
+    expect(await ingestWebhook(body, sign(body), p)).toEqual({ accepted: 0, skipped: 1 });
+    expect(p.sent).toHaveLength(0);
+  });
+
+  it("does not resume a conversation that has gone stale", async () => {
+    const tenantId = await seedLinkedTenant("wa-ing-lapse-3", "pn-lapse-3");
+    await withTenant(tenantId, (tx) => tx.insert(whatsappConversations).values({
+      tenantId, waId: "201111111111", state: "cart", cart: [], updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+    }));
+    await lapse(tenantId);
+    const body = payload("pn-lapse-3", "wamid.stale");
+    expect(await ingestWebhook(body, sign(body), new FakeWhatsAppProvider())).toEqual({ accepted: 0, skipped: 1 });
   });
 });
