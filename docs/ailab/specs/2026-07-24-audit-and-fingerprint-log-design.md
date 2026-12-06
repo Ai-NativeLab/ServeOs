@@ -215,6 +215,8 @@ Reads (`GET /api/audit/*`) resolve the tenant from the authenticated web session
               └──────────────────────────────────────────────────────────────────┘
 ```
 
+> **Superseded in part by #170.** The nine-field form below is canonical form **v1** and is frozen. Rows written since carry `hash_version = 2`, which also covers `summary`, `branch_id`, `actor_type` and `fingerprint`; existing rows were not re-hashed. See `src/server/audit/canonical.ts` and the `audit_events` entry in `docs/database/tables.md`.
+
 **Canonical serialization** is a stable, deterministic encoding — sorted JSON keys, UTF-8, explicit null tokens, `createdAt` as RFC3339 with fixed precision — so the same logical event always hashes identically. It lives in one module (`src/server/audit/canonical.ts`) imported by both the writer and the verifier; there must be exactly one implementation, or the verifier will "detect" tamper that is really just an encoding drift.
 
 **Tamper-evidence trigger** (sketch), shipped in the migration that creates the table:

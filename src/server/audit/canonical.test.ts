@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { canonicalize, sha256Hex, entryHash, ZERO_HASH, type CanonicalInput } from "./canonical";
+import {
+  canonicalize, canonicalizeV2, sha256Hex, entryHash, entryHashV2, hashForVersion,
+  CURRENT_HASH_VERSION, ZERO_HASH, type CanonicalInput, type CanonicalInputV2,
+} from "./canonical";
 
 const base: CanonicalInput = {
   prevHash: ZERO_HASH,
@@ -73,5 +76,82 @@ describe("sha256Hex", () => {
 describe("ZERO_HASH", () => {
   it("is 64 zeros (genesis prevHash)", () => {
     expect(ZERO_HASH).toBe("0000000000000000000000000000000000000000000000000000000000000000");
+  });
+});
+
+/**
+ * #170 — canonical form v2. v1 (everything above) hashed nine of the row's
+ * fifteen columns, so `summary`, `branch_id`, `actor_type` and `fingerprint`
+ * could be rewritten without the chain noticing. v1 is frozen exactly as it
+ * was: rows written under it keep verifying under it.
+ */
+const baseV2: CanonicalInputV2 = {
+  ...base,
+  summary: "Order #12 placed",
+  branchId: "22222222-2222-2222-2222-222222222222",
+  actorType: "customer",
+  fingerprint: { deviceId: null, deviceTokenHash: null, appVersion: null, ip: "10.0.0.7", userAgent: "pos/1.4" },
+};
+
+describe("canonical form v2 (#170)", () => {
+  it("leaves v1 byte-for-byte as it was, so existing rows keep their hashes", () => {
+    expect(canonicalize(base)).toBe(
+      '{"action":"order.placed","actorUserId":null,"createdAt":"2026-07-24T10:00:00.000Z","entityId":"order-1",'
+      + '"entityType":"order","metadata":{"channel":"pos","total":"125.40"},'
+      + '"prevHash":"0000000000000000000000000000000000000000000000000000000000000000","seq":1,'
+      + '"tenantId":"11111111-1111-1111-1111-111111111111"}',
+    );
+    expect(entryHash(base)).toBe(sha256Hex(canonicalize(base)));
+  });
+
+  it("is pinned: the exact bytes v2 hashes", () => {
+    expect(canonicalizeV2(baseV2)).toBe(
+      '{"action":"order.placed","actorType":"customer","actorUserId":null,'
+      + '"branchId":"22222222-2222-2222-2222-222222222222","createdAt":"2026-07-24T10:00:00.000Z",'
+      + '"entityId":"order-1","entityType":"order",'
+      + '"fingerprint":{"appVersion":null,"deviceId":null,"deviceTokenHash":null,"ip":"10.0.0.7","userAgent":"pos/1.4"},'
+      + '"metadata":{"channel":"pos","total":"125.40"},'
+      + '"prevHash":"0000000000000000000000000000000000000000000000000000000000000000","seq":1,'
+      + '"summary":"Order #12 placed","tenantId":"11111111-1111-1111-1111-111111111111","v":2}',
+    );
+  });
+
+  it.each([
+    ["summary", { summary: "Order #12 placed [edited]" }],
+    ["branchId", { branchId: "33333333-3333-3333-3333-333333333333" }],
+    ["branchId → null", { branchId: null }],
+    ["actorType", { actorType: "system" as const }],
+    ["fingerprint", { fingerprint: { ...baseV2.fingerprint, ip: "10.0.0.8" } }],
+    // …and the nine it inherits.
+    ["action", { action: "order.cancelled" }],
+    ["entityType", { entityType: "sale" }],
+    ["entityId", { entityId: "order-2" }],
+    ["metadata", { metadata: { total: "1.00", channel: "pos" } }],
+    ["actorUserId", { actorUserId: "44444444-4444-4444-4444-444444444444" }],
+    ["createdAt", { createdAt: "2026-07-24T10:00:00.001Z" }],
+    ["seq", { seq: 2 }],
+    ["prevHash", { prevHash: "1".repeat(64) }],
+    ["tenantId", { tenantId: "55555555-5555-5555-5555-555555555555" }],
+  ])("changes when %s changes", (_field, change) => {
+    expect(entryHashV2({ ...baseV2, ...change })).not.toBe(entryHashV2(baseV2));
+  });
+
+  it("commits to its own version, so a v2 hash can never equal the v1 hash of the same event", () => {
+    expect(canonicalizeV2(baseV2)).toContain('"v":2');
+    expect(entryHashV2(baseV2)).not.toBe(entryHash(baseV2));
+  });
+
+  it("is stable across fingerprint key order and the jsonb round-trip, like metadata", () => {
+    const reordered = { userAgent: "pos/1.4", ip: "10.0.0.7", appVersion: null, deviceTokenHash: null, deviceId: null };
+    expect(entryHashV2({ ...baseV2, fingerprint: reordered })).toBe(entryHashV2(baseV2));
+    expect(entryHashV2({ ...baseV2, fingerprint: { ...baseV2.fingerprint, extra: undefined } })).toBe(entryHashV2(baseV2));
+  });
+
+  it("hashForVersion picks the rule by the row's version and knows no others", () => {
+    expect(hashForVersion(1, baseV2)).toBe(entryHash(base));
+    expect(hashForVersion(2, baseV2)).toBe(entryHashV2(baseV2));
+    expect(hashForVersion(3, baseV2)).toBeNull();
+    expect(hashForVersion(0, baseV2)).toBeNull();
+    expect(CURRENT_HASH_VERSION).toBe(2);
   });
 });
