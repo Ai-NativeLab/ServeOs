@@ -284,6 +284,9 @@ test("a merchant disables a registered customer, who can then no longer sign in 
 
   await expect(page.getByText("Active account")).toBeVisible();
   await expect(page.getByText("Email confirmed", { exact: true })).toBeVisible();
+  // The emailed code is shown to the merchant as what it is — never as "verified".
+  await expect(page.getByText("Confirmed by account holder via emailed code — not proof of the handset")).toBeVisible();
+  await expect(page.getByText(/Phone verified/)).toHaveCount(0);
   await page.getByRole("button", { name: "Disable account" }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Disable account" }).click();
   await expect(page.getByText("Disabled account")).toBeVisible();
