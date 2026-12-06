@@ -25,6 +25,7 @@ import { ZatcaConfigError } from "./errors";
 export type SecretBinding = { tenantId: string; egsUnitId: string; column: string };
 
 const PREFIX = "enc:v1";
+const GCM_TAG_BYTES = 16;
 const KEY_ID = /^[A-Z0-9]+$/;
 
 function keyEncryptionKey(keyId: string): Buffer {
@@ -51,7 +52,7 @@ export function sealSecret(plaintext: string, binding: SecretBinding): string {
     throw new ZatcaConfigError("zatca-kek-missing", "fiscal: env key ZATCA_KEK_CURRENT is unset — it names the key new ZATCA secrets are sealed under");
   }
   const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", keyEncryptionKey(keyId), iv);
+  const cipher = createCipheriv("aes-256-gcm", keyEncryptionKey(keyId), iv, { authTagLength: GCM_TAG_BYTES });
   cipher.setAAD(aad(binding));
   const ciphertext = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
   return [PREFIX, keyId, iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), ciphertext.toString("base64url")].join(":");
@@ -67,9 +68,13 @@ export function openSecret(reference: string, binding: SecretBinding): string {
   const [, , keyId, iv, tag, ciphertext] = parts;
   const key = keyEncryptionKey(keyId);
   try {
-    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"));
+    const authTag = Buffer.from(tag, "base64url");
+    // PINNED. Node accepts GCM tags as short as 4 bytes unless told otherwise,
+    // and a shortened tag is a forgeable one; only the full 16 bytes are valid here.
+    if (authTag.length !== GCM_TAG_BYTES) throw new Error("truncated authentication tag");
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"), { authTagLength: GCM_TAG_BYTES });
     decipher.setAAD(aad(binding));
-    decipher.setAuthTag(Buffer.from(tag, "base64url"));
+    decipher.setAuthTag(authTag);
     return Buffer.concat([decipher.update(Buffer.from(ciphertext, "base64url")), decipher.final()]).toString("utf8");
   } catch {
     throw new ZatcaConfigError(

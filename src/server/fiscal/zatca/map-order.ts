@@ -11,13 +11,27 @@ import { ZATCA_CURRENCY, type ZatcaInvoiceData, type ZatcaLine, type ZatcaParty,
 /**
  * ServeOS sale / refund -> the money split of a ZATCA document.
  *
- * STORED FIGURES ARE MAPPED, NEVER RECOMPUTED. `orders.subtotal`, `vat_amount`,
- * `vat_rate_snapshot`, `service_charge_amount` and `total` were produced by
- * `src/lib/order-totals.ts` and are what the customer paid. This module derives
- * only how they SPLIT across lines (largest-remainder, via `../decimal`), then
- * checks ZATCA's own identities on the result and refuses — permanently, with a
- * named error — when the stored figures cannot satisfy them. A legal tax
- * document is never made to add up by adjusting a number.
+ * WHAT THE CUSTOMER PAID IS NEVER CHANGED. `orders.total` / `refunds.total_amount`
+ * is the document's amount payable, always. What this module derives is the
+ * split ZATCA's rules require of it, in exact decimal arithmetic, half-up
+ * (XML Implementation Standard §10):
+ *
+ *   taxable  = sum of line nets
+ *   VAT      = taxable x rate / 100, rounded half-up           (BR-CO-17, exactly)
+ *   total with VAT = taxable + VAT
+ *   payable  = total with VAT + rounding amount (BT-114)       (BR-CO-16)
+ *
+ * WHY A ROUNDING AMOUNT EXISTS. A price that INCLUDES VAT cannot always be
+ * split into a net and a tax that both round exactly: 0.50 including 15% is
+ * 0.43 net, and 15% of 0.43 is 0.06 — 0.49. No two-decimal net fixes that. The
+ * missing halala is stated as the document's rounding amount; it is never
+ * folded into a tax figure that would then break BR-CO-17. A rounding amount is
+ * at most 0.01 by construction, and anything larger means the stored figures do
+ * not describe this sale — the document is refused, permanently, with a named
+ * error.
+ *
+ * For a VAT-exclusive sale priced by `src/lib/order-totals.ts` the rounding
+ * amount is zero: that module rounds the same product the same way.
  *
  * Two layers, so the provider contract stays wire-agnostic exactly as it is for
  * ETA:
@@ -27,21 +41,29 @@ import { ZATCA_CURRENCY, type ZatcaInvoiceData, type ZatcaLine, type ZatcaParty,
  * V1 LIMITS (design spec §4.4–4.5), each a refusal rather than a guess:
  *   - every line is VAT category `S` at the order's snapshot rate;
  *   - an order sold with VAT off cannot be issued (a zero-rated or exempt line
- *     needs a `VATEX-SA-*` reason code this version does not model);
- *   - an order with a delivery fee cannot be issued, because ServeOS adds the
- *     delivery fee AFTER VAT and a Saudi invoice must state a VAT treatment for
- *     every charge on it.
+ *     needs a `VATEX-SA-*` reason code this version does not model).
+ *
+ * THE DELIVERY FEE is charged by ServeOS outside its VAT base. For a Saudi
+ * tenant it is issued as a standard-rated line whose VAT is INSIDE the fee, so
+ * the customer-facing total does not change (`deliveryFeeVat:
+ * "standard_inclusive"`, the default — owner and tax adviser to confirm). A
+ * tenant whose setting is explicitly `not_decided` has such orders refused.
  */
 
-export class ZatcaDeliveryFeeUnsupportedError extends FiscalDocumentError {
-  readonly code = "zatca-delivery-fee-unsupported";
+/** How a Saudi tenant's delivery fee is treated for VAT — a tenant setting
+ *  (`zatca_tenant_config.delivery_fee_vat`). */
+export type ZatcaDeliveryFeeVat = "standard_inclusive" | "not_decided";
+
+export type ZatcaMappingOptions = { deliveryFeeVat?: ZatcaDeliveryFeeVat };
+
+export class ZatcaDeliveryFeeUndecidedError extends FiscalDocumentError {
+  readonly code = "zatca-delivery-fee-undecided";
   constructor(readonly orderId: string, readonly deliveryFee: string) {
     super(
-      `fiscal: order ${orderId} carries a delivery fee of ${deliveryFee}, which ServeOS charges outside its VAT base. ` +
-        "A ZATCA invoice must state a VAT category for every charge and none can be assumed for it — " +
-        "delivery fees must be brought inside the taxable base for Saudi tenants before such an order can be invoiced.",
+      `fiscal: order ${orderId} carries a delivery fee of ${deliveryFee} and this tenant's VAT treatment of delivery fees ` +
+        "is marked not decided. Choose it in the ZATCA settings; the invoice is issued automatically once it is set.",
     );
-    this.name = "ZatcaDeliveryFeeUnsupportedError";
+    this.name = "ZatcaDeliveryFeeUndecidedError";
   }
 }
 
@@ -65,14 +87,13 @@ export class ZatcaIrreconcilableError extends FiscalDocumentError {
 }
 
 const VAT_CATEGORY: ZatcaVatCategory = "S";
-/** UN/ECE Rec. 20 "piece" — the unit the official sample uses for countable goods. */
+/** UN/ECE Rec. 20 "piece" — the unit the official samples use for countable goods. */
 const UNIT_CODE = "PCE";
 const UNIT_PRICE_SCALE = 6;
 const SERVICE_CHARGE_NAME = "رسوم الخدمة | Service charge";
-/** BR-CO-17 compares a category's tax with rate x taxable "rounded to two
- *  decimals"; ZATCA reports a miss as a WARNING. One halala is what an
- *  inclusive price can lose going gross -> net -> tax; anything more is wrong data. */
-const VAT_TOLERANCE = "0.01";
+const DELIVERY_FEE_NAME = "رسوم التوصيل | Delivery fee";
+/** The most a rounding amount (BT-114) can be when the figures are sound. */
+const MAX_ROUNDING = "0.01";
 
 /**
  * `a / b` rounded half-up to `scale` places, for operands of ANY scale.
@@ -96,6 +117,16 @@ function money(field: string, value: string): string {
   return quotient(field, value, "1", 2);
 }
 
+/** VAT on a net amount: `net x rate / 100`, half-up to the halala. */
+function vatOn(net: string, rate: string): string {
+  return quotient("VAT", multiplyDecimal("VAT", net, rate), "100", 2);
+}
+
+/** The net inside a VAT-inclusive amount: `gross x 100 / (100 + rate)`, half-up. */
+function netOf(gross: string, rate: string): string {
+  return quotient("net of VAT", multiplyDecimal("net of VAT", gross, "100"), addDecimal("net of VAT", "100", rate), 2);
+}
+
 /** Largest-remainder split of `total` over the positive `weights`; zero-weight
  *  positions get zero. */
 function share(field: string, total: string, weights: string[]): string[] {
@@ -107,49 +138,56 @@ function share(field: string, total: string, weights: string[]): string[] {
   return weights.map((_, index) => byIndex.get(index) ?? "0.00");
 }
 
-type Draft = { internalCode: string; description: string; quantity: number; gross: string };
-
-function assertRate(subject: string, taxable: string, vat: string, rate: string): void {
-  const expected = quotient("VAT at rate", multiplyDecimal("VAT at rate", taxable, rate), "100", 2);
-  const gap = absDecimal(subtractDecimal("VAT gap", expected, vat));
-  if (compareDecimal(gap, VAT_TOLERANCE) > 0) {
-    throw new ZatcaIrreconcilableError(
-      subject,
-      `VAT ${vat} is not ${rate}% of the taxable amount ${taxable} (that would be ${expected}); ZATCA rule BR-CO-17`,
-    );
-  }
-}
+/** One charge on the document, at the amount ServeOS stored for it. */
+type Draft = {
+  internalCode: string;
+  description: string;
+  quantity: number;
+  amount: string;
+  /** Whether `amount` already contains its VAT. */
+  includesVat: boolean;
+};
 
 /**
- * Turns priced drafts into document lines.
+ * Drafts -> document lines, and the check that they describe `payable`.
  *
- * `amounts` are what the drafts sum to as STORED — VAT-inclusive when
- * `inclusive`, net otherwise — and `vat` is the stored VAT to spread over them.
+ * VAT-inclusive drafts are netted TOGETHER (one division for their sum, shared
+ * out by largest remainder) rather than one by one, so the rounding of many
+ * small lines cannot accumulate.
  */
-function toLines(subject: string, drafts: Draft[], vat: string, rate: string, inclusive: boolean): FiscalDocLine[] {
-  const vats = share("line VAT", vat, drafts.map((draft) => draft.gross));
-  const lines = drafts.map((draft, index): FiscalDocLine => {
-    const net = inclusive ? subtractDecimal("line net", draft.gross, vats[index]) : draft.gross;
-    return {
-      itemCode: draft.internalCode,
-      internalCode: draft.internalCode,
-      // ETA's code-list discriminator. ZATCA has no such concept and never reads
-      // it; the shared line type makes it mandatory (design spec §10, warts).
-      codeSource: "egs",
-      taxType: VAT_CATEGORY,
-      taxSubType: null,
-      unitType: UNIT_CODE,
-      description: draft.description,
-      quantity: draft.quantity,
-      unitPrice: divideDecimal("unit price", net, String(draft.quantity), UNIT_PRICE_SCALE)
-        .replace(/(\.\d\d\d*?)0+$/, "$1"),
-      discountAmount: "0.00",
-      taxes: [{ taxType: VAT_CATEGORY, taxSubType: null, rate, amount: vats[index] }],
-      lineTotal: net,
-    };
-  });
-  assertRate(subject, sumDecimal("taxable", lines.map((line) => line.lineTotal)), vat, rate);
-  return lines;
+function toLines(subject: string, drafts: Draft[], rate: string, payable: string): FiscalDocLine[] {
+  const inclusive = drafts.map((draft) => (draft.includesVat ? draft.amount : "0.00"));
+  const inclusiveNets = share("net of VAT", netOf(sumDecimal("VAT-inclusive amounts", inclusive), rate), inclusive);
+  const nets = drafts.map((draft, index) => (draft.includesVat ? inclusiveNets[index] : draft.amount));
+  const taxable = sumDecimal("taxable", nets);
+  const vat = vatOn(taxable, rate);
+  const vats = share("line VAT", vat, nets);
+
+  const rounding = subtractDecimal("rounding amount", payable, addDecimal("total with VAT", taxable, vat));
+  if (compareDecimal(absDecimal(rounding), MAX_ROUNDING) > 0) {
+    throw new ZatcaIrreconcilableError(
+      subject,
+      `its lines come to ${taxable} plus ${rate}% VAT ${vat}, but ${payable} was charged — a difference of ${rounding}, ` +
+        "which is more than rounding can explain",
+    );
+  }
+  return drafts.map((draft, index): FiscalDocLine => ({
+    itemCode: draft.internalCode,
+    internalCode: draft.internalCode,
+    // ETA's code-list discriminator. ZATCA has no such concept and never reads
+    // it; the shared line type makes it mandatory (design spec §10, warts).
+    codeSource: "egs",
+    taxType: VAT_CATEGORY,
+    taxSubType: null,
+    unitType: UNIT_CODE,
+    description: draft.description,
+    quantity: draft.quantity,
+    unitPrice: divideDecimal("unit price", nets[index], String(draft.quantity), UNIT_PRICE_SCALE)
+      .replace(/(\.\d\d\d*?)0+$/, "$1"),
+    discountAmount: "0.00",
+    taxes: [{ taxType: VAT_CATEGORY, taxSubType: null, rate, amount: vats[index] }],
+    lineTotal: nets[index],
+  }));
 }
 
 function taxTotals(lines: FiscalDocLine[], rate: string): FiscalTaxAmount[] {
@@ -159,34 +197,37 @@ function taxTotals(lines: FiscalDocLine[], rate: string): FiscalTaxAmount[] {
   }];
 }
 
-type SaleSplit = { lines: FiscalDocLine[]; inclusive: boolean; taxable: string; vat: string; total: string; rate: string };
+type SaleSplit = { lines: FiscalDocLine[]; total: string; rate: string };
 
-function splitSale(order: Order, items: OrderItem[]): SaleSplit {
+function splitSale(order: Order, items: OrderItem[], options: ZatcaMappingOptions): SaleSplit {
   const subject = `order ${order.id}`;
-  if (!isZeroDecimal(order.deliveryFee)) throw new ZatcaDeliveryFeeUnsupportedError(order.id, order.deliveryFee);
   const rate = order.vatRateSnapshot;
-  const vat = money("orders.vatAmount", order.vatAmount);
-  if (compareDecimal(rate, "0") <= 0 || isZeroDecimal(vat)) throw new ZatcaVatDisabledError(order.id);
+  const storedVat = money("orders.vatAmount", order.vatAmount);
+  if (compareDecimal(rate, "0") <= 0 || isZeroDecimal(storedVat)) throw new ZatcaVatDisabledError(order.id);
   if (items.length === 0) throw new ZatcaIrreconcilableError(subject, "it has no lines");
+  const deliveryFee = money("orders.deliveryFee", order.deliveryFee);
+  if (!isZeroDecimal(deliveryFee) && options.deliveryFeeVat === "not_decided") {
+    throw new ZatcaDeliveryFeeUndecidedError(order.id, deliveryFee);
+  }
 
   const subtotal = money("orders.subtotal", order.subtotal);
   const serviceCharge = money("orders.serviceChargeAmount", order.serviceChargeAmount ?? "0");
   const total = money("orders.total", order.total);
-  const taxable = addDecimal("taxable", subtotal, serviceCharge);
+  const charged = addDecimal("charged", subtotal, serviceCharge, deliveryFee);
 
-  // Which way was this order priced? The stored total says: it either includes
-  // the stored VAT on top of the taxable amount, or it IS the taxable amount.
-  const inclusive = compareDecimal(total, taxable) === 0;
-  if (!inclusive && compareDecimal(total, addDecimal("total", taxable, vat)) !== 0) {
+  // Which way was this order priced? The stored total says: its prices either
+  // already contain the VAT, or the stored VAT was added on top of them.
+  const pricesIncludeVat = compareDecimal(total, charged) === 0;
+  if (!pricesIncludeVat && compareDecimal(total, addDecimal("total", charged, storedVat)) !== 0) {
     throw new ZatcaIrreconcilableError(
       subject,
-      `stored total ${total} is neither subtotal + service charge (${taxable}) nor that plus VAT ${vat}`,
+      `stored total ${total} is neither subtotal + service charge + delivery (${charged}) nor that plus VAT ${storedVat}`,
     );
   }
 
   // The order-level discount is whatever separates the line totals from the
   // stored subtotal; it is spread over the lines rather than stated as a
-  // document allowance, so each line's net is what was actually charged for it.
+  // document allowance, so each line's amount is what was actually charged for it.
   const lineTotals = items.map((item) => money("order_items.lineTotal", item.lineTotal));
   const orderDiscount = subtractDecimal("order discount", sumDecimal("line totals", lineTotals), subtotal);
   if (compareDecimal(orderDiscount, "0") < 0) {
@@ -197,12 +238,21 @@ function splitSale(order: Order, items: OrderItem[]): SaleSplit {
     internalCode: item.productId,
     description: item.nameAr || item.nameEn,
     quantity: item.quantity,
-    gross: subtractDecimal("line amount", lineTotals[index], discounts[index]),
+    amount: subtractDecimal("line amount", lineTotals[index], discounts[index]),
+    includesVat: pricesIncludeVat,
   }));
   if (!isZeroDecimal(serviceCharge)) {
-    drafts.push({ internalCode: "service-charge", description: SERVICE_CHARGE_NAME, quantity: 1, gross: serviceCharge });
+    drafts.push({
+      internalCode: "service-charge", description: SERVICE_CHARGE_NAME, quantity: 1, amount: serviceCharge,
+      includesVat: pricesIncludeVat,
+    });
   }
-  return { lines: toLines(subject, drafts, vat, rate, inclusive), inclusive, taxable, vat, total, rate };
+  if (!isZeroDecimal(deliveryFee)) {
+    // Always VAT-inclusive, whatever the order's own pricing: ServeOS adds the
+    // delivery fee after VAT, so the amount the customer saw IS the gross.
+    drafts.push({ internalCode: "delivery-fee", description: DELIVERY_FEE_NAME, quantity: 1, amount: deliveryFee, includesVat: true });
+  }
+  return { lines: toLines(subject, drafts, rate, total), total, rate };
 }
 
 function paymentMeans(method: string | null | undefined): string {
@@ -213,7 +263,7 @@ function paymentMeans(method: string | null | undefined): string {
 }
 
 function documentFrom(
-  docType: FiscalDocument["docType"], lines: FiscalDocLine[], rate: string, total: string, issuedAt: Date, method: string,
+  docType: FiscalDocument["docType"], lines: FiscalDocLine[], rate: string, total: string, occurredAt: Date, method: string,
 ): FiscalDocument {
   return {
     docType,
@@ -227,24 +277,27 @@ function documentFrom(
     discountTotal: "0.00",
     feesTotal: "0.00",
     taxTotals: taxTotals(lines, rate),
+    // What the customer paid — the document's amount payable.
     total,
     paymentMethodCode: method,
     currency: ZATCA_CURRENCY,
-    issuedAt: issuedAt.toISOString(),
+    // When the sale / refund happened. NOT the invoice's issue date: that is the
+    // moment the document is signed, supplied to `toZatcaInvoiceData`.
+    issuedAt: occurredAt.toISOString(),
   };
 }
 
 /** A sale as a simplified tax invoice (B2C). `docType` is `e_receipt`, the
  *  shared contract's name for "the consumer's document". */
-export function buildSimplifiedInvoiceDocument(input: FiscalSaleInput): FiscalDocument {
-  const split = splitSale(input.order, input.items);
+export function buildSimplifiedInvoiceDocument(input: FiscalSaleInput, options: ZatcaMappingOptions = {}): FiscalDocument {
+  const split = splitSale(input.order, input.items, options);
   const tender = input.payments.length > 0
     ? input.payments.reduce((best, payment) => (compareDecimal(payment.amount, best.amount) > 0 ? payment : best)).method
     : input.order.paymentMethod;
   return documentFrom("e_receipt", split.lines, split.rate, split.total, input.order.placedAt, paymentMeans(tender));
 }
 
-function refundDrafts(lines: RefundLine[], items: OrderItem[], refundId: string): Draft[] {
+function refundDrafts(lines: RefundLine[], items: OrderItem[], refundId: string, includesVat: boolean): Draft[] {
   const byId = new Map(items.map((item) => [item.id, item]));
   return lines.map((line) => {
     const item = byId.get(line.orderItemId);
@@ -255,14 +308,15 @@ function refundDrafts(lines: RefundLine[], items: OrderItem[], refundId: string)
       internalCode: item.productId,
       description: item.nameAr || item.nameEn,
       quantity: line.quantity,
-      gross: money("refund_lines.amount", line.amount),
+      amount: money("refund_lines.amount", line.amount),
+      includesVat,
     };
   });
 }
 
 /**
  * A refund as a simplified credit note. Amounts are POSITIVE — type code 381
- * carries the sign.
+ * carries the sign, as in ZATCA's own credit-note sample.
  *
  * `refund_lines.amount` is VAT-inclusive for some refunds and net for others
  * (it follows how the sale was priced), and a full refund may store no lines at
@@ -270,40 +324,40 @@ function refundDrafts(lines: RefundLine[], items: OrderItem[], refundId: string)
  * returned (`total_amount`) or to that less its VAT, and the refund is refused
  * when they do neither.
  */
-export function buildCreditNoteDocument(input: FiscalRefundInput): FiscalDocument {
+export function buildCreditNoteDocument(input: FiscalRefundInput, options: ZatcaMappingOptions = {}): FiscalDocument {
   const { refund, order } = input;
   const subject = `refund ${refund.id}`;
   const total = money("refunds.totalAmount", refund.totalAmount);
-  const vat = money("refunds.vatAmount", refund.vatAmount);
   const method = paymentMeans(order.paymentMethod);
 
   if (input.lines.length === 0) {
     // A headerless full refund names no items. It can be itemised only when it
     // returns the whole sale — then the credit note is the invoice, mirrored.
-    const sale = splitSale(order, input.items);
-    if (compareDecimal(total, sale.total) !== 0 || compareDecimal(vat, sale.vat) !== 0) {
+    const sale = splitSale(order, input.items, options);
+    if (compareDecimal(total, sale.total) !== 0) {
       throw new ZatcaIrreconcilableError(
         subject,
-        `it names no items and returns ${total} (VAT ${vat}) of a sale of ${sale.total} (VAT ${sale.vat}); ` +
-          "a credit note must list what is being credited — itemise the refund",
+        `it names no items and returns ${total} of a sale of ${sale.total}; a credit note must list what is being ` +
+          "credited — itemise the refund",
       );
     }
     return documentFrom("return_receipt", sale.lines, sale.rate, total, refund.createdAt, method);
   }
 
   const rate = order.vatRateSnapshot;
-  if (compareDecimal(rate, "0") <= 0 || isZeroDecimal(vat)) throw new ZatcaVatDisabledError(order.id);
-  const drafts = refundDrafts(input.lines, input.items, refund.id);
-  const stated = sumDecimal("refund lines", drafts.map((draft) => draft.gross));
-  const net = subtractDecimal("refund net", total, vat);
-  const inclusive = compareDecimal(stated, total) === 0;
-  if (!inclusive && compareDecimal(stated, net) !== 0) {
+  const storedVat = money("refunds.vatAmount", refund.vatAmount);
+  if (compareDecimal(rate, "0") <= 0 || isZeroDecimal(storedVat)) throw new ZatcaVatDisabledError(order.id);
+  const stated = sumDecimal("refund lines", input.lines.map((line) => money("refund_lines.amount", line.amount)));
+  const net = subtractDecimal("refund net", total, storedVat);
+  const includesVat = compareDecimal(stated, total) === 0;
+  if (!includesVat && compareDecimal(stated, net) !== 0) {
     throw new ZatcaIrreconcilableError(
       subject,
       `its lines add up to ${stated}, which is neither the amount returned (${total}) nor that less VAT (${net})`,
     );
   }
-  return documentFrom("return_receipt", toLines(subject, drafts, vat, rate, inclusive), rate, total, refund.createdAt, method);
+  const drafts = refundDrafts(input.lines, input.items, refund.id, includesVat);
+  return documentFrom("return_receipt", toLines(subject, drafts, rate, total), rate, total, refund.createdAt, method);
 }
 
 /** Saudi Arabia is UTC+3 all year (no daylight saving). `IssueTime` without a
@@ -323,6 +377,14 @@ export type ZatcaDocumentContext = {
   uuid: string;
   icv: number;
   previousInvoiceHash: string;
+  /**
+   * The moment this document is ISSUED — when it is signed and takes its place
+   * in the sequence. It becomes `IssueDate` / `IssueTime` and QR tag 3, and it
+   * is what the 24-hour reporting window is counted from. It is deliberately
+   * not the order's `placedAt`: a web order paid a day after it was placed has
+   * its tax invoice issued when it is paid, not backdated to the placement.
+   */
+  issuedAt: Date;
   seller: ZatcaParty;
   buyer?: ZatcaParty;
   paymentMeansCode?: string;
@@ -336,6 +398,7 @@ function percent(rate: string): string {
 }
 
 export function toZatcaInvoiceData(doc: FiscalDocument, context: ZatcaDocumentContext): ZatcaInvoiceData {
+  const rate = doc.taxTotals[0]?.rate ?? "0";
   const lines: ZatcaLine[] = doc.lines.map((line, index) => {
     const vatAmount = line.taxes[0]?.amount ?? "0.00";
     return {
@@ -353,16 +416,22 @@ export function toZatcaInvoiceData(doc: FiscalDocument, context: ZatcaDocumentCo
   });
   const lineExtension = sumDecimal("line extension", lines.map((line) => line.lineNet));
   const vatTotal = sumDecimal("VAT total", lines.map((line) => line.vatAmount));
-  const taxInclusive = addDecimal("tax inclusive", lineExtension, vatTotal);
-  // The one place the split meets the stored total again: what ZATCA will be
-  // told the customer paid must be what the customer paid.
-  if (compareDecimal(taxInclusive, doc.total) !== 0) {
+  const subject = `document ${context.invoiceNumber}`;
+  // BR-CO-17, with no tolerance: the category's VAT IS the rate of its taxable amount.
+  if (compareDecimal(vatTotal, vatOn(lineExtension, rate)) !== 0) {
     throw new ZatcaIrreconcilableError(
-      `document ${context.invoiceNumber}`,
-      `its lines come to ${taxInclusive} including VAT but the stored total is ${doc.total}`,
+      subject, `its VAT ${vatTotal} is not ${rate}% of its taxable amount ${lineExtension} (${vatOn(lineExtension, rate)})`,
     );
   }
-  const { date, time } = ksaDateTime(new Date(doc.issuedAt));
+  const taxInclusive = addDecimal("tax inclusive", lineExtension, vatTotal);
+  const payable = money("payable", doc.total);
+  const rounding = subtractDecimal("rounding amount", payable, taxInclusive);
+  if (compareDecimal(absDecimal(rounding), MAX_ROUNDING) > 0) {
+    throw new ZatcaIrreconcilableError(
+      subject, `its lines come to ${taxInclusive} including VAT but ${payable} was charged`,
+    );
+  }
+  const { date, time } = ksaDateTime(context.issuedAt);
   return {
     profile: context.profile,
     documentType: context.documentType,
@@ -378,10 +447,12 @@ export function toZatcaInvoiceData(doc: FiscalDocument, context: ZatcaDocumentCo
     ...(context.noteReason ? { noteReason: context.noteReason } : {}),
     paymentMeansCode: context.paymentMeansCode ?? doc.paymentMethodCode,
     vatTotal,
-    taxSubtotals: [{
-      taxableAmount: lineExtension, taxAmount: vatTotal, category: VAT_CATEGORY, percent: percent(doc.taxTotals[0]?.rate ?? "0"),
-    }],
-    totals: { lineExtension, taxExclusive: lineExtension, taxInclusive, payable: taxInclusive },
+    taxSubtotals: [{ taxableAmount: lineExtension, taxAmount: vatTotal, category: VAT_CATEGORY, percent: percent(rate) }],
+    totals: {
+      lineExtension, taxExclusive: lineExtension, taxInclusive,
+      ...(isZeroDecimal(rounding) ? {} : { payableRounding: rounding }),
+      payable,
+    },
     lines,
   };
 }

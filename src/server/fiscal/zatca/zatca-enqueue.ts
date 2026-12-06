@@ -4,7 +4,7 @@ import { withTenant, type Tx } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { zatcaSubmissions, zatcaTenantConfig } from "./schema";
+import { zatcaSubmissions, zatcaTenantConfig, ZATCA_DUE_IMMEDIATELY } from "./schema";
 
 /**
  * Whether a tenant issues ZATCA documents: country SA AND a tax registration
@@ -123,6 +123,68 @@ export async function enqueueCorrectedZatcaDocument(
     }
     return correctedId;
   });
+}
+
+export const ZATCA_SUBMISSION_REQUEUED = "zatca.submission.requeued";
+
+/**
+ * The owner's "try again": puts a `failed` document, or one that is waiting on
+ * a problem, back at the front of the queue.
+ *
+ * NOTHING ABOUT THE DOCUMENT CHANGES. A signed row keeps its UUID, counter,
+ * hash and XML — the same bytes are sent. An unsigned row is simply signed on
+ * the next pass, if whatever stopped it has been fixed. A `rejected` document
+ * is not re-queued by this (ZATCA has refused those bytes for good): its remedy
+ * is `enqueueCorrectedZatcaDocument`.
+ *
+ * Returns whether a row was re-queued.
+ */
+export async function requeueZatcaSubmission(
+  ctx: { tenantId: string }, submissionId: string,
+  audit: { actorUserId?: string | null; fingerprint?: AuditFingerprint } = {},
+): Promise<boolean> {
+  return withTenant(ctx.tenantId, async (tx) => {
+    const requeued = await tx.update(zatcaSubmissions)
+      .set({ status: "pending", problemCode: null, deferrals: 0, nextAttemptAt: ZATCA_DUE_IMMEDIATELY })
+      .where(and(
+        eq(zatcaSubmissions.tenantId, ctx.tenantId), eq(zatcaSubmissions.id, submissionId),
+        sql`(${zatcaSubmissions.status} = 'failed' or (${zatcaSubmissions.status} = 'pending' and ${zatcaSubmissions.problemCode} is not null))`,
+      ))
+      .returning({ id: zatcaSubmissions.id, kind: zatcaSubmissions.kind, invoiceNumber: zatcaSubmissions.invoiceNumber });
+    if (requeued.length === 0) return false;
+    await recordAuditEvent(
+      { tenantId: ctx.tenantId, actorUserId: audit.actorUserId ?? null, fingerprint: audit.fingerprint ?? emptyFingerprint() },
+      {
+        action: ZATCA_SUBMISSION_REQUEUED,
+        entityType: "zatca_submission",
+        entityId: submissionId,
+        summary: `ZATCA ${requeued[0].kind.replace(/_/g, " ")} ${requeued[0].invoiceNumber ?? ""} re-queued`.replace(/\s+/g, " "),
+        metadata: { kind: requeued[0].kind },
+        ...(audit.actorUserId ? {} : { actorType: "system" as const }),
+      },
+      tx,
+    );
+    return true;
+  });
+}
+
+/**
+ * Wakes every document that is WAITING on the tenant's setup, so it is looked
+ * at on the very next pass instead of at its scheduled recheck. Called when the
+ * setup changes for the better — a unit finishing onboarding or renewal, a
+ * setting being decided. Waiting rows would recover on their own within the
+ * recheck interval; this only makes it prompt. `failed` rows are not touched:
+ * they need a person's decision, one at a time.
+ */
+export async function wakeWaitingZatcaSubmissions(ctx: { tenantId: string }, tx?: Tx): Promise<number> {
+  const run = async (tx: Tx) => (await tx.update(zatcaSubmissions)
+    .set({ nextAttemptAt: ZATCA_DUE_IMMEDIATELY })
+    .where(and(
+      eq(zatcaSubmissions.tenantId, ctx.tenantId), eq(zatcaSubmissions.status, "pending"),
+      sql`${zatcaSubmissions.problemCode} is not null`,
+    ))
+    .returning({ id: zatcaSubmissions.id })).length;
+  return tx ? run(tx) : withTenant(ctx.tenantId, run);
 }
 
 /**

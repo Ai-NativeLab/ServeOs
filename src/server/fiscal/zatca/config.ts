@@ -34,6 +34,27 @@ export function zatcaApiBase(environment: ZatcaEnvironment): string {
   return value.replace(/\/+$/, "");
 }
 
+/** Env key naming where accepted production documents are archived. */
+export const ZATCA_ARCHIVE_ENV_KEY = "ZATCA_ARCHIVE_TARGET";
+
+/**
+ * PRODUCTION IS REFUSED UNTIL AN ARCHIVE IS CONFIGURED (design spec §1 Q1).
+ *
+ * Accepted invoices must be retained — for how long, in what format and where
+ * is in ZATCA documents this work could not retrieve — and no archive store is
+ * built yet. Until `ZATCA_ARCHIVE_TARGET` names one, nothing is submitted to the
+ * production environment: documents wait (recoverably) rather than a tenant
+ * going live with nowhere to keep its legal records. Sandbox and simulation
+ * are unaffected.
+ */
+export function assertArchiveConfigured(environment: ZatcaEnvironment): void {
+  if (environment !== "production" || process.env[ZATCA_ARCHIVE_ENV_KEY]) return;
+  throw new ZatcaConfigError(
+    "zatca-archive-not-configured",
+    `fiscal: env key ${ZATCA_ARCHIVE_ENV_KEY} is unset — production ZATCA submission is refused until an invoice archive is configured`,
+  );
+}
+
 /**
  * Everything `ZatcaFiscalProvider.submit` needs for one EGS unit, or `null`
  * when the tenant or the unit is not live (the worker defers; nothing is lost).
@@ -63,6 +84,7 @@ export async function resolveZatcaConfig(tenantId: string, egsUnitId: string): P
       `fiscal: EGS unit ${egsUnitId} is marked active but holds no production certificate — onboard it again`,
     );
   }
+  assertArchiveConfigured(config.environment);
   return {
     environment: config.environment,
     apiBase: zatcaApiBase(config.environment),

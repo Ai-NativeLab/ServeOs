@@ -50,7 +50,7 @@ labelled. None of them is irreversible in the code written so far.
 
 | # | Question | Default (owner to confirm) | Reason |
 |---|---|---|---|
-| **Q1** | Where does Saudi tenant data live? | **default, owner to confirm:** build and sandbox on the existing Postgres; **no production Saudi tenant is activated until residency is settled**. Design assumption: the signed XML (and cleared XML) is additionally written to a KSA-resident object store at acceptance, keyed by tenant/UUID, as the six-year archive. `zatca_tenant_config.environment = 'production'` is refused by the config service until an `ZATCA_ARCHIVE_*` target is configured. | The retention/residency rule is in the Regulation/Resolution, which is **not retrieved** (§14 U10) — it cannot be designed against precisely yet, but it must not be possible to go live by accident without it. |
+| **Q1** | Where does Saudi tenant data live? | **default, owner to confirm:** build and sandbox on the existing Postgres; **no production Saudi tenant is activated until residency is settled**. Design assumption: the signed XML (and cleared XML) is additionally written to a KSA-resident object store at acceptance, keyed by tenant/UUID, as the six-year archive. **Implemented as a gate, not as an archive:** nothing is submitted to the production environment until the deployment sets `ZATCA_ARCHIVE_TARGET` (`zatca/config.ts` `assertArchiveConfigured`; the config service also refuses to select production without it). Documents wait, recoverably. The archive store itself is not built. | The retention/residency rule is in the Regulation/Resolution, which is **not retrieved** (§14 U10) — it cannot be designed against precisely yet, but it must not be possible to go live by accident without it. |
 | **Q2** | B2B (standard) invoices in v1? | **default, owner to confirm:** **no B2B trigger for Saudi in v1.** Units onboard with functionality map `0100` (simplified only). The library builds and signs standard documents and the provider can call clearance (tested against a fake), but nothing in the POS/dashboard creates one. | ServeOS is retail/hospitality; simplified is the 24-hour, non-blocking flow that maps onto the existing queue. Clearance blocks issuance and needs a buyer-capture form with a Saudi address — a stage of its own (§12 Stage 7). `0100` keeps compliance checks at 3 documents instead of 6 [TG §3.3.4.2]. Moving to `1100` later is a CSID renewal, not a re-model. |
 | **Q3** | Does Saudi need offline selling? | **default, owner to confirm:** **launch online-only.** The server signs (deployment scenarios [TG §3.5.1]/[TG §3.5.4]); a Saudi till that is offline cannot complete a sale. Offline issuance is designed (§8) as a later stage that moves the key to the till ([TG §3.5.2]). | [TG §3.5.4] requires the stamp and QR to be applied *before the invoice is presented to the customer*; with the key on the server that is impossible offline. Device-side signing is a large, security-sensitive addition (key on every till). The data model already supports it (a unit per device), so the decision is reversible. |
 | **Q4** | What is a document sequence? | **default, owner to confirm:** **one EGS unit per tenant at launch** (the "central" unit), with the schema keyed by `egs_unit_id` so branch- or device-scoped units can be added without migration. Resolution order for a document: device's unit → branch's unit → tenant default unit. | Fewest certificates = one OTP round-trip for a non-technical owner (the PRD's highest-risk journey). Contention is one row lock per document for a few milliseconds of local hashing/signing — negligible at ServeOS tenant sizes. [TG §3.5.1]: "one CSID per taxpayer, and one per unique sequence". |
@@ -59,6 +59,7 @@ labelled. None of them is irreversible in the code written so far.
 | **Q7** | Do current voids violate the prohibited-functions rule? | **default, owner to confirm:** `line_void`/`order_void` are treated as **pre-issuance** edits and left alone; **every post-payment reversal for a Saudi tenant must go through `issueRefund` → credit note.** Follow-up required: an order moved to `cancelled` after its invoice was issued must also raise a credit note (not built — §13). | `line_void`/`order_void` are `pos_adjustment_events` types on a ticket (`src/server/pos/tender-schema.ts`); the ZATCA document is created only after `recordSale` commits. **This is a reading of the schema, not the full audit the PRD asks for** — and the rule itself is unverified (§14 U10). |
 | **Q8** | Free or paid? | **default, owner to confirm:** **free on every plan**, no entitlement gate. | PRD recommendation; gating a legal obligation makes the Basic plan unsellable in Saudi. No `entitlements` check is added anywhere in this work. |
 | **Q9** | Who is the Saudi tax adviser? | **default, owner to confirm:** none is appointed; **engaging one is a launch prerequisite**, and §14 is the agenda to hand them. | Cannot be decided in code. |
+| **D11** *(added in review)* | How is VAT applied to a **delivery fee**? ServeOS charges it outside its VAT base. | **default, owner and tax adviser to confirm:** a **standard-rated (15 %) line whose VAT is inside the fee**, so the customer-facing total does not change. A tenant setting, `zatca_tenant_config.delivery_fee_vat` = `standard_inclusive` (default) or `not_decided`; only an explicit `not_decided` holds delivery orders back (they wait, and are invoiced automatically once decided). | A Saudi invoice must state a VAT treatment for every charge, and refusing every delivery order is not a launchable default. Inclusive keeps prices customers already saw. Consequence the adviser must see: the invoice states more VAT than `orders.vat_amount` records (the fee's embedded VAT), so ServeOS's own VAT analytics under-report by that amount until `order-totals` is taught the same rule (§11 R5). |
 | **Q10** | Solution-provider registration needed? | **default, owner to confirm:** **no** — rely on technical conformity; do not register. | PRD Appendix D cites ZATCA's own overview page for this. Not re-verified here (§14 U20). |
 
 ---
@@ -145,7 +146,7 @@ Invoice (xmlns, xmlns:cac, xmlns:cbc, xmlns:ext)
 ├─ cbc:ProfileID                           "reporting:1.0" (both flows — [SAMPLE clearance-request] too)
 ├─ cbc:ID                                  invoice number (BT-1)
 ├─ cbc:UUID                                (KSA-1) [XML BR-KSA-03]
-├─ cbc:IssueDate / cbc:IssueTime           KSA local time, hh:mm:ss [XML BR-KSA-70]; not in the future [XML BR-KSA-04]
+├─ cbc:IssueDate / cbc:IssueTime           the moment the document is SIGNED (not the order's placed_at), KSA local, hh:mm:ss [XML BR-KSA-70/04]
 ├─ cbc:InvoiceTypeCode @name               §4.1
 ├─ cbc:Note @languageID                    optional
 ├─ cbc:DocumentCurrencyCode / TaxCurrencyCode   "SAR"
@@ -176,46 +177,69 @@ Invoice (xmlns, xmlns:cac, xmlns:cbc, xmlns:ext)
 ```
 
 A credit note is an `Invoice` root with type code `381` — not a UBL
-`CreditNote` document ([XML §11.2.1] lists all four codes under the Invoice
-message; no official credit-note sample was available to confirm — §14 U6).
-Amounts on a credit note are **positive**; the type code carries the sign
-(UNVERIFIED against a sample, §14 U6).
+`CreditNote` document — and its amounts are **positive**; the type code carries
+the sign. Confirmed by [SAMPLE clearance-response-202], which is a credit note:
+the builder reproduces its hashed bytes (indentation aside), `BillingReference`,
+`InstructionNote` and `Delivery` included.
+
+**Issue date and time are the instant the document is signed** — one value read
+once, used for `IssueDate`/`IssueTime`, QR tag 3, `xades:SigningTime`,
+`zatca_submissions.issued_at`, and as the start of the 24-hour reporting window.
+A web order paid 30 hours after it was placed gets an invoice dated when it is
+paid and issued, not backdated to the placement.
 
 ### 4.4 Money and rounding
 
-Rules [XML §9, §10, BR-CO-*]: half-up, two decimals, round only final results;
-`TaxAmount` (BT-110) is the sum of the category tax amounts; each category tax
-amount = taxable amount × rate / 100 rounded to two decimals (BR-CO-17 — a
-*warning* in [API reporting]'s 202 example, not a rejection);
-`TaxExclusiveAmount` = Σ line net − allowances + charges; `TaxInclusiveAmount`
-= exclusive + tax; `PayableAmount` = inclusive − prepaid.
+Rules [XML §9, §10, BR-CO-*]: **half-up on decimals**, two decimals ("half-way
+values always round up"), round only final results; `TaxAmount` (BT-110) is the
+sum of the category tax amounts; each category tax amount = taxable amount ×
+rate / 100 rounded to two decimals (BR-CO-17); `TaxExclusiveAmount` = Σ line
+net − allowances + charges; `TaxInclusiveAmount` = exclusive + tax;
+`PayableAmount` = inclusive − prepaid + rounding amount (BR-CO-16; BT-114,
+`cbc:PayableRoundingAmount`, optional on every document type [DD]).
 
-ServeOS rule (unchanged from ETA): **stored order figures are mapped, never
-recomputed** — `orders.subtotal`, `vat_amount`, `vat_rate_snapshot`,
-`service_charge_amount`, `total`, produced by `src/lib/order-totals.ts`. The
-mapper (`zatca/map-order.ts`) derives only the *split* across lines, using the
-decimal helpers ETA already uses (`src/server/fiscal/decimal.ts`,
-largest-remainder allocation). It then **asserts** the ZATCA identities above
-on its own output and throws a permanent `FiscalDocumentError` when the stored
-figures cannot satisfy them, rather than emitting a document it knows will
-warn or reject.
+**What the customer paid is never changed** — `orders.total` /
+`refunds.total_amount` is the document's `PayableAmount`, always. The mapper
+(`zatca/map-order.ts`) derives the split ZATCA requires of it, in exact decimal
+arithmetic (`src/server/fiscal/decimal.ts`, no floats):
 
-- VAT-exclusive pricing: line net = `order_items.line_total` less its share of
-  the order discount; VAT = stored `vat_amount`. `round2(taxable × 15%)` is how
-  `computeOrderTotals` produced it, so BR-CO-17 holds by construction.
-- VAT-inclusive pricing: line net = gross − allocated VAT. BR-CO-17 can be off
-  by 0.01 for some totals (gross→net→tax does not always round-trip). The
-  mapper tolerates exactly that 0.01 (it is a documented *warning*), and
-  refuses anything larger.
-- **Service charge** → its own invoice line, category `S` (same as ETA's
-  approach: it is inside ServeOS's taxable base).
-- **Delivery fee** → **not mappable today.** `computeOrderTotals` adds the
-  delivery fee *after* VAT, i.e. untaxed. A Saudi invoice would have to state a
-  VAT category for it, and "not subject to VAT" is very unlikely to be the
-  right treatment for a delivery charge in KSA. The mapper **refuses** an order
-  with a non-zero delivery fee (`ZatcaDeliveryFeeUnsupportedError`, permanent,
-  owner-visible) instead of guessing a tax treatment on a legal document. See
-  §11 R5 — this is a launch blocker for delivery orders.
+1. line nets — the stored amount for a VAT-exclusive charge; for VAT-inclusive
+   charges, `gross × 100 / (100 + rate)` half-up, computed once for their sum and
+   shared out by largest remainder;
+2. category VAT = `Σ nets × rate / 100` half-up — **BR-CO-17 holds exactly, with
+   no tolerance**; line VAT amounts are that figure shared out;
+3. `PayableRoundingAmount` = payable − (Σ nets + VAT).
+
+Why step 3 exists: a VAT-**inclusive** price cannot always be split into a net
+and a tax that both round exactly. 0.50 including 15 % is 0.43 net, and 15 % of
+0.43 is 0.06 — 0.49; no two-decimal net fixes that (about one inclusive total
+in eight is like this). The halala is *stated* as the rounding amount. It is
+never folded into a tax figure that would break BR-CO-17 (the first version of
+this mapper tolerated a 0.01 BR-CO-17 miss; that tolerance is gone). A rounding
+amount is at most 0.01 by construction; anything larger means the stored
+figures do not describe the sale and the document is refused
+(`ZatcaIrreconcilableError`, permanent). `map-order.test.ts` checks BR-CO-17 and
+the bound for every inclusive total from 0.01 to 30.00.
+
+For a VAT-**exclusive** sale the rounding amount is zero, because
+`src/lib/order-totals.ts` now rounds the same product the same way. It did not
+before: it rounded a binary float (`Math.round(x * 100) / 100`), and 1.50 × 15 %
+is 0.225 exactly but 0.22499999999999998 as a double, giving 0.22 instead of
+0.23. That module is shared by every tenant and the POS, so the fix is proven
+narrow there: `order-totals.test.ts` compares the new arithmetic with the old
+over every amount from 0.00 to 3,000.00 at 5 %, 14 % and 15 % (on top and
+included) and requires them to differ **only on exact half-cent ties, and only
+upward by one cent**.
+
+Consequence to know: where a rounding amount is used, the document's VAT may
+differ by one halala from `orders.vat_amount` (which is not altered).
+
+- **Order discount** → spread over the lines (each line's net is what was
+  charged for it), not a document-level allowance.
+- **Service charge** → its own invoice line, category `S`.
+- **Delivery fee** → its own line, category `S`, **VAT-inclusive whatever the
+  order's own pricing** — decision D11 (§1). `not_decided` makes such orders
+  wait (`ZatcaDeliveryFeeUndecidedError`), recoverably.
 
 ### 4.5 VAT categories
 
@@ -251,11 +275,12 @@ exempt line without a reason code is a rejection.
   advanced at signing time, and every signed document must eventually be
   submitted** — an abandoned signed document is a gap.
 
-**Allocation** (`zatca/finalize.ts`): inside the tenant transaction, `SELECT …
+**Allocation** (`zatca/zatca-finalize.ts`): inside the tenant transaction, `SELECT …
 FOR UPDATE` the `zatca_egs_units` row (it always exists once onboarded, so a
 row lock suffices — unlike ETA's first-receipt case that needed an advisory
 lock), read `last_icv`/`last_invoice_hash`, build → hash → sign, write the
-submission row and the new chain head in the same transaction. Two concurrent
+new chain head and then the submission row in the same transaction (head
+first, so a failure of the last write is a rollback of both — tested). Two concurrent
 sales on one unit serialise on the row lock; a rollback releases both the
 counter and the head together, so there is no gap and no reuse. Lock order,
 fixed everywhere in the ZATCA code: submission row → unit row → tenant
@@ -649,7 +674,7 @@ Known warts accepted for now (follow-ups, not blockers):
 | R2 | Seller structured address | `address_json`; building number 4 digits, postal code 5 digits [XML BR-KSA-37/66]; all six parts mandatory [XML BR-KSA-09]. Held on the tenant config (one registered address), not on `branches`, mirroring ETA's `wireContextJson` decision. Per-branch addresses = per-branch units later |
 | R3 | Arabic content | Seller name and address in Arabic are config fields; line names use `order_items.name_ar` with `name_en` fallback; exemption-reason Arabic text is deferred with `Z`/`E`/`O` |
 | R4 | 15 % VAT against existing settings | `defaultVatRate("SA")` is already 15. The mapper refuses a Saudi order whose `vat_rate_snapshot` is not what the line category implies (v1: must be > 0). `pricesIncludeVat` both ways supported (§4.4) |
-| R5 | **Delivery fee is outside the VAT base** | **Blocker for delivery orders** — `computeOrderTotals` must tax the delivery fee for SA tenants; that is a money-authority change (`src/lib/order-totals.ts`) needing its own spec. **default, owner to confirm:** put delivery inside the taxable base for SA |
+| R5 | **Delivery fee is outside ServeOS's VAT base** | **No longer a blocker:** issued as a VAT-inclusive standard-rated line by default (D11, §4.4). Still open: `computeOrderTotals` itself does not know the fee carries VAT, so `orders.vat_amount` and VAT analytics exclude it — a money-authority change needing its own spec once D11 is confirmed |
 | R6 | SAR | `tenants.currency` exists; onboarding must set `SAR`; the builder hard-codes `SAR` for both currency codes and refuses a non-SAR tenant |
 | R7 | Timezone | `IssueDate`/`IssueTime` are emitted in `Asia/Riyadh` (UTC+3, no DST) regardless of `tenants.timezone` [XML BR-KSA-70] |
 | R8 | Invoice number | `<orderNumber>` for sales, `<orderNumber>-R<n>` for refunds (same scheme ETA uses); a correction of a rejected document appends `-C<n>`. Uniqueness/format rule [XML BR-KSA-F-06] limits length only |
@@ -658,52 +683,51 @@ Known warts accepted for now (follow-ups, not blockers):
 
 ## 12. Failure, retry, resubmission
 
-Three families, same contract as `FiscalProvider`'s FAILURE TAXONOMY:
+A signed document holds a counter and a link in its sequence, so "give up" is
+almost never right. What happens is decided in one place
+(`zatca/zatca-outcomes.ts`), by what can make the problem go away:
 
-| Family | Examples | Worker behaviour |
-|---|---|---|
-| `FiscalDocumentError` (permanent, data) | delivery fee present, VAT disabled, totals don't reconcile, QR overflow | `failed`, no retry, owner alert "fix data" — **raised before signing, so no ICV is consumed** |
-| `ZatcaConfigError` (permanent, setup) | no active unit, key undecryptable, `401` from ZATCA | `failed`, no retry, owner alert "finish/repair ZATCA setup". A signed row keeps its counter, hash and XML intact for a later resend. **Not built yet:** suspending the unit on `401`, and the owner action that re-queues `failed` rows once setup is repaired (Stage 6) — until then such rows stay `failed` |
-| `ZatcaTransportError` (retryable) | network, timeout, `5xx`, `429`, malformed body | same payload, same UUID/ICV/hash, exponential backoff (30 s × 2ⁿ, capped at 30 min). **Never terminalised** for a signed document — a signed document is in the chain and must reach ZATCA (§5.1). Owner alerted once when it is 20 h old |
+| Outcome | Row | Causes | Behaviour |
+|---|---|---|---|
+| **Retrying** | `pending`, `problem_code = zatca-transport` | network, timeout, `5xx`, `429` | same bytes again; backoff 30 s × 2ⁿ capped at 30 min; **never abandoned** |
+| **Waiting** | `pending` + `problem_code` | the *setup*, not the document: unit suspended / not onboarded, ZATCA refusing the certificate (`401`/`403`), a server key or address missing, the production archive gate, an undecided tenant setting | looked at again every 30 min and **moves on by itself** once the cause is gone; woken at once when setup is repaired (`wakeWaitingZatcaSubmissions`); owner may re-queue. A lapsed certificate overnight costs nothing but time |
+| **Failed** | `failed` + `problem_code` | this sale's own data cannot become a document: VAT off, figures that do not add up, a credit note whose invoice will never exist | no retry; owner fixes and re-queues (`requeueZatcaSubmission`). Only ever an **unsigned** row — the refusal happens before the sequence is touched — so no counter is stranded |
+| **Rejected** | `rejected` | ZATCA `400` | terminal, never re-sent; counter and hash stay in the chain; the answer is a **new** document (`enqueueCorrectedZatcaDocument`: new UUID, new counter, PIH = current head) [TG §7] |
 
-ZATCA verdicts:
-
-- `200`/`202` → `reported` or `cleared` (`has_warnings` on `202`; warnings
-  stored and shown; "a warning is a validation failure associated with an
-  accepted document" [TG §7]).
-- `409` (reporting) / `208` (clearance) → the document is already with ZATCA:
-  settle as accepted. This is what makes "timeout after send, then retry"
-  safe.
-- `400` with `errorMessages` → `rejected`. **Not retried.** The row keeps its
-  UUID, ICV and hash; the chain already moved past it. The owner fixes the
-  cause and triggers a **new row** (`supersedes_id`), which gets a new UUID,
-  new ICV, new hash and the *current* chain head as PIH [TG §7 FAQ].
-  For a simplified invoice the customer already holds the rejected receipt —
-  the correction is for ZATCA; whether the customer must be re-issued is an
-  adviser question (§14 U11).
-- `303` on clearance → clearance is switched off: submit the same document to
-  reporting [API clearance].
-- A standard invoice that is not `cleared` is **not issued**: the till/dashboard
-  shows "not issued — rejected by ZATCA" and nothing is printed as a tax
-  invoice (PRD §9). (Deferred with B2B.)
+- `200`/`202` → `reported` / `cleared` (`has_warnings` on `202`).
+- `409` (reporting) / `208` (clearance) → already with ZATCA: settled as
+  accepted. This is what makes "timeout after send, then retry" safe.
+- `303` on clearance → clearance is off: the same document goes to reporting.
+- **A credit note waiting for its invoice** waits a *bounded* number of times
+  (12, growing 1 min → 1 h, ≈ 7 h) and is then failed and surfaced; if the
+  invoice is already `failed`, the note fails at once. It never waits forever.
+- **The claim is ordered by how long a row has been due**, not by age, so a
+  tenant's waiting rows queue up behind work that can proceed and can never fill
+  the batch and starve its new documents.
+- **Owner alerts are one per cause per Saudi calendar day** (`zatca_owner_alerts`),
+  not one per document, in owner language (`zatca/alerts.ts`). Alerts and audit
+  metadata carry the cause code — never raw error text, which can name
+  deployment settings; that text stays in `last_error` for support.
+- **The late-reporting warning** is raised at 20 h counted from `issued_at`.
+- **At the till:** a failure while signing at sale time is recorded on the row
+  immediately (same rules), so the receipt can say the tax invoice is pending or
+  could not be issued (`getZatcaSaleInvoice`: `issued | pending | not_issued`,
+  with no cause exposed to the customer).
 
 Idempotency: enqueue is `ON CONFLICT DO NOTHING` on the original-document
-index; finalization re-checks under the unit lock; every worker write is
-compare-and-set on the claim lease (same pattern as `worker.ts`).
+index; finalization re-checks under the row lock; every worker write is
+compare-and-set on the claim lease.
+
+**Time budget.** The ZATCA drain has its own route (`/api/fiscal/zatca-worker`),
+its own schedule (`.github/workflows/zatca-worker.yml`, every 15 min; a daily
+`vercel.json` safety net) and its own 240 s budget inside a 300 s function,
+checked before every tenant, every row and every call to ZATCA; rows leased but
+not reached are handed straight back. It no longer runs behind ETA's drain, and
+the ETA route is byte-identical to `origin/main` again.
 
 Sale path never blocks: enqueue + finalize run after `recordSale`'s
 transaction commits, inside its existing try/catch. Refund path: the enqueue
-is inside the refund transaction (atomic with the refund), finalization is
-done by the worker.
-
-Credit note ordering: a credit note needs the original's invoice number
-[XML BR-KSA-56]. It is finalized only once the original row is itself
-finalized; if the sale has no ZATCA row at all (rung before activation) no
-credit note is queued. Whether the original must be *reported* first is
-UNVERIFIED (§14 U11); since order of submission is free [TG §7] it is not
-required here.
-
----
+is inside the refund transaction; signing is done by the worker.
 
 ## 13. What cannot be finished without the owner
 
@@ -733,7 +757,7 @@ required here.
 | U3 | Signed-properties digest is whitespace-sensitive; our layout = the samples' | Reproduced for the samples' layout only. [TG §5.2 Step 5] describes a different procedure |
 | U4 | Simulation and production API base URLs | Only the developer-portal (sandbox) URL is primary-sourced |
 | U5 | CSR template names per environment | Only `ZATCA-Code-Signing` observed ([SAMPLE csr]) |
-| U6 | Credit/debit note = `Invoice` root with `381`/`383`, positive amounts, `BillingReference` placement | From [XML] rules and [DD] paths; **no official credit/debit-note sample obtained** |
+| U6 | ~~Credit/debit note = `Invoice` root with `381`/`383`, positive amounts, `BillingReference` placement~~ | **Closed** (review): [SAMPLE clearance-response-202] is a credit note; the builder reproduces it byte for byte (indentation aside). Debit notes share the path with type code `383` |
 | U7 | Non-genesis PIH is the previous document's base64 hash | [XML BR-KSA-26] text; no multi-document sample |
 | U8 | QR tags 6/7 carry base64 *strings*, tag 3 has no zone suffix | Observed in 5 samples; contradicts [SEC §4.1] ("32 bytes", example with `Z`) |
 | U9 | `IssueTime` without `Z` means KSA local time | [XML BR-KSA-70] |
@@ -746,7 +770,7 @@ required here.
 | U16 | Certificate validity ("up to 60 months" [SEC §2.2.2]) and behaviour at expiry | Illustrative profile only |
 | U17 | Compliance-check documents may consume the unit's real ICVs | Assumption |
 | U18 | `cbc:ProfileID` is `reporting:1.0` for standard invoices too | Observed in [SAMPLE clearance-request] |
-| U19 | UBL element order is exactly the samples' | No XSD run |
+| U19 | ~~UBL element order is exactly the samples'~~ | **Closed** (review): confirmed against the UBL 2.1 XSD by the reviewer; both official samples are reproduced byte for byte |
 | U20 | No solution-provider registration is needed (Q10) | PRD-cited, not re-read |
 | U21 | `line_void`/`order_void` are strictly pre-issuance (Q7) | Schema read, not an audit |
 | U22 | Wave 25 threshold/date (PRD) | Third-party source in the PRD; not re-verified |
@@ -754,6 +778,8 @@ required here.
 | U24 | An empty `cac:AccountingCustomerParty` is acceptable on a walk-in simplified invoice | The only official simplified sample names a buyer |
 | U25 | A net unit price written to six decimals (when net ÷ quantity does not terminate) passes the price × quantity checks | Not exercised by any sample |
 | U26 | Per-line VAT (KSA-11) may be a largest-remainder share of the document VAT rather than each line's own rate × net | [XML §10] fixes BT-110 at document level; the line rule was not found |
+| U27 | `cbc:PayableRoundingAmount` (BT-114) of ±0.01 is accepted on a simplified invoice, and QR tag 4 remains the total *with VAT* (BT-112) rather than the amount payable | [DD] lists BT-114 as optional for every type and [XML BR-CO-16] defines it; no official sample carries one |
+| U28 | Delivery fee as a standard-rated, VAT-inclusive line (D11) | Tax question for the adviser |
 
 ---
 

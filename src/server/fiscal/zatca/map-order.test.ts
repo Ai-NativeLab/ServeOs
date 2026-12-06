@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildCreditNoteDocument, buildSimplifiedInvoiceDocument, toZatcaInvoiceData, ksaDateTime,
-  ZatcaDeliveryFeeUnsupportedError, ZatcaVatDisabledError, ZatcaIrreconcilableError,
+  ZatcaDeliveryFeeUndecidedError, ZatcaVatDisabledError, ZatcaIrreconcilableError, type ZatcaMappingOptions,
 } from "./map-order";
 import { FiscalDocumentError } from "../errors";
 import type { Order, OrderItem } from "@/server/ordering/schema";
@@ -26,8 +26,14 @@ function item(id: string, lineTotal: string, quantity = 1, names: Partial<OrderI
   } as OrderItem;
 }
 
-const sale = (o: Order, items: OrderItem[]) =>
-  buildSimplifiedInvoiceDocument({ order: o, items, taxCodes: [], payments: [], previousUuid: "", deviceSerial: null });
+const sale = (o: Order, items: OrderItem[], options?: ZatcaMappingOptions) =>
+  buildSimplifiedInvoiceDocument({ order: o, items, taxCodes: [], payments: [], previousUuid: "", deviceSerial: null }, options);
+
+const CONTEXT = {
+  profile: "simplified", documentType: "invoice", invoiceNumber: "1042", uuid: "u", icv: 7,
+  previousInvoiceHash: "pih", seller: { name: "متجر", vatNumber: "399999999900003" }, paymentMeansCode: "10",
+  issuedAt: new Date("2026-12-06T09:30:15.000Z"),
+} as const;
 
 const lineFacts = (doc: ReturnType<typeof sale>) =>
   doc.lines.map((l) => ({ name: l.description, net: l.lineTotal, vat: l.taxes[0]?.amount, unit: l.unitPrice, qty: l.quantity }));
@@ -73,9 +79,52 @@ describe("buildSimplifiedInvoiceDocument", () => {
     expect(lineFacts(doc)[0]).toMatchObject({ net: "86.96", unit: "28.986667", qty: 3 });
   });
 
-  it("refuses an order with a delivery fee — it sits outside ServeOS's VAT base", () => {
-    expect(() => sale(order({ deliveryFee: "20", total: "135" }), [item("a", "100")]))
-      .toThrow(ZatcaDeliveryFeeUnsupportedError);
+  it("rounds VAT half-up on decimals: 15% of 1.50 is 0.23", () => {
+    const doc = sale(order({ subtotal: "1.50", vatAmount: "0.23", total: "1.73" }), [item("a", "1.50")]);
+    expect(lineFacts(doc)[0]).toMatchObject({ net: "1.50", vat: "0.23" });
+    expect(toZatcaInvoiceData(doc, CONTEXT).totals).toEqual({
+      lineExtension: "1.50", taxExclusive: "1.50", taxInclusive: "1.73", payable: "1.73",
+    });
+  });
+
+  it("issues the delivery fee as a standard-rated line whose VAT is inside the fee, leaving the customer's total alone", () => {
+    // 100 + 15 VAT + 20 delivery = 135 paid. The 20 contains its own VAT: 17.39 net.
+    const doc = sale(order({ deliveryFee: "20", total: "135" }), [item("a", "100")]);
+    expect(lineFacts(doc).map((l) => [l.name, l.net, l.vat])).toEqual([
+      ["صنف a", "100.00", "15.00"], ["رسوم التوصيل | Delivery fee", "17.39", "2.61"],
+    ]);
+    const data = toZatcaInvoiceData(doc, CONTEXT);
+    expect(data.totals).toEqual({ lineExtension: "117.39", taxExclusive: "117.39", taxInclusive: "135.00", payable: "135.00" });
+    expect(data.vatTotal).toBe("17.61"); // exactly 15% of 117.39, half-up
+  });
+
+  it("refuses an order with a delivery fee while the tenant's delivery VAT treatment is not decided", () => {
+    expect(() => sale(order({ deliveryFee: "20", total: "135" }), [item("a", "100")], { deliveryFeeVat: "not_decided" }))
+      .toThrow(ZatcaDeliveryFeeUndecidedError);
+    // …but an order with no delivery fee is unaffected by the open decision.
+    expect(() => sale(order({}), [item("a", "100")], { deliveryFeeVat: "not_decided" })).not.toThrow();
+  });
+
+  it("states the halala a VAT-inclusive price cannot split evenly as a rounding amount, never as a wrong tax", () => {
+    // 0.50 including 15%: net 0.43, and 15% of 0.43 is 0.06 — one halala short of 0.50.
+    const doc = sale(order({ subtotal: "0.50", vatAmount: "0.07", total: "0.50" }), [item("a", "0.50")]);
+    const data = toZatcaInvoiceData(doc, CONTEXT);
+    expect(data.taxSubtotals).toEqual([{ taxableAmount: "0.43", taxAmount: "0.06", category: "S", percent: "15.00" }]);
+    expect(data.totals).toEqual({
+      lineExtension: "0.43", taxExclusive: "0.43", taxInclusive: "0.49", payableRounding: "0.01", payable: "0.50",
+    });
+  });
+
+  it("always states a category VAT that is exactly the rate of its taxable amount (BR-CO-17)", () => {
+    for (let cents = 1; cents <= 3000; cents++) {
+      const gross = (cents / 100).toFixed(2);
+      const data = toZatcaInvoiceData(sale(order({ subtotal: gross, vatAmount: "0.01", total: gross }), [item("a", gross)]), CONTEXT);
+      const [subtotal] = data.taxSubtotals;
+      const taxableCents = Math.round(Number(subtotal.taxableAmount) * 100);
+      expect(Math.round(Number(subtotal.taxAmount) * 100)).toBe(Math.floor((taxableCents * 15 + 50) / 100));
+      expect(data.totals.payable).toBe(gross);
+      expect(Math.abs(Math.round(Number(data.totals.payableRounding ?? "0") * 100))).toBeLessThanOrEqual(1);
+    }
   });
 
   it("refuses an order sold with VAT switched off", () => {
@@ -147,10 +196,7 @@ const SELLER: ZatcaParty = { name: "متجر", vatNumber: "399999999900003" };
 
 describe("toZatcaInvoiceData", () => {
   const doc = sale(order({ serviceChargeAmount: "10", vatAmount: "16.5", total: "126.5" }), [item("a", "100", 2)]);
-  const data = toZatcaInvoiceData(doc, {
-    profile: "simplified", documentType: "invoice", invoiceNumber: "1042", uuid: "u", icv: 7,
-    previousInvoiceHash: "pih", seller: SELLER, paymentMeansCode: "10",
-  });
+  const data = toZatcaInvoiceData(doc, { ...CONTEXT, seller: SELLER });
 
   it("states the totals ZATCA's identities require", () => {
     expect(data.totals).toEqual({ lineExtension: "110.00", taxExclusive: "110.00", taxInclusive: "126.50", payable: "126.50" });
@@ -165,7 +211,10 @@ describe("toZatcaInvoiceData", () => {
     ]);
   });
 
-  it("dates the invoice in Saudi local time whatever the server's zone", () => {
+  it("dates the invoice at the moment it is issued, in Saudi local time — not when the order was placed", () => {
+    // The order was placed at 09:30:15Z on the 6th; this document is issued 30 hours later.
+    const later = toZatcaInvoiceData(doc, { ...CONTEXT, issuedAt: new Date("2026-12-07T15:30:15.000Z") });
+    expect([later.issueDate, later.issueTime]).toEqual(["2026-12-07", "18:30:15"]);
     expect(data.issueDate).toBe("2026-12-06");
     expect(data.issueTime).toBe("12:30:15");
     expect(ksaDateTime(new Date("2026-12-06T21:30:00.000Z"))).toEqual({ date: "2026-12-07", time: "00:30:00" });

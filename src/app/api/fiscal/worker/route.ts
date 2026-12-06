@@ -1,7 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { drainEtaSubmissions } from "@/server/fiscal/worker";
-import { drainZatcaSubmissions } from "@/server/fiscal/zatca/zatca-worker";
-import { redactedErrorSummary } from "@/server/fiscal/errors";
 
 /**
  * Explicit, not the platform default: the drain's own pass budget
@@ -48,15 +46,5 @@ export async function GET(req: NextRequest) {
   // Visits EG tenants only (country gate, F1/F2), so this is a cheap no-op for
   // a deployment with none.
   const fiscal = await drainEtaSubmissions();
-  // Saudi Arabia (ZATCA, #221). Sequential, after ETA, and isolated: the two
-  // regimes share nothing but this schedule, and a failure draining one must
-  // not cost the other its pass — `fiscal` is returned exactly as before.
-  let zatca: Awaited<ReturnType<typeof drainZatcaSubmissions>> | { error: string };
-  try {
-    zatca = await drainZatcaSubmissions();
-  } catch (err) {
-    console.error("[fiscal] ZATCA drain failed", redactedErrorSummary(err));
-    zatca = { error: "zatca drain failed" };
-  }
-  return NextResponse.json({ fiscal, zatca });
+  return NextResponse.json({ fiscal });
 }

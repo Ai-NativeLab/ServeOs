@@ -7,7 +7,7 @@ import { posOrderReceipts } from "@/server/pos/schema";
 import { refunds, refundLines, type Refund } from "@/server/pos/refund-schema";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { redactedErrorSummary } from "../errors";
+import { FiscalDocumentError, redactedErrorSummary } from "../errors";
 import type { FiscalDocument } from "../provider";
 import {
   zatcaEgsUnits, zatcaSubmissions, zatcaTenantConfig,
@@ -15,17 +15,35 @@ import {
 } from "./schema";
 import { ZatcaConfigError } from "./errors";
 import { ZatcaStandardInvoiceNotEnabledError } from "./provider";
-import { buildCreditNoteDocument, buildSimplifiedInvoiceDocument, ksaDateTime, toZatcaInvoiceData } from "./map-order";
+import {
+  buildCreditNoteDocument, buildSimplifiedInvoiceDocument, ksaDateTime, toZatcaInvoiceData, type ZatcaMappingOptions,
+} from "./map-order";
 import { nextChainLink } from "./chain";
 import { stampInvoice } from "./stamp";
 import { QrEncodingError } from "./qr";
 import { openSecret } from "./secrets";
 import { enqueueZatcaDocument } from "./zatca-enqueue";
+import { settleZatcaProblem, unsignedGuard } from "./zatca-outcomes";
 import type { ZatcaParty } from "./ubl";
 
 /** Audit action for "a tax document was issued" — the moment it is signed and
  *  takes its place in the sequence, whether or not ZATCA has seen it yet. */
 export const ZATCA_DOCUMENT_ISSUED = "zatca.document.issued";
+
+/** A credit note whose invoice will never exist: nothing to reference (BR-KSA-56). */
+export class ZatcaOriginalInvoiceNotIssuedError extends FiscalDocumentError {
+  readonly code = "zatca-original-invoice-not-issued";
+  constructor(readonly refundId: string, detail: string) {
+    super(`fiscal: refund ${refundId} cannot be issued a credit note — ${detail}`);
+    this.name = "ZatcaOriginalInvoiceNotIssuedError";
+  }
+}
+
+export type ZatcaFinalizeOptions = {
+  now?: () => Date;
+  /** The document UUID source. Injectable so tests are deterministic. */
+  uuid?: () => string;
+};
 
 export type ZatcaFinalizeOutcome =
   | { status: "finalized" | "already-finalized"; egsUnitId: string }
@@ -66,9 +84,10 @@ type DocumentParts = {
  * happens later, within 24 hours (`./zatca-worker`).
  */
 export async function finalizeZatcaSubmission(
-  tenantId: string, submissionId: string, opts: { now?: () => Date } = {},
+  tenantId: string, submissionId: string, opts: ZatcaFinalizeOptions = {},
 ): Promise<ZatcaFinalizeOutcome> {
   const now = opts.now ?? (() => new Date());
+  const uuid = opts.uuid ?? randomUUID;
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.select().from(zatcaSubmissions)
       .where(and(eq(zatcaSubmissions.tenantId, tenantId), eq(zatcaSubmissions.id, submissionId)))
@@ -80,29 +99,41 @@ export async function finalizeZatcaSubmission(
     }
 
     const config = await loadTenantConfig(tx, tenantId);
+    const mapping = { deliveryFeeVat: config.deliveryFeeVat };
     const parts = row.kind === "simplified_invoice"
-      ? await saleParts(tx, tenantId, row)
-      : await creditNoteParts(tx, tenantId, row);
+      ? await saleParts(tx, tenantId, row, mapping)
+      : await creditNoteParts(tx, tenantId, row, mapping);
     if ("deferred" in parts) return { status: "deferred", reason: parts.deferred } as const;
 
     // --- from here on the sequence is held ---
     const unit = await lockUnit(tx, tenantId, await resolveUnitId(tx, tenantId, parts.order, config));
     const link = nextChainLink({ lastIcv: unit.lastIcv, lastInvoiceHash: unit.lastInvoiceHash });
+    // THE ISSUE INSTANT. It is the invoice's IssueDate/IssueTime, the stamp's
+    // signing time, `issued_at`, and what the 24-hour reporting window counts
+    // from — one moment, read once. Not `orders.placed_at`: an order paid a day
+    // after it was placed is invoiced when it is paid.
     const issuedAt = now();
     const signedAt = ksaDateTime(issuedAt);
     const data = toZatcaInvoiceData(parts.doc, {
       profile: "simplified",
       documentType: row.kind === "simplified_invoice" ? "invoice" : "credit_note",
       invoiceNumber: parts.invoiceNumber,
-      uuid: randomUUID(),
+      uuid: uuid(),
       icv: link.icv,
       previousInvoiceHash: link.previousInvoiceHash,
+      issuedAt,
       seller: sellerParty(config),
       ...(parts.billingReference ? { billingReference: parts.billingReference } : {}),
       ...(parts.noteReason ? { noteReason: parts.noteReason } : {}),
     });
     const stamped = stamp(data, unit, tenantId, `${signedAt.date}T${signedAt.time}`);
 
+    // Head first, then the document — and both inside this transaction. If the
+    // second write fails (or anything after it), the head moves back with it:
+    // a counter is spent only by a document that exists.
+    await tx.update(zatcaEgsUnits)
+      .set({ lastIcv: link.icv, lastInvoiceHash: stamped.invoiceHash, updatedAt: issuedAt })
+      .where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.id, unit.id)));
     await tx.update(zatcaSubmissions).set({
       egsUnitId: unit.id,
       invoiceNumber: data.invoiceNumber,
@@ -113,10 +144,9 @@ export async function finalizeZatcaSubmission(
       signedXml: stamped.xml,
       qrPayload: stamped.qr,
       issuedAt,
+      problemCode: null,
+      lastError: null,
     }).where(and(eq(zatcaSubmissions.tenantId, tenantId), eq(zatcaSubmissions.id, row.id), isNull(zatcaSubmissions.uuid)));
-    await tx.update(zatcaEgsUnits)
-      .set({ lastIcv: link.icv, lastInvoiceHash: stamped.invoiceHash, updatedAt: issuedAt })
-      .where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.id, unit.id)));
 
     await recordAuditEvent({ tenantId, actorUserId: null, fingerprint: emptyFingerprint() }, {
       action: ZATCA_DOCUMENT_ISSUED,
@@ -236,16 +266,20 @@ async function correctionSuffix(tx: Tx, tenantId: string, row: ZatcaSubmission):
   return `-C${earlier.length}`;
 }
 
-async function saleParts(tx: Tx, tenantId: string, row: ZatcaSubmission): Promise<DocumentParts> {
+async function saleParts(
+  tx: Tx, tenantId: string, row: ZatcaSubmission, mapping: ZatcaMappingOptions,
+): Promise<DocumentParts> {
   const { order, items } = await loadOrder(tx, tenantId, row.orderId!);
   const payments = await tx.select().from(orderPayments)
     .where(and(eq(orderPayments.tenantId, tenantId), eq(orderPayments.orderId, order.id)));
-  const doc = buildSimplifiedInvoiceDocument({ order, items, taxCodes: [], payments, previousUuid: "", deviceSerial: null });
+  const doc = buildSimplifiedInvoiceDocument(
+    { order, items, taxCodes: [], payments, previousUuid: "", deviceSerial: null }, mapping,
+  );
   return { doc, order, invoiceNumber: `${order.orderNumber}${await correctionSuffix(tx, tenantId, row)}` };
 }
 
 async function creditNoteParts(
-  tx: Tx, tenantId: string, row: ZatcaSubmission,
+  tx: Tx, tenantId: string, row: ZatcaSubmission, mapping: ZatcaMappingOptions,
 ): Promise<DocumentParts | { deferred: string }> {
   const [refund] = await tx.select().from(refunds)
     .where(and(eq(refunds.tenantId, tenantId), eq(refunds.id, row.refundId!))).limit(1);
@@ -263,21 +297,28 @@ async function creditNoteParts(
       eq(zatcaSubmissions.orderId, order.id),
     ))
     .orderBy(desc(zatcaSubmissions.createdAt));
-  if (originals.length === 0) {
-    throw new ZatcaConfigError(
-      "zatca-no-original-invoice",
-      `fiscal: refund ${refund.id} credits a sale that has no ZATCA invoice, so there is nothing for a credit note to reference`,
-    );
-  }
   const original = originals.find((candidate) => candidate.uuid && candidate.status !== "rejected")
     ?? originals.find((candidate) => candidate.uuid);
-  if (!original?.invoiceNumber) return { deferred: "the invoice this credit note references is not issued yet" };
+  if (!original?.invoiceNumber) {
+    // Not issued. Either it still may be (queued, or waiting on setup) — then
+    // this note waits, for a bounded time (the worker caps deferrals) — or it
+    // never will be, and waiting would be forever.
+    if (originals.some((candidate) => candidate.status === "pending")) {
+      return { deferred: "the invoice this credit note references is not issued yet" };
+    }
+    throw new ZatcaOriginalInvoiceNotIssuedError(
+      refund.id,
+      originals.length === 0
+        ? "the sale it refunds has no ZATCA invoice, so there is nothing for a credit note to reference"
+        : "the tax invoice for the sale it refunds could not be issued",
+    );
+  }
 
   const lines = await tx.select().from(refundLines)
     .where(and(eq(refundLines.tenantId, tenantId), eq(refundLines.refundId, refund.id)));
   const doc = buildCreditNoteDocument({
     parentUuid: original.uuid!, refund, lines, items, order, taxCodes: [], previousUuid: "", deviceSerial: null,
-  });
+  }, mapping);
   return {
     doc, order,
     invoiceNumber: `${order.orderNumber}-R${await refundOrdinal(tx, tenantId, refund)}${await correctionSuffix(tx, tenantId, row)}`,
@@ -302,21 +343,37 @@ async function refundOrdinal(tx: Tx, tenantId: string, refund: Refund): Promise<
  * worker retries or fails it visibly. Only a failure to QUEUE propagates (to
  * the caller's own catch — see `recordSale`).
  */
-export async function enqueueAndFinalizeSimplifiedInvoice(ctx: { tenantId: string }, orderId: string): Promise<void> {
+export async function enqueueAndFinalizeSimplifiedInvoice(
+  ctx: { tenantId: string }, orderId: string, opts: { now?: () => Date } = {},
+): Promise<void> {
+  const now = opts.now ?? (() => new Date());
   await enqueueZatcaDocument(ctx, { kind: "simplified_invoice", orderId });
+  const [row] = await withTenant(ctx.tenantId, (tx) =>
+    tx.select({
+      id: zatcaSubmissions.id, kind: zatcaSubmissions.kind, attempts: zatcaSubmissions.attempts,
+      deferrals: zatcaSubmissions.deferrals,
+    }).from(zatcaSubmissions).where(and(
+      eq(zatcaSubmissions.tenantId, ctx.tenantId),
+      eq(zatcaSubmissions.kind, "simplified_invoice"),
+      eq(zatcaSubmissions.orderId, orderId),
+      isNull(zatcaSubmissions.supersedesId),
+    )).limit(1));
+  if (!row) return;
   try {
-    const [row] = await withTenant(ctx.tenantId, (tx) =>
-      tx.select({ id: zatcaSubmissions.id }).from(zatcaSubmissions).where(and(
-        eq(zatcaSubmissions.tenantId, ctx.tenantId),
-        eq(zatcaSubmissions.kind, "simplified_invoice"),
-        eq(zatcaSubmissions.orderId, orderId),
-        isNull(zatcaSubmissions.supersedesId),
-      )).limit(1));
-    if (row) await finalizeZatcaSubmission(ctx.tenantId, row.id);
+    await finalizeZatcaSubmission(ctx.tenantId, row.id, { now });
   } catch (err) {
+    // The sale stands. But the till is about to print a receipt, and it must be
+    // able to SAY that the tax invoice is pending or could not be issued — so
+    // the reason is recorded on the row now, by the same rules the worker
+    // applies, rather than left for the next drain to discover.
     console.error(
-      `[fiscal] ZATCA finalize-at-sale failed for tenant ${ctx.tenantId} order ${orderId} (row queued; the worker will retry): ${redactedErrorSummary(err)}`,
+      `[fiscal] ZATCA finalize-at-sale failed for tenant ${ctx.tenantId} order ${orderId} (row kept; see its problem_code): ${redactedErrorSummary(err)}`,
     );
+    try {
+      await settleZatcaProblem(ctx.tenantId, row, err, now, unsignedGuard(ctx.tenantId, row.id));
+    } catch (settleErr) {
+      console.error(`[fiscal] could not record the ZATCA problem for order ${orderId}: ${redactedErrorSummary(settleErr)}`);
+    }
   }
 }
 
@@ -332,10 +389,11 @@ const RECONCILE_HORIZON_MS = 7 * 24 * 60 * 60 * 1000;
  * tenant was onboarded is not retroactively invoiced.
  */
 export async function reconcileMissingZatcaInvoices(
-  ctx: { tenantId: string }, opts: { limit?: number; olderThanMs?: number } = {},
+  ctx: { tenantId: string }, opts: { limit?: number; olderThanMs?: number; now?: () => Date } = {},
 ): Promise<{ enqueued: number }> {
-  const cutoff = new Date(Date.now() - (opts.olderThanMs ?? RECONCILE_AFTER_MS));
-  const horizon = new Date(Date.now() - RECONCILE_HORIZON_MS);
+  const now = opts.now ?? (() => new Date());
+  const cutoff = new Date(now().getTime() - (opts.olderThanMs ?? RECONCILE_AFTER_MS));
+  const horizon = new Date(now().getTime() - RECONCILE_HORIZON_MS);
   const stale = await withTenant(ctx.tenantId, async (tx) => {
     const [config] = await tx.select({ activatedAt: zatcaTenantConfig.activatedAt })
       .from(zatcaTenantConfig).where(eq(zatcaTenantConfig.tenantId, ctx.tenantId)).limit(1);
@@ -356,7 +414,7 @@ export async function reconcileMissingZatcaInvoices(
   let enqueued = 0;
   for (const order of stale) {
     try {
-      await enqueueAndFinalizeSimplifiedInvoice(ctx, order.id);
+      await enqueueAndFinalizeSimplifiedInvoice(ctx, order.id, { now });
       enqueued++;
     } catch (err) {
       console.error(`[fiscal] ZATCA reconciliation enqueue failed for tenant ${ctx.tenantId} order ${order.id}: ${redactedErrorSummary(err)}`);

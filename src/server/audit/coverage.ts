@@ -66,6 +66,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/fiscal/zatca/zatca-enqueue.ts",
   "src/server/fiscal/zatca/zatca-finalize.ts",
   "src/server/fiscal/zatca/zatca-worker.ts",
+  "src/server/fiscal/zatca/zatca-outcomes.ts",
+  "src/server/fiscal/zatca/alerts.ts",
   // Contributes no symbols today: drainEtaSubmissions is its only export and it
   // writes nothing directly — every status write lives in a private per-row
   // helper. Listed for the forward coverage described at the head of this list.
@@ -304,8 +306,12 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // (`claimZatcaRows`, which takes the lease, is not listed: like the ETA claim
   // it writes through `tx.execute<T>(sql`…`)`, which the scan does not match.)
   "zatca-enqueue.enqueueZatcaDocument": "the zatca_submissions row is an unsigned queue entry for a sale/refund already audited as sale.recorded / refund.issued; the document's issue is audited as zatca.document.issued when it is signed",
-  "zatca-worker.retryZatcaRow": "records a transport failure and schedules the same document again; nothing about the document changes and its eventual verdict is audited as zatca.submission.*",
-  "zatca-worker.deferZatcaRow": "postpones a row that is not ready (its invoice is unsigned or the unit is not live) without counting an attempt; no fiscal state changes",
+  "zatca-enqueue.wakeWaitingZatcaSubmissions": "makes rows that are waiting on the tenant's setup due immediately after the setup is repaired; nothing about any document changes, and the repair itself is audited where it happens",
+  "zatca-outcomes.blockZatcaRow": "records that a document is WAITING on the tenant's setup (problem_code + next recheck) and stays queued; not a verdict on the document — the once-a-day owner alert is its trace, and its eventual outcome is audited as zatca.submission.*",
+  "zatca-outcomes.retryZatcaRow": "records a transport failure and schedules the same document again; nothing about the document changes and its eventual verdict is audited as zatca.submission.*",
+  "zatca-outcomes.deferZatcaRow": "postpones a credit note whose invoice is not issued yet, a bounded number of times; when the bound is reached it delegates to failZatcaRow, which emits zatca.submission.failed",
+  "zatca-outcomes.releaseZatcaRow": "hands back a claim lease the drain ran out of time to use; no fiscal state changes and nothing was sent",
+  "alerts.notifyZatcaOnce": "writes the once-per-cause-per-day alert ledger row that gates an owner notification; a notification mechanism, not a change to any fiscal record",
   "zatca-worker.noteZatcaLate": "system observation of our own timing against the 24-hour window, not a ZATCA interaction; the owner notification and late_notified_at are its durable trace (same disposition as worker.noteLateSubmission)",
   "enqueue.enqueueFiscalDocument": "the eta_submissions row is bookkeeping for a sale/refund already audited as sale.recorded / refund.issued; eta.* events land with Task 5's worker",
   // enqueueCorrectedResubmission takes no actor — its `ctx` is `{ tenantId }`

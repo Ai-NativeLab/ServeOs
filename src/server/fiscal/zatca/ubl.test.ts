@@ -1,29 +1,38 @@
 import { describe, it, expect } from "vitest";
 import { buildInvoiceBody } from "./ubl";
-import { canonicalize, parseXml, type XmlElement } from "./xml";
+import { canonicalize, parseXml } from "./xml";
 import { hashableCanonicalForm } from "./hash";
 import { officialSample } from "./test-support/official-samples";
-import { OFFICIAL_SIMPLIFIED } from "./test-support/official-invoice-data";
+import { OFFICIAL_CREDIT_NOTE, OFFICIAL_SIMPLIFIED } from "./test-support/official-invoice-data";
 
-/** Elements the official sample carries that the builder deliberately does not
- *  emit — all optional, all zero-valued or free text in the sample. */
-const NOT_EMITTED = new Set(["cbc:Note", "cac:AllowanceCharge", "cbc:AllowanceTotalAmount", "cbc:PrepaidAmount"]);
-
-/** Drops indentation and the not-emitted elements so two documents can be
- *  compared on names, order, attributes and values alone. */
-function comparable(element: XmlElement): XmlElement {
-  return {
-    ...element,
-    children: element.children
-      .filter((child) => (child.kind === "text" ? child.value.trim() !== "" : !NOT_EMITTED.has(child.name)))
-      .map((child) => (child.kind === "text" ? child : comparable(child))),
-  };
+/**
+ * The official document's HASHED BYTES with one change: the indentation between
+ * tags removed. Nothing is parsed, dropped or reordered — every element,
+ * attribute and value the sample carries must come out of the builder.
+ */
+function officialBody(file: string): string {
+  return hashableCanonicalForm(officialSample(file)).replace(/>\s+</g, "><");
 }
 
 describe("buildInvoiceBody", () => {
-  it("reproduces ZATCA's official simplified invoice element for element", () => {
-    const official = hashableCanonicalForm(officialSample("reporting-request-simplified-invoice.xml"));
-    expect(buildInvoiceBody(OFFICIAL_SIMPLIFIED)).toBe(canonicalize(comparable(parseXml(official))));
+  it("reproduces ZATCA's official simplified invoice byte for byte (indentation aside)", () => {
+    expect(buildInvoiceBody(OFFICIAL_SIMPLIFIED)).toBe(officialBody("reporting-request-simplified-invoice.xml"));
+  });
+
+  it("reproduces ZATCA's official credit note byte for byte (indentation aside)", () => {
+    expect(buildInvoiceBody(OFFICIAL_CREDIT_NOTE)).toBe(officialBody("clearance-response-202-cleared-with-warnings.xml"));
+  });
+
+  it("states a rounding amount between the total with VAT and the amount payable", () => {
+    const body = buildInvoiceBody({
+      ...OFFICIAL_SIMPLIFIED,
+      totals: { lineExtension: "201.00", taxExclusive: "201.00", taxInclusive: "231.15", payableRounding: "-0.01", payable: "231.14" },
+    });
+    expect(body).toContain(
+      '<cbc:TaxInclusiveAmount currencyID="SAR">231.15</cbc:TaxInclusiveAmount>' +
+        '<cbc:PayableRoundingAmount currencyID="SAR">-0.01</cbc:PayableRoundingAmount>' +
+        '<cbc:PayableAmount currencyID="SAR">231.14</cbc:PayableAmount>',
+    );
   });
 
   it("emits a body that is already in canonical form", () => {

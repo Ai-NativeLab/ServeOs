@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect } from "vitest";
 import { openSecret, sealSecret } from "./secrets";
-import { zatcaApiBase } from "./config";
+import { assertArchiveConfigured, zatcaApiBase } from "./config";
 import { ZatcaConfigError } from "./errors";
 
 const BINDING = { tenantId: "t-1", egsUnitId: "u-1", column: "private_key_ref" };
@@ -44,6 +44,12 @@ describe("sealed ZATCA secrets", () => {
     expect(() => openSecret(parts.join(":"), BINDING)).toThrow(/could not be opened/);
   });
 
+  it("refuses a reference whose authentication tag has been shortened", () => {
+    const parts = sealSecret("s", BINDING).split(":");
+    parts[4] = Buffer.from(parts[4], "base64url").subarray(0, 4).toString("base64url");
+    expect(() => openSecret(parts.join(":"), BINDING)).toThrow(/could not be opened/);
+  });
+
   it("keeps opening older references after the current key is rotated", () => {
     const old = sealSecret("s", BINDING);
     process.env.ZATCA_KEK_CURRENT = "B";
@@ -69,6 +75,14 @@ describe("sealed ZATCA secrets", () => {
 describe("zatcaApiBase", () => {
   it("uses the documented developer-portal address for the sandbox", () => {
     expect(zatcaApiBase("sandbox")).toBe("https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal");
+  });
+
+  it("refuses production until an invoice archive is configured, and only production", () => {
+    expect(() => assertArchiveConfigured("production")).toThrow(/archive/);
+    expect(() => assertArchiveConfigured("sandbox")).not.toThrow();
+    expect(() => assertArchiveConfigured("simulation")).not.toThrow();
+    process.env.ZATCA_ARCHIVE_TARGET = "s3://ksa-archive";
+    expect(() => assertArchiveConfigured("production")).not.toThrow();
   });
 
   it("refuses simulation and production until their address is configured", () => {

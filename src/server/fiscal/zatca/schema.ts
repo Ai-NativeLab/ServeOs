@@ -1,5 +1,6 @@
 import {
-  pgTable, uuid, text, timestamp, integer, bigint, boolean, jsonb, pgEnum, uniqueIndex, index, check,
+  pgTable, uuid, text, timestamp, integer, bigint, boolean, jsonb, date, pgEnum, uniqueIndex, index, check,
+  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
@@ -44,6 +45,16 @@ export const zatcaDocumentKindEnum = pgEnum("zatca_document_kind", [
  * A transport failure is NOT a status: the row stays `pending` with a later
  * `next_attempt_at`, because a signed document must eventually reach ZATCA.
  */
+/**
+ * How a Saudi tenant's delivery fee is treated for VAT. ServeOS charges the fee
+ * outside its own VAT base, so the invoice has to say what it is:
+ *   standard_inclusive  a standard-rated line whose VAT is INSIDE the fee — the
+ *                       customer-facing total is unchanged. The default; owner
+ *                       and tax adviser to confirm (design spec §1, D11).
+ *   not_decided         orders carrying a delivery fee wait, unissued, until the
+ *                       owner chooses.
+ */
+export const zatcaDeliveryFeeVatEnum = pgEnum("zatca_delivery_fee_vat", ["standard_inclusive", "not_decided"]);
 export const zatcaSubmissionStatusEnum = pgEnum("zatca_submission_status", ["pending", "reported", "cleared", "rejected", "failed"]);
 
 /** The seller's registered national address — every part is mandatory on every
@@ -108,6 +119,13 @@ export const zatcaEgsUnits = pgTable("zatca_egs_units", {
   productionCertificate: text("production_certificate"),
   productionSecretRef: text("production_secret_ref"),
   certificateNotAfter: timestamp("certificate_not_after", { withTimezone: true }),
+  /** CSR `registeredAddress` — where the unit is, e.g. the branch's short national address. */
+  location: text("location"),
+  /** CSR `businessCategory` — the industry the unit invoices for. */
+  industry: text("industry"),
+  /** What ZATCA answered to each compliance-check document, for the owner to
+   *  read when a check fails. Never credentials. */
+  complianceReportJson: jsonb("compliance_report_json").$type<Record<string, unknown>>(),
   /**
    * The chain head: counter and base64 hash of the last document GENERATED in
    * this sequence. Advanced under a row lock in the same transaction that
@@ -156,6 +174,7 @@ export const zatcaTenantConfig = pgTable("zatca_tenant_config", {
   /** The sequence used when neither the till nor the branch has its own —
    *  including every web and WhatsApp order. RESTRICT: nominate a replacement first. */
   defaultEgsUnitId: uuid("default_egs_unit_id").references(() => zatcaEgsUnits.id, { onDelete: "restrict" }),
+  deliveryFeeVat: zatcaDeliveryFeeVatEnum("delivery_fee_vat").notNull().default("standard_inclusive"),
   /**
    * When `activation_status` last became `active`. The reconciliation sweep
    * issues invoices only for sales placed AFTER this moment — a sale rung
@@ -208,15 +227,31 @@ export const zatcaSubmissions = pgTable("zatca_submissions", {
   /** The ZATCA-stamped XML a clearance returns — the legal document for a
    *  standard invoice. Null for simplified documents. */
   clearedXml: text("cleared_xml"),
-  /** The REJECTED row this one corrects. Not set on an original. */
-  supersedesId: uuid("supersedes_id"),
+  /** The REJECTED row this one corrects. Not set on an original. RESTRICT: the
+   *  rejected document is part of the sequence and of this row's history. */
+  supersedesId: uuid("supersedes_id").references((): AnyPgColumn => zatcaSubmissions.id, { onDelete: "restrict" }),
   buyerJson: jsonb("buyer_json").$type<ZatcaBuyer>(),
   /** ZATCA's response body. Never credentials or headers. */
   responseJson: jsonb("response_json").$type<Record<string, unknown>>(),
   attempts: integer("attempts").notNull().default(0),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
   lastError: text("last_error"),
-  /** When the document was signed (the stamp's signing time). */
+  /**
+   * The machine-readable cause of the row's current trouble, or null when it has
+   * none. On a `pending` row it means WAITING: on the tenant's setup (a
+   * suspended unit, refused credentials, an undecided setting), on ZATCA being
+   * reachable, or on the invoice a credit note references. Such a row is
+   * re-examined on a schedule and moves on by itself once the cause is gone. On
+   * a `failed` row it is why a person is needed. It keys the owner's
+   * one-alert-per-cause-per-day and the dashboard's grouping.
+   */
+  problemCode: text("problem_code"),
+  /** How many times the row was postponed because something it depends on was
+   *  not ready. Capped: a row cannot wait forever (see `./zatca-worker`). */
+  deferrals: integer("deferrals").notNull().default(0),
+  /** When the document was ISSUED — signed and placed in its sequence. This
+   *  instant is the invoice's issue date/time and starts the 24-hour reporting
+   *  window; it is not the order's `placed_at`. */
   issuedAt: timestamp("issued_at", { withTimezone: true }),
   submittedAt: timestamp("submitted_at", { withTimezone: true }),
   acceptedAt: timestamp("accepted_at", { withTimezone: true }),
@@ -261,3 +296,31 @@ export type ZatcaEnvironment = (typeof zatcaEnvironmentEnum.enumValues)[number];
 export type ZatcaDocumentKind = (typeof zatcaDocumentKindEnum.enumValues)[number];
 export type ZatcaSubmissionStatus = (typeof zatcaSubmissionStatusEnum.enumValues)[number];
 export type ZatcaEgsStatus = (typeof zatcaEgsStatusEnum.enumValues)[number];
+
+/**
+ * One row per (tenant, cause, day) — the ledger that makes owner alerts
+ * "one per cause per day, not one per order". Inserting the row IS the right to
+ * notify: `ON CONFLICT DO NOTHING` decides the race between two drains.
+ */
+export const zatcaOwnerAlerts = pgTable("zatca_owner_alerts", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  /** A `problem_code`, or a worker cause such as `zatca-rejected` / `zatca-late`. */
+  cause: text("cause").notNull(),
+  /** The Saudi calendar day the alert belongs to. */
+  day: date("day").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("zatca_owner_alerts_cause_day").on(t.tenantId, t.cause, t.day),
+]);
+
+export type ZatcaDeliveryFeeVatSetting = (typeof zatcaDeliveryFeeVatEnum.enumValues)[number];
+
+/**
+ * `next_attempt_at` for "due now, ahead of everything else". The epoch rather
+ * than `now()`: the worker decides what is due by comparing against ITS clock
+ * (millisecond precision, injectable), so a database `now()` — microseconds,
+ * and a different clock — can land a hair in the worker's future and make a row
+ * that was just re-queued invisible to the very next pass.
+ */
+export const ZATCA_DUE_IMMEDIATELY = new Date(0);

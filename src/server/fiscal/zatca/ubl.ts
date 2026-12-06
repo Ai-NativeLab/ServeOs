@@ -3,14 +3,14 @@ import { UBL_NS } from "./hash";
 /**
  * The UBL 2.1 invoice ZATCA accepts, written directly in canonical form.
  *
- * ELEMENT ORDER, NAMES AND ATTRIBUTES ARE THE OFFICIAL SAMPLE'S. `ubl.test.ts`
- * feeds this builder the content of ZATCA's own simplified invoice and requires
- * the output to equal that document element for element, so the order below is
- * evidence, not recollection. The parts no official sample exercises — a
- * credit/debit note's `cac:BillingReference` and `cbc:InstructionNote`, and
- * `cac:Delivery` — follow the XML Implementation Standard's rules (BR-KSA-56,
- * BR-KSA-17, BR-KSA-15) and UBL's element order, and are UNVERIFIED against a
- * sample (design spec §14 U6).
+ * ELEMENT ORDER, NAMES AND ATTRIBUTES ARE THE OFFICIAL SAMPLES'. `ubl.test.ts`
+ * feeds this builder the content of ZATCA's own simplified invoice and of its
+ * own credit note and requires the output to equal each document's hashed bytes
+ * (indentation aside), so the order below is evidence, not recollection — it
+ * covers `cac:BillingReference`, `cbc:InstructionNote`, `cac:Delivery`, the
+ * document allowance and the totals. The one element no official sample
+ * exercises is `cbc:PayableRoundingAmount`, placed where UBL 2.1's
+ * `MonetaryTotalType` puts it (after `PrepaidAmount`, before `PayableAmount`).
  *
  * WHAT THIS RETURNS IS THE HASHED BODY: the invoice WITHOUT its three
  * hash-excluded elements (`ext:UBLExtensions`, the QR reference,
@@ -65,6 +65,17 @@ export type ZatcaLine = {
   lineWithVat: string;
   category: ZatcaVatCategory;
   percent: string;
+  /** `cac:Price/cac:AllowanceCharge` — a discount or charge inside the unit
+   *  price. Optional; the official credit note carries a zero one. */
+  priceAllowance?: { isCharge: boolean; reason: string; amount: string };
+};
+
+/** A document-level allowance (BG-20): `cac:AllowanceCharge` with
+ *  `ChargeIndicator` false. */
+export type ZatcaAllowance = {
+  reason: string;
+  amount: string;
+  taxCategories: { category: ZatcaVatCategory; percent: string }[];
 };
 
 export type ZatcaTaxSubtotal = { taxableAmount: string; taxAmount: string; category: ZatcaVatCategory; percent: string };
@@ -90,12 +101,31 @@ export type ZatcaInvoiceData = {
   billingReference?: string;
   /** Reason for issuing a credit/debit note (KSA-10, BR-KSA-17). */
   noteReason?: string;
+  /** Free-text note (BT-22). */
+  note?: { text: string; languageId?: string };
   /** UNTDID 4461, e.g. `10` cash, `48` bank card. */
   paymentMeansCode: string;
+  allowances?: ZatcaAllowance[];
   /** Invoice total VAT amount (BT-110). */
   vatTotal: string;
   taxSubtotals: ZatcaTaxSubtotal[];
-  totals: { lineExtension: string; taxExclusive: string; taxInclusive: string; payable: string };
+  totals: {
+    lineExtension: string;
+    taxExclusive: string;
+    /** Invoice total with VAT (BT-112). */
+    taxInclusive: string;
+    allowanceTotal?: string;
+    prepaid?: string;
+    /**
+     * Rounding amount (BT-114): what is added to the total with VAT to arrive at
+     * the amount payable — `payable = taxInclusive - prepaid + payableRounding`
+     * (BR-CO-16). Used when a VAT-inclusive price cannot be split into a net and
+     * a tax that both round exactly: the halala is stated here, never hidden in
+     * a tax amount that breaks BR-CO-17.
+     */
+    payableRounding?: string;
+    payable: string;
+  };
   lines: ZatcaLine[];
 };
 
@@ -151,15 +181,28 @@ function party(wrapper: string, value: ZatcaParty | undefined): string {
   ].join("")));
 }
 
+function taxCategory(category: ZatcaVatCategory, percent: string): string {
+  return el("cac:TaxCategory", [
+    text("cbc:ID", category, { schemeID: "UN/ECE 5305", schemeAgencyID: "6" }),
+    text("cbc:Percent", percent),
+    el("cac:TaxScheme", text("cbc:ID", "VAT", { schemeID: "UN/ECE 5153", schemeAgencyID: "6" })),
+  ].join(""));
+}
+
+function allowance(value: ZatcaAllowance): string {
+  return el("cac:AllowanceCharge", [
+    text("cbc:ChargeIndicator", "false"),
+    text("cbc:AllowanceChargeReason", value.reason),
+    amount("cbc:Amount", value.amount),
+    ...value.taxCategories.map((entry) => taxCategory(entry.category, entry.percent)),
+  ].join(""));
+}
+
 function taxSubtotal(value: ZatcaTaxSubtotal): string {
   return el("cac:TaxSubtotal", [
     amount("cbc:TaxableAmount", value.taxableAmount),
     amount("cbc:TaxAmount", value.taxAmount),
-    el("cac:TaxCategory", [
-      text("cbc:ID", value.category, { schemeID: "UN/ECE 5305", schemeAgencyID: "6" }),
-      text("cbc:Percent", value.percent),
-      el("cac:TaxScheme", text("cbc:ID", "VAT", { schemeID: "UN/ECE 5153", schemeAgencyID: "6" })),
-    ].join("")),
+    taxCategory(value.category, value.percent),
   ].join(""));
 }
 
@@ -174,7 +217,13 @@ function line(value: ZatcaLine): string {
       text("cbc:Percent", value.percent),
       el("cac:TaxScheme", text("cbc:ID", "VAT")),
     ].join(""))),
-    el("cac:Price", amount("cbc:PriceAmount", value.unitPrice)),
+    el("cac:Price", amount("cbc:PriceAmount", value.unitPrice) + (value.priceAllowance
+      ? el("cac:AllowanceCharge", [
+          text("cbc:ChargeIndicator", value.priceAllowance.isCharge ? "true" : "false"),
+          text("cbc:AllowanceChargeReason", value.priceAllowance.reason),
+          amount("cbc:Amount", value.priceAllowance.amount),
+        ].join(""))
+      : "")),
   ].join(""));
 }
 
@@ -216,6 +265,7 @@ export function buildInvoiceBody(data: ZatcaInvoiceData): string {
     text("cbc:IssueDate", data.issueDate),
     text("cbc:IssueTime", data.issueTime),
     text("cbc:InvoiceTypeCode", TYPE_CODES[data.documentType], { name: `${SUBTYPES[data.profile]}00000` }),
+    data.note ? text("cbc:Note", data.note.text, data.note.languageId ? { languageID: data.note.languageId } : {}) : "",
     text("cbc:DocumentCurrencyCode", ZATCA_CURRENCY),
     text("cbc:TaxCurrencyCode", ZATCA_CURRENCY),
     isNote
@@ -228,12 +278,16 @@ export function buildInvoiceBody(data: ZatcaInvoiceData): string {
     data.deliveryDate ? el("cac:Delivery", text("cbc:ActualDeliveryDate", data.deliveryDate)) : "",
     el("cac:PaymentMeans", text("cbc:PaymentMeansCode", data.paymentMeansCode) +
       (isNote ? text("cbc:InstructionNote", data.noteReason!) : "")),
+    ...(data.allowances ?? []).map(allowance),
     el("cac:TaxTotal", amount("cbc:TaxAmount", data.vatTotal)),
     el("cac:TaxTotal", amount("cbc:TaxAmount", data.vatTotal) + data.taxSubtotals.map(taxSubtotal).join("")),
     el("cac:LegalMonetaryTotal", [
       amount("cbc:LineExtensionAmount", data.totals.lineExtension),
       amount("cbc:TaxExclusiveAmount", data.totals.taxExclusive),
       amount("cbc:TaxInclusiveAmount", data.totals.taxInclusive),
+      data.totals.allowanceTotal !== undefined ? amount("cbc:AllowanceTotalAmount", data.totals.allowanceTotal) : "",
+      data.totals.prepaid !== undefined ? amount("cbc:PrepaidAmount", data.totals.prepaid) : "",
+      data.totals.payableRounding !== undefined ? amount("cbc:PayableRoundingAmount", data.totals.payableRounding) : "",
       amount("cbc:PayableAmount", data.totals.payable),
     ].join("")),
     ...data.lines.map(line),
