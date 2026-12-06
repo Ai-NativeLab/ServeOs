@@ -127,4 +127,38 @@ describe("staff settings — appointing a pharmacist", () => {
     expect(await reviewPrescriptionAction(undefined, review)).toEqual({});
     expect(await statusOf()).toMatchObject({ status: "approved", reviewedByUserId: hana.id });
   });
+
+  it("a manager cannot mint or promote a pharmacist from the staff screen", async () => {
+    const { tenantId, ownerId } = await seedTenantWithOwner("staff-act-rx-5", "pharmacy");
+    await signIn(ownerId);
+    await createStaffAction(staffForm({ name: "Mona", email: "mona@seha.com", password: "pass1234", roleKey: "manager" }));
+    await createStaffAction(staffForm({ name: "Omar", email: "omar@seha.com", password: "pass1234", roleKey: "staff" }));
+    const staff = await listStaff(tenantId);
+    const mona = staff.find((s) => s.name === "Mona")!;
+    const omar = staff.find((s) => s.name === "Omar")!;
+    const refusal = { error: "You can't assign the Pharmacist role: it carries permissions you don't hold yourself. Ask the account owner." };
+
+    await signIn(mona.id);
+    // A pharmacist account with a password the manager chose would be rx:review by another name.
+    expect(await createStaffAction(staffForm({
+      name: "Shadow", email: "shadow@seha.com", password: "manager-knows-this", roleKey: "pharmacist",
+    }))).toEqual(refusal);
+    expect(await setStaffRoleAction(omar.id, staffForm({ roleKey: "pharmacist" }))).toEqual(refusal);
+    expect(await setStaffRoleAction(mona.id, staffForm({ roleKey: "staff" }))).toEqual({ error: "You can't change your own role." });
+    expect(await setStaffRoleAction(ownerId, staffForm({ roleKey: "staff" }))).toEqual({ error: "The owner's role can't be changed." });
+
+    expect((await listStaff(tenantId)).map((s) => [s.name, s.roleKey]).sort()).toEqual([["Mona", "manager"], ["Omar", "staff"]]);
+    expect(await loadUserRoleKeys(ownerId)).toEqual(["owner"]);
+    expect(await eventsFor(tenantId, "staff.role_changed")).toHaveLength(0);
+  });
+
+  it("refuses a role it does not recognise rather than creating a staff account under it", async () => {
+    const { tenantId, ownerId } = await seedTenantWithOwner("staff-act-rx-6", "pharmacy");
+    await signIn(ownerId);
+
+    const result = await createStaffAction(staffForm({ name: "Typo", email: "typo@seha.com", password: "pass1234", roleKey: "pharmasist" }));
+
+    expect(result).toEqual({ error: "Choose a role from the list." });
+    expect(await listStaff(tenantId)).toHaveLength(0);
+  });
 });
