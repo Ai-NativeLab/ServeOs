@@ -5,3 +5,68 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 self.addEventListener("fetch", () => {
   // Pass-through for now; no caching yet.
 });
+
+// --- New-order web push (docs/references/order-alerts.md) -------------------
+// The server sends { title, body, url, tag } (orderPlacedMessage). A push MUST
+// end in a visible notification — browsers revoke the subscription of a worker
+// that swallows them — so an unreadable payload still shows a generic one.
+const ORDERS_URL = "/dashboard/orders";
+
+function readPush(event) {
+  try {
+    const data = event.data ? event.data.json() : null;
+    if (data && typeof data === "object") return data;
+  } catch {
+    /* fall through to the generic notification */
+  }
+  return {};
+}
+
+self.addEventListener("push", (event) => {
+  const data = readPush(event);
+  const title = typeof data.title === "string" && data.title ? data.title : "New order";
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body: typeof data.body === "string" ? data.body : "",
+      // One notification per order: a repeat replaces, never stacks.
+      tag: typeof data.tag === "string" && data.tag ? data.tag : "new-order",
+      renotify: true,
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
+      data: { url: typeof data.url === "string" && data.url ? data.url : ORDERS_URL },
+    }),
+  );
+});
+
+// Only ever navigate within this origin, whatever the payload said.
+function targetUrl(raw) {
+  try {
+    const url = new URL(typeof raw === "string" ? raw : ORDERS_URL, self.location.origin);
+    if (url.origin === self.location.origin) return url.href;
+  } catch {
+    /* fall through */
+  }
+  return new URL(ORDERS_URL, self.location.origin).href;
+}
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = targetUrl(event.notification.data && event.notification.data.url);
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
+      // Reuse a dashboard tab that is already open rather than piling up tabs.
+      const dashboard = clients.find((c) => {
+        try {
+          return new URL(c.url).pathname.startsWith("/dashboard");
+        } catch {
+          return false;
+        }
+      });
+      if (dashboard) {
+        if (dashboard.navigate) await dashboard.navigate(url).catch(() => {});
+        return dashboard.focus();
+      }
+      return self.clients.openWindow(url);
+    }),
+  );
+});
