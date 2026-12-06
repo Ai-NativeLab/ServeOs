@@ -965,10 +965,11 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
       .returning();
     if (!updated) throw new InvalidTransitionError(order.status, to);
     if (to === "cancelled" || to === "rejected") await restockOrderItems(tx, tenantId, orderId, caps);
-    // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
-    // chat — enqueued here so the row commits with the transition, sent later
-    // by the scheduled worker (Phase 3, D7).
-    await enqueueStatusUpdate(tx, updated, to);
+    // confirmed/ready/out_for_delivery are announced to the customer on
+    // WhatsApp — for an order from ANY channel, when the tenant has a connected
+    // number and the phone is reachable (#218). Enqueued here so the row
+    // commits with the transition; sent later by the scheduled worker.
+    await enqueueStatusUpdate(tx, updated, to, { country: tenant?.country ?? "EG" });
     await tx.insert(orderStatusEvents).values({ tenantId, orderId, fromStatus: order.status, toStatus: to, changedByUserId: userId, reason: reason ?? null });
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },

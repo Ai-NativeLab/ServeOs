@@ -121,9 +121,17 @@ export const whatsappStatusQueue = pgTable("whatsapp_status_queue", {
   orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
   waId: text("wa_id").notNull(),
   body: text("body").notNull(),
+  /** The order status this row announces (confirmed | ready | out_for_delivery)
+   *  — what selects the utility template outside the 24h window. Null on rows
+   *  enqueued before the column existed; those can only go out as free text. */
+  event: text("event"),
   status: whatsappStatusQueueEnum("status").notNull().default("queued"),
-  /** template_required (outside the 24h window) | account_unlinked */
+  /** template_required (outside the 24h window with no approved template) |
+   *  account_unlinked | feature_unavailable */
   skipReason: text("skip_reason"),
+  /** Set when the message left as an approved utility template rather than
+   *  free text — the paid path, so it is recorded per message. */
+  templateName: text("template_name"),
   attempts: integer("attempts").notNull().default(0),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
   /** Provider message id once sent — joins delivery callbacks back. */
@@ -133,3 +141,46 @@ export const whatsappStatusQueue = pgTable("whatsapp_status_queue", {
 }, (t) => [index("whatsapp_status_queue_claim").on(t.status, t.nextAttemptAt)]);
 
 export type WhatsappStatusQueueRow = typeof whatsappStatusQueue.$inferSelect;
+
+/**
+ * Per-account approval state of the utility templates that carry order-status
+ * messages outside Meta's 24h window (#98). Templates belong to a WABA, are
+ * reviewed by Meta, and can be paused or disabled at any time afterwards, so
+ * this is ongoing state fed by `message_template_status_update` webhooks — not
+ * a one-off flag. Only a row whose status is `approved` is ever sent.
+ */
+export const whatsappTemplates = pgTable("whatsapp_templates", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  accountId: uuid("account_id").notNull().references(() => whatsappAccounts.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  /** Meta's language-and-locale code, stored lower-case with underscores (en, en_us, ar). */
+  language: text("language").notNull(),
+  /** Meta's event, lower-cased: approved | pending | rejected | paused | disabled | … */
+  status: text("status").notNull(),
+  /** The status before the last change. Meta's UNARCHIVED event says only
+   *  "restored to its previous status" without restating it, so we keep it. */
+  previousStatus: text("previous_status"),
+  metaTemplateId: text("meta_template_id"),
+  reason: text("reason"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("whatsapp_templates_account_name_lang").on(t.accountId, t.name, t.language)]);
+
+export type WhatsappTemplate = typeof whatsappTemplates.$inferSelect;
+
+/**
+ * The Meta business token for a connected number, ENCRYPTED (AES-256-GCM, key
+ * in the deployment environment — see secrets.ts) and behind FORCE RLS.
+ *
+ * It lives here and not on `whatsapp_accounts` on purpose: that table is
+ * control-plane with no RLS, so a single unscoped query there would hand over
+ * every tenant's credential. `whatsapp_accounts.tokenRef` only ever holds the
+ * reference `db://<accountId>`; the ciphertext is reachable solely inside
+ * `withTenant(tenantId)` and is useless without the environment key.
+ */
+export const whatsappAccountSecrets = pgTable("whatsapp_account_secrets", {
+  accountId: uuid("account_id").primaryKey().references(() => whatsappAccounts.id, { onDelete: "cascade" }),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  ciphertext: text("ciphertext").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
