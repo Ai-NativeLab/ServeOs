@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
@@ -10,11 +10,14 @@ import { products, productVariants } from "@/server/catalog/schema";
 import {
   inventoryItems, inventoryLots, storageLocations, stockLedger, stockCounts, stockCountLines,
   productInventoryLinks, recipes, recipeComponents,
-  type InventoryItem, type StorageLocation, type StockCount,
+  type InventoryItem, type InventoryLot, type StorageLocation, type StockCount,
 } from "./schema";
 import { qty, roundQty, toBase, withWaste, scaleForYield, assertInventoryUom, type Uom } from "./uom";
 import type { UnitOfMeasure } from "@/server/catalog/uom-values";
-import { OutOfStockError, InventoryConfigError, StockCountInputError } from "./errors";
+import {
+  OutOfStockError, InventoryConfigError, StockCountInputError, StockCountConflictError, StockCountMovementError,
+  type CountLineState,
+} from "./errors";
 import { isUuid } from "@/lib/uuid";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -410,36 +413,23 @@ export async function transferStock(tx: Tx, a: TransferArgs): Promise<void> {
   }
 }
 
-/**
- * Adds counted lines to an OPEN count, snapshotting each item's `systemQty` at
- * the moment that line is entered. Counting a stockroom is not instantaneous —
- * lines arrive in batches as someone walks the shelves — so snapshotting per
- * line measures each variance against what the system believed when that shelf
- * was actually counted.
- *
- * Re-counting an item REPLACES its earlier line rather than appending a second,
- * so a corrected figure is not applied twice at commit.
- */
-export async function addCountLines(
-  tx: Tx, tenantId: string, countId: string, lines: { itemId: string; countedQty: number }[],
-): Promise<void> {
-  if (lines.length === 0) return;
-  const [count] = await tx.select().from(stockCounts).where(eq(stockCounts.id, countId)).limit(1);
-  if (!count) throw new InventoryConfigError("stock count not found");
-  if (count.status !== "open") throw new InventoryConfigError(`stock count is already ${count.status}`);
+// ---------------------------------------------------------------------------
+// Stock counts
+//
+// A count line is written when the count STARTS (or when an item is first added
+// to an open count) and carries `systemQty`, the ledger figure at that moment.
+// The sheet shows that stored figure and completion posts `counted − stored`,
+// so the variance someone sees is always the variance that is posted. Stock
+// that moves after the snapshot is reported beside the line as movement and has
+// to be dealt with — recounted or acknowledged — before the count can close.
+// ---------------------------------------------------------------------------
 
-  for (const line of lines) {
-    const system = await onHandOnTx(tx, line.itemId, count.locationId);
-    const counted = roundQty(line.countedQty);
-
-    await tx.delete(stockCountLines).where(and(
-      eq(stockCountLines.countId, countId), eq(stockCountLines.itemId, line.itemId),
-    ));
-    await tx.insert(stockCountLines).values({
-      tenantId, countId, itemId: line.itemId,
-      systemQty: qty(system), countedQty: qty(counted), varianceQty: qty(counted - system),
-    });
-  }
+/** One row per line goes to the database in chunks, far below the driver's 65,535-parameter ceiling. */
+const BATCH = 500;
+function chunks<T>(rows: T[]): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < rows.length; i += BATCH) out.push(rows.slice(i, i + BATCH));
+  return out;
 }
 
 /**
@@ -455,7 +445,76 @@ async function lockCount(tx: Tx, countId: string): Promise<StockCount | undefine
   return count;
 }
 
-export type CountEntry = { itemId: string; countedQty: number | null };
+/** The dashboard's wording for a count that cannot be changed any more. */
+function assertOpenForSheet(count: StockCount | undefined): asserts count is StockCount {
+  if (!count) throw new StockCountInputError("not_found");
+  if (count.status === "cancelled") throw new StockCountInputError("cancelled");
+  if (count.status !== "open") throw new StockCountInputError("not_open");
+}
+
+/**
+ * Live on-hand per item at one location, straight from the ledger, in ONE
+ * grouped query however many items are asked for. Items with no movements are
+ * simply absent (read them as zero).
+ */
+async function onHandByItem(tx: Tx, locationId: string, itemIds?: string[]): Promise<Map<string, number>> {
+  if (itemIds && itemIds.length === 0) return new Map();
+  // Past one batch of ids, summing the whole location is cheaper than the id list.
+  const scoped = itemIds && itemIds.length <= BATCH ? inArray(stockLedger.itemId, itemIds) : undefined;
+  const rows = await tx.select({
+    itemId: stockLedger.itemId, sum: sql<string>`COALESCE(SUM(${stockLedger.qty}), 0)`,
+  }).from(stockLedger).where(and(eq(stockLedger.locationId, locationId), scoped)).groupBy(stockLedger.itemId);
+  return new Map(rows.map((r) => [r.itemId, roundQty(Number(r.sum))]));
+}
+
+/**
+ * Writes the snapshot line for every named item — or every active item — that
+ * has no line on this count yet, reading each one's on-hand in the same
+ * statement. Returns the ids it added.
+ *
+ * The item select is RLS-scoped, so another tenant's item id matches nothing
+ * and gets no line; callers compare what they asked for with what exists.
+ */
+async function snapshotLines(tx: Tx, count: StockCount, which: "active" | string[]): Promise<string[]> {
+  const scopes = which === "active"
+    ? [sql`i.is_active`]
+    : chunks(which).map((ids) => sql`i.id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`);
+  const added: string[] = [];
+  for (const scope of scopes) {
+    // Untyped `execute(sql…)` on purpose: that is the spelling the audit
+    // coverage scan recognises as a write, and this must stay visible to it.
+    const res = await tx.execute(sql`
+      INSERT INTO stock_count_lines (tenant_id, count_id, item_id, system_qty, snapshot_at)
+      SELECT ${count.tenantId}::uuid, ${count.id}::uuid, i.id,
+             ROUND(COALESCE((
+               SELECT SUM(g.qty) FROM stock_ledger g
+                WHERE g.item_id = i.id AND g.location_id = ${count.locationId}::uuid), 0), 3),
+             clock_timestamp()
+        FROM inventory_items i
+       WHERE ${scope}
+         AND NOT EXISTS (
+           SELECT 1 FROM stock_count_lines x WHERE x.count_id = ${count.id}::uuid AND x.item_id = i.id)
+      RETURNING item_id`);
+    added.push(...res.rows.map((r) => String(r.item_id)));
+  }
+  return added;
+}
+
+export type CountEntry = {
+  itemId: string;
+  /** null takes the item back out of the count: it stays on the sheet, uncounted. */
+  countedQty: number | null;
+  /**
+   * The line version this figure was typed against. If the line has been saved
+   * by someone else since, the whole save is refused. Omitted means unchecked —
+   * the API's "last write wins" for callers that hold no sheet.
+   */
+  expectedVersion?: number;
+  /** Accepts exactly this net movement since the line's snapshot. */
+  acknowledgeMovementQty?: number;
+  /** Retake the line's snapshot now, as this figure is recorded. */
+  recount?: boolean;
+};
 
 /**
  * Narrows what a server action was actually sent into count entries. The
@@ -464,79 +523,165 @@ export type CountEntry = { itemId: string; countedQty: number | null };
  * quantity would otherwise surface as a driver error.
  */
 export function readCountEntries(raw: unknown): CountEntry[] {
+  const optionalNumber = (v: unknown) => v === undefined || typeof v === "number";
   const ok = Array.isArray(raw) && raw.every((e) =>
     e !== null && typeof e === "object" && isUuid((e as CountEntry).itemId) &&
-    ((e as CountEntry).countedQty === null || typeof (e as CountEntry).countedQty === "number"));
+    ((e as CountEntry).countedQty === null || typeof (e as CountEntry).countedQty === "number") &&
+    optionalNumber((e as CountEntry).expectedVersion) && optionalNumber((e as CountEntry).acknowledgeMovementQty));
   if (!ok) throw new StockCountInputError("unreadable_sheet");
-  return (raw as CountEntry[]).map((e) => ({ itemId: e.itemId, countedQty: e.countedQty }));
+  return (raw as CountEntry[]).map((e) => ({
+    itemId: e.itemId, countedQty: e.countedQty,
+    ...(e.expectedVersion !== undefined ? { expectedVersion: e.expectedVersion } : {}),
+    ...(e.acknowledgeMovementQty !== undefined ? { acknowledgeMovementQty: e.acknowledgeMovementQty } : {}),
+  }));
+}
+
+type CountLine = typeof stockCountLines.$inferSelect;
+const numOrNull = (v: string | null): number | null => (v === null ? null : Number(v));
+
+/** Lines as they stand right now, for a refusal that has to show the fresh figures. */
+async function lineStates(
+  tx: Tx, count: StockCount, lines: CountLine[], nameOf: Map<string, string>,
+): Promise<CountLineState[]> {
+  const live = await onHandByItem(tx, count.locationId, lines.map((l) => l.itemId));
+  return lines.map((l) => ({
+    itemId: l.itemId, nameEn: nameOf.get(l.itemId) ?? "",
+    systemQty: Number(l.systemQty), countedQty: numOrNull(l.countedQty), version: l.version,
+    movementQty: roundQty((live.get(l.itemId) ?? 0) - Number(l.systemQty)),
+    acknowledgedMovementQty: numOrNull(l.acknowledgedMovementQty),
+  }));
 }
 
 /**
- * Saves the count sheet as the dashboard posts it: the whole sheet, every time.
+ * Applies entries to an open, already-locked count. The one writer of count
+ * lines: the dashboard sheet, the API and a recount all end up here, so a
+ * figure is validated, version-checked and measured the same way whoever sent
+ * it.
  *
- * That is why this is not a plain `addCountLines` call. `addCountLines`
- * re-snapshots `systemQty` for every line it is handed, which is right for a
- * line someone has just counted and wrong for one they counted an hour ago and
- * did not touch: re-measured against a ledger that has since moved, a real
- * shortage reads as "no variance" and never reaches the ledger. So a line whose
- * counted figure has not changed is left exactly as it was.
+ * Only what actually differs from the stored line is written. All of it is
+ * refused together if any one entry is refused, and the statements are per
+ * batch, not per line.
  */
-export async function saveCountEntries(
-  tx: Tx, tenantId: string, countId: string, entries: CountEntry[], audit?: AuditActorInput,
+async function applyCountEntries(
+  tx: Tx, tenantId: string, count: StockCount, raw: CountEntry[], audit?: AuditActorInput,
 ): Promise<void> {
+  // The last entry for an item wins, so one payload cannot write a line twice.
+  const entries = [...new Map(raw.map((e) => [e.itemId, e])).values()];
+  if (entries.length === 0) return;
+
   // NaN and Infinity are valid Postgres numerics, so nothing downstream would
   // stop them; a negative count is simply not a count.
-  if (entries.some((e) => e.countedQty !== null && !(Number.isFinite(e.countedQty) && e.countedQty >= 0))) {
-    throw new StockCountInputError("invalid_quantity");
+  for (const e of entries) {
+    if (e.countedQty !== null && !(Number.isFinite(e.countedQty) && e.countedQty >= 0)) {
+      throw new StockCountInputError("invalid_quantity");
+    }
+    if (e.acknowledgeMovementQty !== undefined && !Number.isFinite(e.acknowledgeMovementQty)) {
+      throw new StockCountInputError("invalid_quantity");
+    }
   }
 
-  // Checked here rather than left to addCountLines/commitCount: those raise
-  // InventoryConfigError, whose operator message ("isn't fully configured")
-  // would be the wrong thing to toast at someone who double-clicked Complete —
-  // and addCountLines skips the check altogether when no line has changed.
-  if (!isUuid(countId)) throw new StockCountInputError("not_found");
-  const count = await lockCount(tx, countId);
-  if (!count) throw new StockCountInputError("not_found");
-  if (count.status !== "open") throw new StockCountInputError("not_open");
-
-  // The line's foreign key is satisfied by ANY tenant's item (constraint checks
+  // A line's foreign key is satisfied by ANY tenant's item (constraint checks
   // bypass RLS), and a line pointing at one would leave a count that can never
-  // be completed. This select is RLS-scoped, so it sees only this tenant's.
-  const itemIds = [...new Set(entries.map((e) => e.itemId))];
-  if (itemIds.length > 0) {
-    const known = await tx.select({ id: inventoryItems.id }).from(inventoryItems).where(inArray(inventoryItems.id, itemIds));
-    if (known.length !== itemIds.length) throw new StockCountInputError("unknown_item");
+  // be completed and an item its owner can never delete. This select is
+  // RLS-scoped, so it sees only this tenant's.
+  const itemIds = entries.map((e) => e.itemId);
+  const items: { id: string; nameEn: string; baseUom: UnitOfMeasure }[] = [];
+  for (const ids of chunks(itemIds)) {
+    items.push(...await tx.select({ id: inventoryItems.id, nameEn: inventoryItems.nameEn, baseUom: inventoryItems.baseUom })
+      .from(inventoryItems).where(inArray(inventoryItems.id, ids)));
+  }
+  if (items.length !== itemIds.length) throw new StockCountInputError("unknown_item");
+  const nameOf = new Map(items.map((i) => [i.id, i.nameEn]));
+
+  // An item not on the count yet is snapshotted now, as it is first added.
+  await snapshotLines(tx, count, itemIds);
+  const lines: CountLine[] = [];
+  for (const ids of chunks(itemIds)) {
+    lines.push(...await tx.select().from(stockCountLines)
+      .where(and(eq(stockCountLines.countId, count.id), inArray(stockCountLines.itemId, ids))));
+  }
+  const lineOf = new Map(lines.map((l) => [l.itemId, l]));
+
+  const needsLive = entries.some((e) => e.recount || e.acknowledgeMovementQty !== undefined);
+  const live = needsLive ? await onHandByItem(tx, count.locationId, itemIds) : new Map<string, number>();
+
+  type Update = { id: string; itemId: string; systemQty: number; counted: number | null; ack: number | null; recount: boolean };
+  const updates: Update[] = [];
+  const conflicts: CountLine[] = [];
+  const moved: CountLine[] = [];
+  const tally = { recorded: [] as string[], cleared: [] as string[], acknowledged: [] as string[], recounted: [] as string[] };
+
+  for (const e of entries) {
+    const line = lineOf.get(e.itemId)!;
+    if (e.expectedVersion !== undefined && e.expectedVersion !== line.version) {
+      conflicts.push(line);
+      continue;
+    }
+    const recount = e.recount === true;
+    const onHandNow = live.get(e.itemId) ?? 0;
+    const systemQty = recount ? onHandNow : Number(line.systemQty);
+    const stored = numOrNull(line.countedQty);
+    const counted = e.countedQty === null ? null : roundQty(e.countedQty);
+    const countedChanged = (counted === null) !== (stored === null)
+      || (counted !== null && stored !== null && Math.abs(counted - stored) >= EPS);
+
+    // A new figure or a new snapshot makes any earlier acknowledgement moot.
+    const storedAck = numOrNull(line.acknowledgedMovementQty);
+    let ack = recount || countedChanged ? null : storedAck;
+    if (e.acknowledgeMovementQty !== undefined && !recount) {
+      const movement = roundQty(onHandNow - systemQty);
+      // Acknowledging a movement the ledger no longer shows is not consent to
+      // the one it shows now.
+      if (Math.abs(movement - e.acknowledgeMovementQty) >= EPS) {
+        moved.push(line);
+        continue;
+      }
+      ack = Math.abs(movement) < EPS ? null : movement;
+    }
+    const ackChanged = (ack === null) !== (storedAck === null)
+      || (ack !== null && storedAck !== null && Math.abs(ack - storedAck) >= EPS);
+    if (!recount && !countedChanged && !ackChanged) continue;
+
+    updates.push({ id: line.id, itemId: e.itemId, systemQty, counted, ack, recount });
+    if (recount) tally.recounted.push(e.itemId);
+    if (countedChanged) (counted === null ? tally.cleared : tally.recorded).push(e.itemId);
+    if (ackChanged && ack !== null) tally.acknowledged.push(e.itemId);
   }
 
-  const saved = await tx.select().from(stockCountLines).where(eq(stockCountLines.countId, countId));
-  const savedQty = new Map(saved.map((l) => [l.itemId, Number(l.countedQty)]));
+  if (conflicts.length > 0) throw new StockCountConflictError(await lineStates(tx, count, conflicts, nameOf));
+  if (moved.length > 0) throw new StockCountMovementError(await lineStates(tx, count, moved, nameOf));
+  if (updates.length === 0) return;
 
-  // A cleared field takes the item back out of the count: it was entered
-  // against the wrong row, and leaving the line would adjust stock nobody counted.
-  const cleared = entries.filter((e) => e.countedQty === null && savedQty.has(e.itemId)).map((e) => e.itemId);
-  if (cleared.length > 0) {
-    await tx.delete(stockCountLines).where(and(
-      eq(stockCountLines.countId, countId), inArray(stockCountLines.itemId, cleared),
-    ));
+  for (const part of chunks(updates)) {
+    const values = sql.join(part.map((u) => sql`(
+      ${u.id}::uuid, ${qty(u.systemQty)}::numeric, ${u.counted === null ? null : qty(u.counted)}::numeric,
+      ${u.ack === null ? null : qty(u.ack)}::numeric, ${u.recount}::boolean)`), sql`, `);
+    await tx.execute(sql`
+      UPDATE stock_count_lines AS l
+         SET system_qty = v.system_qty,
+             snapshot_at = CASE WHEN v.recount THEN clock_timestamp() ELSE l.snapshot_at END,
+             counted_qty = v.counted_qty,
+             variance_qty = v.counted_qty - v.system_qty,
+             acknowledged_movement_qty = v.ack,
+             version = l.version + 1
+        FROM (VALUES ${values}) AS v(id, system_qty, counted_qty, ack, recount)
+       WHERE l.id = v.id`);
   }
-
-  const changed = entries.filter((e): e is { itemId: string; countedQty: number } => {
-    if (e.countedQty === null) return false;
-    const before = savedQty.get(e.itemId);
-    return before === undefined || Math.abs(before - roundQty(e.countedQty)) >= EPS;
-  });
-  await addCountLines(tx, tenantId, countId, changed);
+  await tx.update(stockCounts).set({ revision: sql`${stockCounts.revision} + 1` }).where(eq(stockCounts.id, count.id));
 
   // No stock has moved yet, but a figure entered and then withdrawn before
   // completion is how a shortage goes missing, so an edit to the sheet is
   // recorded. A save that changed nothing is not an event.
-  if (audit && changed.length + cleared.length > 0) {
+  if (audit) {
     await recordAuditEvent({ tenantId, actorUserId: audit.actorUserId, fingerprint: audit.fingerprint }, {
-      action: "inventory.count.saved", entityType: "stock_count", entityId: countId,
-      summary: `Stock count sheet saved: ${changed.length} recorded, ${cleared.length} cleared`,
+      action: "inventory.count.saved", entityType: "stock_count", entityId: count.id,
+      summary: `Stock count sheet saved: ${tally.recorded.length} recorded, ${tally.cleared.length} cleared, `
+        + `${tally.recounted.length} recounted, ${tally.acknowledged.length} movement(s) acknowledged`,
       metadata: {
-        recorded: changed.length, cleared: cleared.length,
-        recordedItemIds: changed.map((e) => e.itemId), clearedItemIds: cleared,
+        recorded: tally.recorded.length, cleared: tally.cleared.length,
+        recounted: tally.recounted.length, acknowledged: tally.acknowledged.length,
+        recordedItemIds: tally.recorded, clearedItemIds: tally.cleared,
+        recountedItemIds: tally.recounted, acknowledgedItemIds: tally.acknowledged,
       },
       actorType: audit.actorType,
     }, tx);
@@ -544,16 +689,102 @@ export async function saveCountEntries(
 }
 
 /**
- * Opens a count against one of the branch's own locations. The membership check
- * matters because a count SNAPSHOTS whatever location it is pointed at: opened
- * against another branch's shelf, its variances would "correct" stock nobody
- * actually counted. A cross-tenant id fails the same way — RLS makes it
- * invisible, so it reads as simply not this branch's.
+ * Records counted quantities on an OPEN count — the API's writer.
+ *
+ * Each figure is measured against the line's STORED snapshot, taken when the
+ * count started (or, for an item not yet on the count, right now as it is first
+ * added). Re-submitting an item corrects its line rather than appending a
+ * second, so a corrected figure is not applied twice at commit. `recount: true`
+ * retakes that line's snapshot as the figure is recorded.
+ */
+export async function addCountLines(
+  tx: Tx, tenantId: string, countId: string, lines: CountEntry[], audit?: AuditActorInput,
+): Promise<void> {
+  if (lines.length === 0) return;
+  const count = await lockCount(tx, countId);
+  if (!count) throw new InventoryConfigError("stock count not found");
+  if (count.status !== "open") throw new InventoryConfigError(`stock count is already ${count.status}`);
+  await applyCountEntries(tx, tenantId, count, lines, audit);
+}
+
+/**
+ * Saves the lines the dashboard sheet changed. Not the whole sheet: a blank
+ * field on a page someone loaded an hour ago says nothing about a line a
+ * colleague has counted since, so an untouched line is never sent and never
+ * written.
+ */
+export async function saveCountEntries(
+  tx: Tx, tenantId: string, countId: string, entries: CountEntry[], audit?: AuditActorInput,
+): Promise<void> {
+  // Checked here rather than left to commitCount: that raises
+  // InventoryConfigError, whose operator message ("isn't fully configured")
+  // would be the wrong thing to toast at someone who double-clicked Complete.
+  if (!isUuid(countId)) throw new StockCountInputError("not_found");
+  const count = await lockCount(tx, countId);
+  assertOpenForSheet(count);
+  await applyCountEntries(tx, tenantId, count, entries, audit);
+}
+
+/**
+ * Recounts lines: each one's snapshot is retaken NOW and its counted figure
+ * cleared (or replaced, if one is given), so the next figure entered is
+ * measured against what the system holds at the moment of the recount. This is
+ * one of the two ways to deal with a line whose stock moved after its snapshot.
+ */
+export async function recountCountLines(
+  tx: Tx, tenantId: string, countId: string,
+  lines: { itemId: string; expectedVersion?: number; countedQty?: number | null }[],
+  audit?: AuditActorInput,
+): Promise<void> {
+  if (!isUuid(countId)) throw new StockCountInputError("not_found");
+  const count = await lockCount(tx, countId);
+  assertOpenForSheet(count);
+  await applyCountEntries(tx, tenantId, count, lines.map((l) => ({
+    itemId: l.itemId, countedQty: l.countedQty ?? null, recount: true,
+    ...(l.expectedVersion !== undefined ? { expectedVersion: l.expectedVersion } : {}),
+  })), audit);
+}
+
+/**
+ * Puts items created (or reactivated) since the count started onto the sheet,
+ * snapshotting each one now. Returns how many were added.
+ */
+export async function addNewItemsToCount(
+  tx: Tx, tenantId: string, countId: string, audit?: AuditActorInput,
+): Promise<number> {
+  if (!isUuid(countId)) throw new StockCountInputError("not_found");
+  const count = await lockCount(tx, countId);
+  assertOpenForSheet(count);
+  const added = await snapshotLines(tx, count, "active");
+  if (added.length === 0) return 0;
+  await tx.update(stockCounts).set({ revision: sql`${stockCounts.revision} + 1` }).where(eq(stockCounts.id, count.id));
+  if (audit) {
+    await recordAuditEvent({ tenantId, actorUserId: audit.actorUserId, fingerprint: audit.fingerprint }, {
+      action: "inventory.count.items_added", entityType: "stock_count", entityId: count.id,
+      summary: `${added.length} item(s) added to the stock count`,
+      metadata: { added: added.length, itemIds: added.slice(0, BATCH) },
+      actorType: audit.actorType,
+    }, tx);
+  }
+  return added.length;
+}
+
+/**
+ * Opens a count against one of the branch's own locations and snapshots every
+ * active item's on-hand there. The membership check matters because a count
+ * SNAPSHOTS whatever location it is pointed at: opened against another branch's
+ * shelf, its variances would "correct" stock nobody actually counted. A
+ * cross-tenant id fails the same way — RLS makes it invisible, so it reads as
+ * simply not this branch's.
+ *
+ * A location with a count already open gets that count back (`resumed`). Two
+ * open counts on one shelf would each snapshot it and each post a variance at
+ * completion, adjusting the same discrepancy twice.
  */
 export async function openCount(
   tx: Tx, a: {
     tenantId: string; branchId: string; locationId: string;
-    startedByUserId?: string | null; lines?: { itemId: string; countedQty: number }[];
+    startedByUserId?: string | null; lines?: CountEntry[];
   },
 ): Promise<StockCount & { resumed: boolean }> {
   const [loc] = await tx.select().from(storageLocations)
@@ -577,6 +808,7 @@ export async function openCount(
     await addCountLines(tx, a.tenantId, open.id, a.lines ?? []);
     return { ...open, resumed: true };
   }
+  await snapshotLines(tx, created, "active");
   await addCountLines(tx, a.tenantId, created.id, a.lines ?? []);
   return { ...created, resumed: false };
 }
@@ -584,14 +816,10 @@ export async function openCount(
 /**
  * Starts a count from the dashboard, which knows only the location: the branch
  * is the location's own, so it cannot be posted wrong.
- *
- * A location with a count already open gets that count back. Two open counts on
- * one shelf would each snapshot it and each post a variance at completion,
- * adjusting the same discrepancy twice.
  */
 export async function startCount(
   tx: Tx, a: { tenantId: string; locationId: string; startedByUserId: string | null },
-): Promise<StockCount> {
+): Promise<StockCount & { resumed: boolean }> {
   if (!isUuid(a.locationId)) throw new StockCountInputError("location_not_found");
   // RLS hides another tenant's location, so a foreign id reads as missing.
   const [loc] = await tx.select().from(storageLocations)
@@ -606,63 +834,219 @@ export async function startCount(
 }
 
 /**
- * Commits a physical count: one `count` ledger row per line for
+ * Draws several items' shortages from their lots in two statements instead of
+ * two per lot: read every candidate lot, plan the FIFO takes in memory, apply
+ * them in one guarded UPDATE. The guard (`qty_remaining >= take`) is the same
+ * serialization point `debitLots` uses, so a lot a concurrent sale drained in
+ * between simply does not match — and that item falls back to `debitLots` for
+ * whatever is still unmet.
+ *
+ * Expired lots are included, as for any write-off: a count shortage is stock
+ * that is not there, expired or not.
+ */
+async function debitLotsBatch(
+  tx: Tx, locationId: string, needs: { item: InventoryItem; baseQty: number }[],
+): Promise<Map<string, { taken: LotTake[]; shortfall: number }>> {
+  const result = new Map<string, { taken: LotTake[]; shortfall: number }>();
+  if (needs.length === 0) return result;
+
+  const lots: InventoryLot[] = [];
+  for (const ids of chunks(needs.map((n) => n.item.id))) {
+    lots.push(...await tx.select().from(inventoryLots).where(and(
+      eq(inventoryLots.locationId, locationId), inArray(inventoryLots.itemId, ids),
+      sql`${inventoryLots.qtyRemaining} > 0`,
+    )));
+  }
+  const lotsOf = new Map<string, InventoryLot[]>();
+  for (const lot of lots) lotsOf.set(lot.itemId, [...(lotsOf.get(lot.itemId) ?? []), lot]);
+
+  const byReceived = (a: InventoryLot, b: InventoryLot) => a.receivedAt.getTime() - b.receivedAt.getTime();
+  // debitLots' order: perishables by expiry (undated last), then age; the rest by age.
+  const byExpiry = (a: InventoryLot, b: InventoryLot) =>
+    (a.expiryAt?.getTime() ?? Infinity) - (b.expiryAt?.getTime() ?? Infinity) || byReceived(a, b);
+
+  const planned: { itemId: string; lot: InventoryLot; take: number }[] = [];
+  for (const { item, baseQty } of needs) {
+    let need = roundQty(baseQty);
+    for (const lot of (lotsOf.get(item.id) ?? []).sort(item.isPerishable ? byExpiry : byReceived)) {
+      if (need <= EPS) break;
+      const take = roundQty(Math.min(need, Number(lot.qtyRemaining)));
+      if (take <= EPS) continue;
+      planned.push({ itemId: item.id, lot, take });
+      need = roundQty(need - take);
+    }
+  }
+
+  const hit = new Set<string>();
+  for (const part of chunks(planned)) {
+    const values = sql.join(part.map((p) => sql`(${p.lot.id}::uuid, ${qty(p.take)}::numeric)`), sql`, `);
+    // Untyped `execute(sql…)` so the audit coverage scan sees this write.
+    const res = await tx.execute(sql`
+      UPDATE inventory_lots AS l
+         SET qty_remaining = l.qty_remaining - v.take
+        FROM (VALUES ${values}) AS v(id, take)
+       WHERE l.id = v.id AND l.qty_remaining >= v.take
+      RETURNING l.id`);
+    for (const row of res.rows) hit.add(String(row.id));
+  }
+
+  for (const { item, baseQty } of needs) {
+    const mine = planned.filter((p) => p.itemId === item.id);
+    const taken: LotTake[] = mine.filter((p) => hit.has(p.lot.id)).map((p) => ({
+      lotId: p.lot.id, baseQty: p.take, unitCost: p.lot.unitCost,
+      lotCode: p.lot.lotCode, expiryAt: p.lot.expiryAt, receivedAt: p.lot.receivedAt,
+      lengthMm: p.lot.lengthMm != null ? Number(p.lot.lengthMm) : null,
+    }));
+    let shortfall = roundQty(baseQty - taken.reduce((sum, t) => sum + t.baseQty, 0));
+    if (mine.some((p) => !hit.has(p.lot.id)) && shortfall > EPS) {
+      // Lost a lot to a concurrent writer: re-read and take the rest the slow way.
+      const rest = await debitLots(tx, item, locationId, shortfall, { includeExpired: true });
+      taken.push(...rest.taken);
+      shortfall = rest.shortfall;
+    }
+    result.set(item.id, { taken, shortfall: shortfall > EPS ? shortfall : 0 });
+  }
+  return result;
+}
+
+export type CommitCountOptions = {
+  /**
+   * Movements accepted inline, for a caller completing in one call. Same rule
+   * as an acknowledgement saved on the line: each must equal the movement at
+   * the moment of completion.
+   */
+  acknowledgedMovements?: { itemId: string; movementQty: number }[];
+  /** Refuse unless the count is still at this revision: "post what I reviewed". */
+  expectedRevision?: number;
+};
+
+/**
+ * Commits a physical count: `count` ledger rows for each line's
  * `countedQty − systemQty`, reconciling the system to what is actually on the
  * shelf. Lines whose variance is zero write nothing — a count that found no
- * discrepancy should not inflate the ledger.
+ * discrepancy should not inflate the ledger — and items nobody counted are not
+ * adjusted at all.
+ *
+ * `systemQty` is the line's stored snapshot, so what is posted is what the
+ * sheet showed. If stock has moved since a counted line's snapshot, posting
+ * that variance is only right when the shelf was counted BEFORE the movement —
+ * which the system cannot know — so completion is refused until every such line
+ * has been recounted or its movement acknowledged.
+ *
+ * One transaction, and a fixed number of statements however many lines: the
+ * count row is locked first, so nothing else can change these lines meanwhile.
  */
 export async function commitCount(
   tx: Tx, tenantId: string, countId: string, byUserId: string | null, audit?: AuditActorInput,
+  opts: CommitCountOptions = {},
 ): Promise<void> {
   const count = await lockCount(tx, countId);
   if (!count) throw new InventoryConfigError("stock count not found");
   if (count.status !== "open") throw new InventoryConfigError(`stock count is already ${count.status}`);
+  if (opts.expectedRevision !== undefined && opts.expectedRevision !== count.revision) {
+    throw new StockCountInputError("changed_since_review");
+  }
 
-  const lines = await tx.select().from(stockCountLines).where(eq(stockCountLines.countId, countId));
-  let varianceLines = 0;
-  for (const line of lines) {
-    const variance = roundQty(Number(line.countedQty) - Number(line.systemQty));
-    if (Math.abs(variance) < EPS) continue;
-    const item = await loadItem(tx, line.itemId);
-    const uom = baseUomOf(item);
-    varianceLines += 1;
+  const rows = await tx.select({ line: stockCountLines, item: inventoryItems })
+    .from(stockCountLines)
+    .leftJoin(inventoryItems, eq(inventoryItems.id, stockCountLines.itemId))
+    .where(and(eq(stockCountLines.countId, countId), isNotNull(stockCountLines.countedQty)));
+  if (rows.some((r) => !r.item)) throw new InventoryConfigError("inventory item not found");
 
-    // Counted quantities are already in the item's base unit (addCountLines
-    // snapshots systemQty from the ledger), so no conversion here — but the lot
-    // cache still has to follow, or a surplus would show as on-hand that no sale
-    // can reach and a shortage would leave lots holding stock the shelf lacks.
-    if (variance > 0) {
-      const lotId = await creditLot(tx, {
-        tenantId, itemId: line.itemId, locationId: count.locationId,
-        baseQty: variance, unitCost: item.defaultUnitCost, lotCode: "COUNT-SURPLUS",
+  const live = await onHandByItem(tx, count.locationId);
+  const inlineAck = new Map((opts.acknowledgedMovements ?? []).map((a) => [a.itemId, a.movementQty]));
+  const counted = rows.map(({ line, item }) => {
+    const systemQty = Number(line.systemQty);
+    const movement = roundQty((live.get(line.itemId) ?? 0) - systemQty);
+    const ack = inlineAck.get(line.itemId) ?? numOrNull(line.acknowledgedMovementQty);
+    return {
+      line, item: item!, movement,
+      variance: roundQty(Number(line.countedQty) - systemQty),
+      unreviewed: Math.abs(movement) >= EPS && (ack === null || Math.abs(ack - movement) >= EPS),
+    };
+  });
+
+  const unreviewed = counted.filter((c) => c.unreviewed);
+  if (unreviewed.length > 0) {
+    throw new StockCountMovementError(unreviewed.map((c) => ({
+      itemId: c.line.itemId, nameEn: c.item.nameEn, systemQty: Number(c.line.systemQty),
+      countedQty: Number(c.line.countedQty), version: c.line.version, movementQty: c.movement,
+      acknowledgedMovementQty: numOrNull(c.line.acknowledgedMovementQty),
+    })));
+  }
+
+  // Counted quantities are already in the item's base unit, so no conversion
+  // here — but the lot cache still has to follow, or a surplus would show as
+  // on-hand that no sale can reach and a shortage would leave lots holding
+  // stock the shelf lacks.
+  const surplus = counted.filter((c) => c.variance >= EPS);
+  const shortage = counted.filter((c) => c.variance <= -EPS);
+  const ledger: (typeof stockLedger.$inferInsert)[] = [];
+  const row = (c: (typeof counted)[number]) => ({
+    tenantId, itemId: c.line.itemId, locationId: count.locationId, type: "count" as const,
+    uom: baseUomOf(c.item), refType: "stock_count", refId: countId, byUserId,
+  });
+
+  // A surplus becomes a lot of its own, so FIFO has something to sell it from.
+  for (const part of chunks(surplus)) {
+    const lots = await tx.insert(inventoryLots).values(part.map((c) => ({
+      tenantId, itemId: c.line.itemId, locationId: count.locationId, lotCode: "COUNT-SURPLUS",
+      qtyReceived: qty(c.variance), qtyRemaining: qty(c.variance), unitCost: c.item.defaultUnitCost ?? "0",
+    }))).returning({ id: inventoryLots.id, itemId: inventoryLots.itemId });
+    part.forEach((c, i) => {
+      // RETURNING follows the VALUES order; the item check makes that an assertion.
+      if (lots[i]?.itemId !== c.line.itemId) throw new InventoryConfigError("surplus lots came back out of order");
+      ledger.push({
+        ...row(c), lotId: lots[i].id, qty: qty(c.variance),
+        unitCost: c.item.defaultUnitCost, note: c.line.note ?? null,
       });
-      await tx.insert(stockLedger).values({
-        tenantId, itemId: line.itemId, locationId: count.locationId, lotId, type: "count",
-        qty: qty(variance), uom, unitCost: item.defaultUnitCost,
-        refType: "stock_count", refId: countId, byUserId, note: line.note ?? null,
+    });
+  }
+
+  // A shortage is drawn from the lots, earliest first. One item per batch
+  // entry: a count that somehow holds two lines for one item takes the slow path.
+  const seen = new Set<string>();
+  const batchable = shortage.filter((c) => !seen.has(c.line.itemId) && seen.add(c.line.itemId));
+  const drawn = await debitLotsBatch(tx, count.locationId, batchable.map((c) => ({ item: c.item, baseQty: -c.variance })));
+  for (const c of shortage) {
+    const { taken, shortfall } = batchable.includes(c)
+      ? drawn.get(c.line.itemId)!
+      : await debitLots(tx, c.item, count.locationId, -c.variance, { includeExpired: true });
+    for (const t of taken) {
+      ledger.push({ ...row(c), lotId: t.lotId, qty: qty(-t.baseQty), unitCost: t.unitCost, note: c.line.note ?? null });
+    }
+    if (shortfall > EPS) {
+      ledger.push({
+        ...row(c), lotId: null, qty: qty(-shortfall),
+        note: c.line.note ?? "counted below what the lots held",
       });
-    } else {
-      const { taken, shortfall } = await debitLots(tx, item, count.locationId, -variance, { includeExpired: true });
-      for (const t of taken) {
-        await tx.insert(stockLedger).values({
-          tenantId, itemId: line.itemId, locationId: count.locationId, lotId: t.lotId, type: "count",
-          qty: qty(-t.baseQty), uom, unitCost: t.unitCost,
-          refType: "stock_count", refId: countId, byUserId, note: line.note ?? null,
-        });
-      }
-      if (shortfall > EPS) {
-        await tx.insert(stockLedger).values({
-          tenantId, itemId: line.itemId, locationId: count.locationId, lotId: null, type: "count",
-          qty: qty(-shortfall), uom, refType: "stock_count", refId: countId, byUserId,
-          note: line.note ?? "counted below what the lots held",
-        });
-      }
+    }
+  }
+  for (const part of chunks(ledger)) await tx.insert(stockLedger).values(part);
+
+  // Re-mirror the sellables linked to what was counted: one query finds them,
+  // and only those — usually a handful — cost anything further.
+  for (const ids of chunks([...new Set(counted.map((c) => c.line.itemId))])) {
+    const links = await tx.select().from(productInventoryLinks).where(and(
+      inArray(productInventoryLinks.itemId, ids), eq(productInventoryLinks.linkType, "finished_good"),
+    ));
+    for (const link of links) {
+      await mirrorLegacyStock(tx, link.itemId!, count.locationId, link.productId, link.variantId);
     }
   }
 
-  for (const itemId of new Set(lines.map((l) => l.itemId))) {
-    await syncLinkedSellable(tx, itemId, count.locationId);
+  // The closed count is the record of what was counted: the movement each line
+  // was completed with is kept, and snapshot lines nobody counted are dropped.
+  await tx.update(stockCountLines).set({ movementQty: qty(0) })
+    .where(and(eq(stockCountLines.countId, countId), isNotNull(stockCountLines.countedQty)));
+  for (const part of chunks(counted.filter((c) => Math.abs(c.movement) >= EPS))) {
+    const values = sql.join(part.map((c) => sql`(${c.line.id}::uuid, ${qty(c.movement)}::numeric)`), sql`, `);
+    await tx.execute(sql`
+      UPDATE stock_count_lines AS l SET movement_qty = v.movement, acknowledged_movement_qty = v.movement
+        FROM (VALUES ${values}) AS v(id, movement) WHERE l.id = v.id`);
   }
+  await tx.delete(stockCountLines)
+    .where(and(eq(stockCountLines.countId, countId), isNull(stockCountLines.countedQty)));
 
   // Conditional on still being open, as well as the row lock above: if anything
   // ever closes a count without taking that lock, this throws and the postings
@@ -674,31 +1058,77 @@ export async function commitCount(
   if (closed.length === 0) throw new InventoryConfigError("stock count is no longer open");
 
   if (audit) {
+    const varianceLines = surplus.length + shortage.length;
     await recordAuditEvent({ tenantId, actorUserId: audit.actorUserId, fingerprint: audit.fingerprint }, {
       action: "inventory.count.commit", entityType: "stock_count", entityId: countId,
       summary: `Committed stock count with ${varianceLines} variance line(s)`,
-      metadata: { locationId: count.locationId, lines: lines.length, varianceLines },
+      metadata: {
+        locationId: count.locationId, lines: counted.length, varianceLines,
+        over: surplus.length, under: shortage.length,
+        movementAcknowledged: counted.filter((c) => Math.abs(c.movement) >= EPS).length,
+      },
       actorType: audit.actorType,
     }, tx);
   }
 }
 
 /**
- * Completes a count from the dashboard sheet: saves what is on screen, then
- * commits, in the caller's one transaction — so the adjustments posted are for
- * exactly the figures the operator was looking at when they confirmed.
+ * Completes a count from the dashboard sheet: saves any lines still unsaved,
+ * then commits, in the caller's one transaction.
+ *
+ * `expectedRevision` is the revision of the count whose summary the operator
+ * confirmed. It is checked before the entries are applied (they would bump it),
+ * so a colleague's save in between refuses the completion instead of being
+ * posted unseen.
  */
 export async function completeCount(
   tx: Tx, tenantId: string, countId: string, entries: CountEntry[],
-  byUserId: string | null, audit?: AuditActorInput,
+  byUserId: string | null, audit?: AuditActorInput, opts: CommitCountOptions = {},
 ): Promise<void> {
-  await saveCountEntries(tx, tenantId, countId, entries, audit);
+  if (!isUuid(countId)) throw new StockCountInputError("not_found");
+  const count = await lockCount(tx, countId);
+  assertOpenForSheet(count);
+  if (opts.expectedRevision !== undefined && opts.expectedRevision !== count.revision) {
+    throw new StockCountInputError("changed_since_review");
+  }
+  await applyCountEntries(tx, tenantId, count, entries, audit);
   // An empty count would close as "committed" having checked nothing, which
   // reads in the history as a clean stocktake that never happened.
   const [line] = await tx.select({ id: stockCountLines.id }).from(stockCountLines)
-    .where(eq(stockCountLines.countId, countId)).limit(1);
+    .where(and(eq(stockCountLines.countId, countId), isNotNull(stockCountLines.countedQty))).limit(1);
   if (!line) throw new StockCountInputError("nothing_counted");
-  await commitCount(tx, tenantId, countId, byUserId, audit);
+  await commitCount(tx, tenantId, countId, byUserId, audit, { acknowledgedMovements: opts.acknowledgedMovements });
+}
+
+/**
+ * Cancels an open count. Nothing is posted: the ledger is exactly as it was,
+ * and the location is free for a fresh count. What had been counted is kept on
+ * the cancelled count as a record; snapshot lines nobody counted are dropped.
+ */
+export async function cancelCount(
+  tx: Tx, tenantId: string, countId: string, byUserId: string | null, audit?: AuditActorInput,
+): Promise<void> {
+  if (!isUuid(countId)) throw new StockCountInputError("not_found");
+  const count = await lockCount(tx, countId);
+  assertOpenForSheet(count);
+
+  const dropped = await tx.delete(stockCountLines)
+    .where(and(eq(stockCountLines.countId, countId), isNull(stockCountLines.countedQty)))
+    .returning({ id: stockCountLines.id });
+  const [{ kept }] = await tx.select({ kept: sql<number>`COUNT(*)::int` }).from(stockCountLines)
+    .where(eq(stockCountLines.countId, countId));
+  await tx.update(stockCounts)
+    .set({ status: "cancelled", cancelledByUserId: byUserId, cancelledAt: new Date() })
+    .where(and(eq(stockCounts.id, countId), eq(stockCounts.status, "open")));
+
+  if (audit) {
+    await recordAuditEvent({ tenantId, actorUserId: audit.actorUserId, fingerprint: audit.fingerprint }, {
+      action: "inventory.count.cancelled", entityType: "stock_count", entityId: countId,
+      summary: `Cancelled stock count with ${kept} counted line(s); nothing posted`,
+      metadata: { locationId: count.locationId, countedLines: kept, uncountedLines: dropped.length },
+      actorType: audit.actorType,
+    }, tx);
+  }
 }
 
 /**

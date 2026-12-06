@@ -4,10 +4,12 @@ import { renderToString } from "react-dom/server";
 import { CountSheet } from "./CountSheet";
 import { CountRecord } from "./CountRecord";
 
+const at = new Date("2026-12-01T09:00:00Z");
+const line = { snapshotAt: at, version: 1, movementQty: 0, acknowledgedMovementQty: null, needsReview: false };
 const rows = [
-  { itemId: "a", nameEn: "Eggs", baseUom: "each", systemQty: 4, countedQty: null, varianceQty: null },
-  { itemId: "b", nameEn: "Flour", baseUom: "g", systemQty: 10, countedQty: 7.5, varianceQty: -2.5 },
-  { itemId: "c", nameEn: "Sugar", baseUom: "g", systemQty: 3, countedQty: 5, varianceQty: 2 },
+  { ...line, itemId: "a", nameEn: "Eggs", baseUom: "each", systemQty: 4, countedQty: null, varianceQty: null },
+  { ...line, itemId: "b", nameEn: "Flour", baseUom: "g", systemQty: 10, countedQty: 7.5, varianceQty: -2.5 },
+  { ...line, itemId: "c", nameEn: "Sugar", baseUom: "g", systemQty: 3, countedQty: 5, varianceQty: 2 },
 ];
 const noop = async () => {};
 /** React pads adjacent text nodes with comment markers; they are not what the operator sees. */

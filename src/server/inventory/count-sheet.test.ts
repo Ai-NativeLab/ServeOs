@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { withTenant } from "@/db/with-tenant";
 import { getCountSheet, listCountSummaries } from "./read";
 import { eq, and } from "drizzle-orm";
-import { openCount, saveCountEntries, adjustStock, completeCount, onHand, startCount } from "./service";
+import { openCount, saveCountEntries, adjustStock, completeCount, onHand, startCount, addNewItemsToCount } from "./service";
 import { stockLedger, inventoryItems } from "./schema";
 import { auditEvents } from "@/server/audit/schema";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -28,11 +28,13 @@ describe("stock count sheet", () => {
     const back = await seedLocation(tenantId, branchId, "back_of_house");
     await stockLot(tenantId, { itemId: flour, locationId: back, baseQty: 500, uom: "g" });
     const napkins = await seedItem(tenantId, { nameEn: "Napkins", baseUom: "each" }); // never stocked here
+    // Created after the count started, so it joins the sheet when it is added to the count.
+    await withTenant(tenantId, (tx) => addNewItemsToCount(tx, tenantId, countId));
 
     const sheet = await getCountSheet(tenantId, countId);
 
     expect(sheet).toMatchObject({ count: { id: countId, status: "open" }, locationName: "Kitchen" });
-    expect(sheet!.rows).toEqual([
+    expect(sheet!.rows).toMatchObject([
       { itemId: eggs, nameEn: "Eggs", baseUom: "each", systemQty: 4, countedQty: null, varianceQty: null },
       { itemId: flour, nameEn: "Flour", baseUom: "g", systemQty: 10, countedQty: null, varianceQty: null },
       { itemId: napkins, nameEn: "Napkins", baseUom: "each", systemQty: 0, countedQty: null, varianceQty: null },
@@ -47,7 +49,7 @@ describe("stock count sheet", () => {
     ]));
 
     const sheet = await getCountSheet(tenantId, countId);
-    expect(sheet!.rows).toEqual([
+    expect(sheet!.rows).toMatchObject([
       { itemId: eggs, nameEn: "Eggs", baseUom: "each", systemQty: 4, countedQty: null, varianceQty: null },
       { itemId: flour, nameEn: "Flour", baseUom: "g", systemQty: 10, countedQty: 7.5, varianceQty: -2.5 },
     ]);
@@ -166,7 +168,7 @@ describe("stock count sheet", () => {
     await stockLot(tenantId, { itemId: eggs, locationId: kitchen, baseQty: 12, uom: "each" });
     await withTenant(tenantId, (tx) => tx.update(inventoryItems).set({ isActive: false }).where(eq(inventoryItems.id, flour)));
 
-    expect((await getCountSheet(tenantId, countId))!.rows).toEqual([
+    expect((await getCountSheet(tenantId, countId))!.rows).toMatchObject([
       { itemId: flour, nameEn: "Flour", baseUom: "g", systemQty: 10, countedQty: 8, varianceQty: -2 },
     ]);
   });
