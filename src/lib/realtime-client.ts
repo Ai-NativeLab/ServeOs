@@ -7,6 +7,41 @@ import {
   type TenantEventType,
   type TenantRealtimeConfig,
 } from "./realtime";
+import { createRealtimeHub } from "./realtime-hub";
+
+/** Every event the contract knows. The shared channel listens for all of
+ *  them once; the hub hands each subscriber only the types it asked for. */
+const ALL_EVENTS: TenantEventType[] = ["orders.changed", "sync.applied", "stock.changed"];
+
+/**
+ * The tab's single Realtime connection per tenant topic (see realtime-hub.ts).
+ * Every useTenantEvents call in the tab — the dashboard shell's new-order
+ * listener and whichever page is open — shares it.
+ */
+const hub = createRealtimeHub((config, getToken, onEvent, onStatus) => {
+  const client = createClient(config.url, config.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    // The tenant claim in this token is what the RLS policy on
+    // realtime.messages authorizes the topic against.
+    accessToken: async () => getToken(),
+  });
+  const channel = client.channel(config.topic, { config: { private: REALTIME_PRIVATE_TOPICS } });
+  for (const type of ALL_EVENTS) {
+    channel.on("broadcast", { event: type }, (message) => {
+      const entityIds = (message.payload as { entityIds?: unknown })?.entityIds;
+      onEvent({ type, entityIds: Array.isArray(entityIds) ? entityIds.map(String) : [] });
+    });
+  }
+  channel.subscribe((status) => onStatus(status === "SUBSCRIBED"));
+  return {
+    close() {
+      // Both halves: removeChannel only unsubscribes, and a socket left open
+      // by an unmounted page still counts against the connection budget.
+      void client.removeChannel(channel);
+      void client.realtime.disconnect();
+    },
+  };
+});
 
 /** How long a poller may wait once the socket is carrying the news. Still a
  *  real interval, not "never": it is the net under a silently dead channel. */
@@ -42,9 +77,11 @@ export function useTenantEvents(
   }, [onEvent]);
 
   // Pinned at mount. A server re-render (router.refresh, a navigation back)
-  // mints a fresh token, and following it would tear the channel down and
-  // rebuild it exactly when the page is busiest. The channel simply ends when
-  // the token does; the next full page load starts a new one.
+  // mints a fresh token, and following it would re-join exactly when the page
+  // is busiest. The channel is shared through the hub, which keeps the newest
+  // token any mounting page brought for the transport's next re-auth; when
+  // none arrives in time the channel ends with its token, `live` goes false
+  // and every caller is back on its normal polling cadence.
   const [pinned] = useState(config);
   const url = pinned?.url;
   const anonKey = pinned?.anonKey;
@@ -54,28 +91,15 @@ export function useTenantEvents(
 
   useEffect(() => {
     if (!enabled || !url || !anonKey || !topic || !token) return;
-
-    const client = createClient(url, anonKey, {
-      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-      // The tenant claim in this token is what the RLS policy on
-      // realtime.messages authorizes the topic against.
-      accessToken: async () => token,
-    });
-    const channel = client.channel(topic, { config: { private: REALTIME_PRIVATE_TOPICS } });
-    for (const type of eventNames.split(",") as TenantEventType[]) {
-      channel.on("broadcast", { event: type }, (message) => {
-        const entityIds = (message.payload as { entityIds?: unknown })?.entityIds;
-        handler.current({ type, entityIds: Array.isArray(entityIds) ? entityIds.map(String) : [] });
-      });
-    }
-    channel.subscribe((status) => setLive(status === "SUBSCRIBED"));
-
+    const leave = hub.join(
+      { url, anonKey, topic, token },
+      eventNames.split(",") as TenantEventType[],
+      (event) => handler.current(event),
+      setLive,
+    );
     return () => {
       setLive(false);
-      // Both halves: removeChannel only unsubscribes, and a socket left open
-      // by an unmounted page still counts against the connection budget.
-      void client.removeChannel(channel);
-      void client.realtime.disconnect();
+      leave();
     };
   }, [enabled, url, anonKey, topic, token, eventNames]);
 

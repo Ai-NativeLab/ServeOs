@@ -10,10 +10,15 @@ import { signOutAction } from "@/app/dashboard/actions";
 import { SubmitButton } from "./SubmitButton";
 import { MobileNav } from "./MobileNav";
 import type { NavItem } from "./nav-items";
+import { OrderAlerts } from "./OrderAlerts";
+import type { TenantRealtimeConfig } from "@/lib/realtime";
 
 export function Topbar({
-  userName, roleLabel, pendingCount, unreadNotifications = 0, items, restaurantName,
+  userName, roleLabel, pendingCount, unreadNotifications = 0, items, restaurantName, orderAlerts = null,
 }: {
+  /** Null for users who cannot work orders (or a locked-out tenant): no
+   *  listener, no control. */
+  orderAlerts?: { enabled: boolean; realtime: TenantRealtimeConfig | null; pushPublicKey: string | null } | null;
   userName: string;
   roleLabel: string;
   pendingCount: number;
@@ -30,6 +35,7 @@ export function Topbar({
         </span>
       </div>
       <div className="flex items-center gap-3 ml-auto">
+        {orderAlerts && <OrderAlerts {...orderAlerts} />}
         <Button asChild variant="ghost" size="icon" className="relative">
           <Link href="/dashboard/orders" aria-label="Pending orders">
             <Bell className="size-5" />

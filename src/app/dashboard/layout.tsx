@@ -6,6 +6,9 @@ import { dashboardNavItems } from "@/components/dashboard/nav-items";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Topbar } from "@/components/dashboard/Topbar";
 import { Toaster } from "@/components/ui/sonner";
+import { can } from "@/server/rbac/authorize";
+import { tenantRealtimeConfig } from "@/server/realtime/token";
+import { vapidPublicKey } from "@/server/order-alerts";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   // The shell lets blocked statuses through so it can render the lockout
@@ -21,6 +24,18 @@ export default async function DashboardLayout({ children }: { children: React.Re
     unreadNotificationCount(tenantId, user.id, roleKeys),
   ]);
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant?.vertical as VerticalId));
+  // New-order alerts ride the shell so they work on every page. Only for users
+  // who may work orders, and only while the tenant is live — the feed endpoint
+  // refuses a locked-out tenant anyway.
+  const tenantLive = tenant?.status === "active" || tenant?.status === "trial";
+  const orderAlerts = tenantLive && can(roleKeys, "orders:manage")
+    ? {
+        enabled: user.orderAlertsEnabled,
+        // Minted from the session that already proved this tenant.
+        realtime: tenantRealtimeConfig(tenantId),
+        pushPublicKey: vapidPublicKey(),
+      }
+    : null;
   const items = dashboardNavItems(roleKeys, terms.catalogNoun.en, tenant?.country);
 
   return (
@@ -32,6 +47,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
           roleLabel={roleKeys[0] ?? "member"}
           pendingCount={pending}
           unreadNotifications={unread}
+          orderAlerts={orderAlerts}
           items={items}
           restaurantName={tenant?.name ?? "Restaurant"}
         />
