@@ -15,7 +15,14 @@ import { WhatsAppSendError } from "./provider";
  * reconnecting the number does.
  */
 export function isCredentialFailure(e: unknown): boolean {
-  return e instanceof TokenUnavailableError || (e instanceof WhatsAppSendError && e.status === 401);
+  if (e instanceof TokenUnavailableError) return e.reason !== "not_configured";
+  return e instanceof WhatsAppSendError && e.status === 401;
+}
+
+/** The deployment itself cannot read ANY token (no encryption key). Not a
+ *  number's fault and not fixable by reconnecting, so it must never flag one. */
+export function isDeploymentFailure(e: unknown): boolean {
+  return e instanceof TokenUnavailableError && e.reason === "not_configured";
 }
 
 /**

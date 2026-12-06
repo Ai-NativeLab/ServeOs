@@ -46,10 +46,17 @@ const VERSION = "v1";
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
-/** The stored token for an account cannot be produced: no stored row, no key
- *  that opens it, or a ciphertext that fails authentication. Carries no secret. */
+/**
+ * The stored token for an account cannot be produced. Carries no secret.
+ *
+ * `not_configured` is different in kind from the rest: the DEPLOYMENT has no
+ * usable encryption key at all, so no number's token can be read. That is the
+ * operator's to fix and says nothing about any one number. Every other reason
+ * is about this number's own stored credential (no row, sealed under a key we
+ * no longer hold, or failing authentication) — fixed by reconnecting it.
+ */
 export class TokenUnavailableError extends Error {
-  constructor(public readonly reason: "missing" | "unknown_key" | "malformed" | "authentication_failed") {
+  constructor(public readonly reason: "missing" | "unknown_key" | "malformed" | "authentication_failed" | "not_configured") {
     super(`WhatsApp token unavailable: ${reason}`);
     this.name = "TokenUnavailableError";
   }
@@ -100,7 +107,9 @@ function openWith(sealed: string, account: AccountRef): { token: string; keyId: 
   const tag = Buffer.from(tagPart, "base64url");
   if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) throw new TokenUnavailableError("malformed");
 
-  const key = [parseKey(KEY_ENV), parseKey(PREVIOUS_KEY_ENV)].find((k) => k?.id === keyId);
+  const current = parseKey(KEY_ENV);
+  if (!current) throw new TokenUnavailableError("not_configured");
+  const key = [current, parseKey(PREVIOUS_KEY_ENV)].find((k) => k?.id === keyId);
   if (!key) throw new TokenUnavailableError("unknown_key");
 
   try {

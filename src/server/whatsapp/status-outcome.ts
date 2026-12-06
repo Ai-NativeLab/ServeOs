@@ -5,7 +5,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { notifications } from "@/server/notifications/schema";
 import { notify } from "@/server/notifications/service";
 import { whatsappStatusQueue, type WhatsappAccount } from "./schema";
-import { isCredentialFailure, markNeedsReconnect } from "./account-health";
+import { isCredentialFailure, isDeploymentFailure, markNeedsReconnect } from "./account-health";
 
 /**
  * THE RETRY SCHEDULE for order-status messages, sized for a drain that runs
@@ -70,6 +70,9 @@ function describe(e: unknown): string {
  *   • The number's credential failed → the NUMBER is flagged for reconnecting
  *     (which alerts the owner once) and the message waits, attempts untouched,
  *     until it is reconnected or the message is too old to matter.
+ *   • The deployment has no encryption key → the message waits the same way,
+ *     but no number is flagged and no owner is alerted: it is the operator's
+ *     to fix, and it is logged for them.
  *   • Anything else → one attempt is spent and the error is stored. When the
  *     last attempt is spent the failure is audited, and the owner is alerted
  *     once per cause per day — not once per message, which during an outage
@@ -78,22 +81,25 @@ function describe(e: unknown): string {
 export async function recordSendFailure(
   tenantId: string, row: FailedRow, account: WhatsappAccount, e: unknown,
 ): Promise<"failed" | "deferred"> {
+  const deployment = isDeploymentFailure(e);
   const credential = isCredentialFailure(e);
   if (credential) await markNeedsReconnect(account, e);
+  if (deployment) console.error("whatsapp status: WHATSAPP_TOKEN_ENCRYPTION_KEY is not configured; no message can be sent");
 
+  const held = credential || deployment;
+  const heldBecause = deployment
+    ? "WhatsApp sending is not configured on this deployment"
+    : `${account.displayPhoneNumber} needs reconnecting`;
   const expired = Date.now() - new Date(row.createdAt).getTime() > MAX_AGE_MS;
-  if (credential && !expired) {
+  if (held && !expired) {
     await withTenant(tenantId, (tx) => tx.update(whatsappStatusQueue)
-      .set({
-        status: "queued", nextAttemptAt: new Date(Date.now() + CREDENTIAL_RETRY_MS),
-        lastError: `${account.displayPhoneNumber} needs reconnecting`,
-      })
+      .set({ status: "queued", nextAttemptAt: new Date(Date.now() + CREDENTIAL_RETRY_MS), lastError: heldBecause })
       .where(eq(whatsappStatusQueue.id, row.id)));
     return "deferred";
   }
 
-  const attempts = credential ? STATUS_MAX_ATTEMPTS : row.attempts + 1;
-  const cause = credential ? `${account.displayPhoneNumber} needs reconnecting` : describe(e);
+  const attempts = held ? STATUS_MAX_ATTEMPTS : row.attempts + 1;
+  const cause = held ? heldBecause : describe(e);
   await withTenant(tenantId, async (tx) => {
     await tx.update(whatsappStatusQueue)
       .set({ status: "failed", attempts, lastError: cause, nextAttemptAt: new Date(Date.now() + statusRetryDelayMs(attempts)) })

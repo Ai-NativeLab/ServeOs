@@ -205,6 +205,24 @@ describe("a number whose token cannot be used", () => {
     expect((await rows(ctx.tenantId))[0]).toMatchObject({ status: "queued", attempts: 0 });
   });
 
+  it("does NOT blame the number when the deployment has no encryption key at all — that is the operator's to fix", async () => {
+    const ctx = await seedQueued();
+    await loseTheKey(ctx);
+    delete process.env[KEY];
+
+    for (let i = 0; i < 3; i++) {
+      await due(ctx.tenantId);
+      await drainWhatsappStatus(new CloudApiProvider());
+    }
+
+    const [account] = await db.select().from(whatsappAccounts).where(eq(whatsappAccounts.id, ctx.account.id));
+    expect(account.needsReconnectAt).toBeNull();
+    expect(await reconnectAlerts(ctx.tenantId)).toHaveLength(0);
+    const [row] = await rows(ctx.tenantId);
+    expect(row).toMatchObject({ status: "queued", attempts: 0 });
+    expect(row.lastError).toMatch(/not configured/i);
+  });
+
   it("treats a missing stored token the same way", async () => {
     const ctx = await seedQueued();
     await loseTheKey(ctx);
