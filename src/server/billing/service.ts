@@ -2,7 +2,13 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { invoices, type Invoice } from "./schema";
 import { plans, subscriptions } from "@/server/subscription/schema";
-import { activateSubscriptionForPlan } from "@/server/subscription/service";
+import { activateSubscriptionForPlan, getPlanPrice } from "@/server/subscription/service";
+import { withTenant } from "@/db/with-tenant";
+import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
+import { emptyFingerprint } from "@/server/audit/fingerprint";
+import { billingTerm, termAmount, type BillingTermKey } from "@/shared/billing-terms";
+import { ManualBillingProvider } from "./manual-provider";
+import type { BillingProvider } from "./provider";
 import { PaymentAlreadyResolvedError, InvalidProofError } from "@/server/payments/offline";
 import { sanitizeHttpUrl } from "@/lib/safe-url";
 import { OutstandingInvoiceExistsError } from "./errors";
@@ -22,7 +28,24 @@ export async function listInvoicesForTenant(tenantId: string): Promise<Invoice[]
   return db.select().from(invoices).where(eq(invoices.tenantId, tenantId)).orderBy(desc(invoices.createdAt));
 }
 
-/** Open a new invoice for the tenant's monthly plan price against its existing subscription.
+/** The provider every invoice is raised through. Manual (invoice + payment
+ *  proof + admin verification) is the only one; a card provider plugs in here. */
+export function billingProvider(): BillingProvider {
+  return new ManualBillingProvider();
+}
+
+export type CreatePlanInvoiceOptions = {
+  /** Billing term; one month when omitted (an admin-raised or legacy invoice). */
+  term?: BillingTermKey;
+  audit?: AuditActorInput;
+  provider?: BillingProvider;
+};
+
+/** Open a new invoice for one term of a plan against the tenant's subscription.
+ *
+ * The amount is the plan's monthly price IN THE TENANT'S CURRENCY times the
+ * term, less the term's discount — the same `termAmount` the pricing page
+ * renders from, so the invoice cannot disagree with the price shown.
  *
  * The `subscribeToPlanAction` pre-check (list-then-create) is racy under
  * concurrent double-submit, so this is backstopped by a partial unique index
@@ -30,22 +53,40 @@ export async function listInvoicesForTenant(tenantId: string): Promise<Invoice[]
  * one open/pending_verification invoice per tenant. A violation here means
  * another request won the race — surface it as the same domain error the
  * pre-check would have thrown. */
-export async function createPlanInvoice(tenantId: string, planId: string): Promise<Invoice> {
+export async function createPlanInvoice(tenantId: string, planId: string, opts: CreatePlanInvoiceOptions = {}): Promise<Invoice> {
   const [plan] = await db.select().from(plans).where(eq(plans.id, planId)).limit(1);
   if (!plan) throw new Error("Unknown plan");
   const [sub] = await db.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId)).limit(1);
   if (!sub) throw new Error("No subscription");
+  const [tenant] = await db.select({ currency: tenants.currency }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  if (!tenant) throw new Error("Unknown tenant");
+  const term = billingTerm(opts.term ?? "monthly");
+  const price = await getPlanPrice(plan.id, tenant.currency);
+  const provider = opts.provider ?? billingProvider();
+  let inv: Invoice;
   try {
-    const [inv] = await db.insert(invoices).values({
+    inv = await provider.createInvoice({
       tenantId, subscriptionId: sub.id, planId: plan.id,
-      amount: (Math.round(Number(plan.priceMonthly) * 100) / 100).toFixed(2),
-      currency: plan.currency, status: "open", method: null,
-    }).returning();
-    return inv;
+      amount: termAmount(price.priceMonthly, term.key),
+      currency: price.currency, term: term.key, termMonths: term.months,
+    });
   } catch (err) {
     if (isUniqueViolation(err)) throw new OutstandingInvoiceExistsError();
     throw err;
   }
+  const audit = opts.audit;
+  // invoices has no RLS; the withTenant wrap is for the audit insert's app.tenant_id.
+  await withTenant(tenantId, (tx) => recordAuditEvent(
+    { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() },
+    {
+      action: "billing.invoice_created", entityType: "invoice", entityId: inv.id,
+      summary: `Invoice raised: ${plan.name}, ${term.key} — ${inv.amount} ${inv.currency}`,
+      metadata: { planKey: plan.key, term: term.key, termMonths: term.months, amount: inv.amount, currency: inv.currency, provider: provider.name, roleKey: audit?.roleKey ?? null },
+      actorType: audit?.actorType,
+    },
+    tx,
+  ));
+  return inv;
 }
 
 /** Tenant submits payment proof (reference and/or screenshot) — open → pending_verification. */
@@ -75,8 +116,14 @@ export async function confirmInvoice(tenantId: string, invoiceId: string, adminU
   // Only plan invoices (created via createPlanInvoice) carry a planId — activate
   // the subscription onto it. Invoices created via the generic BillingProvider
   // interface have no associated plan to activate.
-  if (inv.planId) await activateSubscriptionForPlan(tenantId, inv.planId);
-  return inv;
+  if (!inv.planId) return inv;
+  const period = await activateSubscriptionForPlan(tenantId, inv.planId, undefined, { termMonths: inv.termMonths });
+  // Stamp the period this payment bought. Platform MRR reads it as history.
+  const [stamped] = await db.update(invoices)
+    .set({ periodStart: period.periodStart, periodEnd: period.periodEnd })
+    .where(eq(invoices.id, inv.id))
+    .returning();
+  return stamped;
 }
 
 /** Admin rejects proof — pending_verification → void. */

@@ -1,9 +1,11 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { plans, subscriptions, type Subscription } from "./schema";
+import { plans, planPrices, subscriptions, type Subscription } from "./schema";
+import { PlanPriceUnavailableError } from "./errors";
+import { addTermMonths } from "@/shared/billing-terms";
 
 const TRIAL_DAYS = 14;
 
@@ -84,18 +86,58 @@ export async function listPlans() {
   return db.select().from(plans).orderBy(plans.priceMonthly);
 }
 
-/** Set the tenant's subscription active on a plan for a 1-month period (manual confirm). */
+/** A plan's monthly list price in one currency — what an invoice for a tenant
+ *  billing in that currency is priced from. Throws rather than fall back to the
+ *  plan's base price: see PlanPriceUnavailableError. */
+export async function getPlanPrice(planId: string, currency: string): Promise<{ priceMonthly: string; currency: string }> {
+  const [row] = await db
+    .select({ priceMonthly: planPrices.priceMonthly, currency: planPrices.currency })
+    .from(planPrices)
+    .where(and(eq(planPrices.planId, planId), eq(planPrices.currency, currency)))
+    .limit(1);
+  if (!row) throw new PlanPriceUnavailableError(planId, currency);
+  return row;
+}
+
+/** Every plan's monthly price in one currency, keyed by plan id. Plans with no
+ *  price in that currency are simply absent. */
+export async function listPlanPrices(currency: string): Promise<Record<string, string>> {
+  const rows = await db.select().from(planPrices).where(eq(planPrices.currency, currency));
+  return Object.fromEntries(rows.map((r) => [r.planId, r.priceMonthly]));
+}
+
+export type ActivatedPeriod = { periodStart: Date; periodEnd: Date };
+
+/**
+ * Set the tenant's subscription active on a plan for one paid term.
+ *
+ * The period runs `termMonths` calendar months. It starts now — unless the
+ * tenant is renewing the SAME plan while its paid period is still running, in
+ * which case the new term is appended to the end of the current one, so paying
+ * early never forfeits days already paid for. Returns the period this payment
+ * bought (the caller stamps it on the invoice).
+ */
 export async function activateSubscriptionForPlan(
   tenantId: string,
   planId: string,
   audit?: AuditActorInput,
-): Promise<void> {
-  const now = new Date();
-  const end = new Date(now); end.setMonth(end.getMonth() + 1);
+  opts: { termMonths?: number; now?: Date } = {},
+): Promise<ActivatedPeriod> {
+  const now = opts.now ?? new Date();
+  const termMonths = opts.termMonths ?? 1;
   // subscriptions has no RLS; the withTenant wrap is for the audit insert's app.tenant_id.
-  await withTenant(tenantId, async (tx) => {
+  return withTenant(tenantId, async (tx) => {
+    const [current] = await tx.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId)).limit(1).for("update");
+    const renewing = current?.status === "active" && current.planId === planId
+      && current.currentPeriodEnd !== null && current.currentPeriodEnd > now;
+    const periodStart = renewing ? current.currentPeriodEnd! : now;
+    const periodEnd = addTermMonths(periodStart, termMonths);
     const [sub] = await tx.update(subscriptions)
-      .set({ planId, status: "active", currentPeriodStart: now, currentPeriodEnd: end })
+      .set({
+        planId, status: "active", termMonths, reminderStage: null,
+        currentPeriodStart: renewing ? current.currentPeriodStart ?? now : now,
+        currentPeriodEnd: periodEnd,
+      })
       .where(eq(subscriptions.tenantId, tenantId))
       .returning();
     await recordAuditEvent(
@@ -104,11 +146,16 @@ export async function activateSubscriptionForPlan(
         action: "subscription.activated",
         entityType: "subscription",
         entityId: sub?.id ?? tenantId,
-        summary: "Subscription activated",
-        metadata: { planId, roleKey: audit?.roleKey ?? null },
+        summary: `Subscription activated for ${termMonths} month(s)`,
+        metadata: {
+          planId, termMonths, renewed: renewing,
+          periodStart: periodStart.toISOString(), periodEnd: periodEnd.toISOString(),
+          roleKey: audit?.roleKey ?? null,
+        },
         actorType: audit?.actorType,
       },
       tx,
     );
+    return { periodStart, periodEnd };
   });
 }

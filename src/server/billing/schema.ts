@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, numeric, pgEnum, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, numeric, integer, pgEnum, uniqueIndex } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 import { subscriptions, plans } from "@/server/subscription/schema";
@@ -15,6 +15,16 @@ export const invoices = pgTable("invoices", {
   planId: uuid("plan_id").references(() => plans.id),
   amount: numeric("amount").notNull(),
   currency: text("currency").notNull(),
+  // The billing term this invoice buys (see @/shared/billing-terms). `term` is
+  // null and `term_months` 1 on invoices raised before terms existed — they
+  // were, and are counted as, one month.
+  term: text("term"),
+  termMonths: integer("term_months").notNull().default(1),
+  // The service period this invoice paid for, stamped when it is confirmed.
+  // This is the stored history platform MRR is computed from: an invoice
+  // contributes amount / term_months to every day inside its period.
+  periodStart: timestamp("period_start", { withTimezone: true }),
+  periodEnd: timestamp("period_end", { withTimezone: true }),
   status: invoiceStatus("status").notNull().default("open"),
   method: text("method"), // bank | cash | manual
   paymentReference: text("payment_reference"),

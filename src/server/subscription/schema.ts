@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, numeric, integer, jsonb, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, numeric, integer, jsonb, pgEnum, uniqueIndex } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 
 export type PlanLimits = {
@@ -36,6 +36,24 @@ export const plans = pgTable("plans", {
   // whichever provider that turns out to be.
 });
 
+/**
+ * A plan's monthly list price in ONE currency. `plans.price_monthly` /
+ * `plans.currency` stay as the base (EGP) price — the pricing page, plan
+ * ordering and `isFreePrice` read them — and this table is what an invoice is
+ * priced from, keyed by the tenant's own currency, so a Saudi tenant is
+ * invoiced in SAR instead of being handed an EGP figure.
+ *
+ * Control table like `plans` (no tenant_id, no RLS): prices are platform data.
+ */
+export const planPrices = pgTable("plan_prices", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  planId: uuid("plan_id").notNull().references(() => plans.id, { onDelete: "cascade" }),
+  currency: text("currency").notNull(),
+  priceMonthly: numeric("price_monthly").notNull(),
+}, (t) => [
+  uniqueIndex("plan_prices_plan_currency").on(t.planId, t.currency),
+]);
+
 export const subscriptionStatus = pgEnum("subscription_status", [
   "trialing",
   "active",
@@ -55,6 +73,13 @@ export const subscriptions = pgTable("subscriptions", {
   provider: text("provider").notNull().default("manual"),
   providerSubscriptionId: text("provider_subscription_id"),
   providerCustomerId: text("provider_customer_id"),
+  // Length of the paid term the current period was bought on (1/3/6/12). 1 for
+  // every subscription that predates billing terms.
+  termMonths: integer("term_months").notNull().default(1),
+  // The last lifecycle reminder sent for the CURRENT trial/period ("trial_3d",
+  // "renewal_7d", …) so the daily job never sends one twice. Cleared when a
+  // payment starts a new period.
+  reminderStage: text("reminder_stage"),
   // When the subscription began. Platform MRR-over-time needs a start date, and
   // every other table records one; this column was missing, so the admin
   // overview's trend query referenced a column that did not exist.
@@ -67,7 +92,11 @@ export const usageCounters = pgTable("usage_counters", {
   metric: text("metric").notNull(), // "orders" | "messages"
   periodStart: timestamp("period_start", { withTimezone: true }).notNull(),
   count: integer("count").notNull().default(0),
+  // Highest usage alert already raised for this period (0 none, 1 approaching,
+  // 2 cap reached, 3 grace band used up) — the merchant is told once per level.
+  alertLevel: integer("alert_level").notNull().default(0),
 });
 
 export type Plan = typeof plans.$inferSelect;
+export type PlanPrice = typeof planPrices.$inferSelect;
 export type Subscription = typeof subscriptions.$inferSelect;

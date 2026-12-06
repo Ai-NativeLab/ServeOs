@@ -5,6 +5,11 @@ export type CreateInvoiceInput = {
   subscriptionId: string;
   amount: string;
   currency: string;
+  /** The plan the invoice buys, when it is a plan invoice. */
+  planId?: string;
+  /** Billing term key and length (see @/shared/billing-terms). Omitted = one month. */
+  term?: string;
+  termMonths?: number;
 };
 
 export interface BillingProvider {

@@ -14,6 +14,9 @@ export class ManualBillingProvider implements BillingProvider {
         subscriptionId: input.subscriptionId,
         amount: input.amount,
         currency: input.currency,
+        planId: input.planId ?? null,
+        term: input.term ?? null,
+        termMonths: input.termMonths ?? 1,
         status: "open",
       })
       .returning();

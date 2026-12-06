@@ -1,6 +1,7 @@
 export {
   plans,
   subscriptions,
+  planPrices,
   usageCounters,
   type Plan,
   type Subscription,
@@ -14,5 +15,8 @@ export {
   getPlanForTenant,
   listPlans,
   activateSubscriptionForPlan,
+  getPlanPrice,
+  listPlanPrices,
 } from "./service";
 export { seedDefaultPlans, DEFAULT_PLANS } from "./plans.seed";
+export { PlanPriceUnavailableError } from "./errors";

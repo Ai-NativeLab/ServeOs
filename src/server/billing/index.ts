@@ -4,6 +4,8 @@ export { ManualBillingProvider } from "./manual-provider";
 export {
   listInvoicesForTenant,
   createPlanInvoice,
+  billingProvider,
+  type CreatePlanInvoiceOptions,
   submitInvoiceProof,
   confirmInvoice,
   rejectInvoice,
