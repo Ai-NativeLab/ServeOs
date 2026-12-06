@@ -97,6 +97,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/auth/session.ts",
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
+  "src/server/subscription/lifecycle.ts",
   "src/server/onboarding/service.ts",
 ];
 

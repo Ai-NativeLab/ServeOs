@@ -27,12 +27,14 @@ describe("entitlements", () => {
   });
 
   it("enforces monthly usage caps", async () => {
-    const t = await basicTenant(); // orders_per_month = 200
+    // orders_per_month = 200. The cap now has a 10% grace band (issue #217), so
+    // it bites at 220, not 200 — enforcement.test.ts covers the band itself.
+    const t = await basicTenant();
     await db.insert(usageCounters).values({
       tenantId: t.id,
       metric: "orders",
       periodStart: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-      count: 200,
+      count: 220,
     });
     await expect(checkUsage(t.id, "orders")).rejects.toBeInstanceOf(QuotaExceededError);
   });
