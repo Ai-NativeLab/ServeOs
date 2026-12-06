@@ -1,6 +1,6 @@
 "use client";
 
-import { useTransition } from "react";
+import { useActionTransition } from "@/components/dashboard/useActionTransition";
 import { toast } from "sonner";
 import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ export function PoActionBar({
     lines: ReceiveDialogLine[];
   };
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, startTransition] = useActionTransition();
 
   function handleSend() {
     startTransition(async () => {

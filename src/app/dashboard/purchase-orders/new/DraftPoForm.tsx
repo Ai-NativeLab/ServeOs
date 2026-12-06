@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
+import { useActionTransition } from "@/components/dashboard/useActionTransition";
 import { useRouter } from "next/navigation";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -35,7 +36,7 @@ export function DraftPoForm({
   items: FormItem[];
 }) {
   const router = useRouter();
-  const [pending, startTransition] = useTransition();
+  const [pending, startTransition] = useActionTransition();
 
   const activeSuppliers = suppliers.filter((s) => s.isActive);
   const [supplierId, setSupplierId] = useState(activeSuppliers[0]?.id ?? "");

@@ -12,10 +12,12 @@ import {
 import type { UnitOfMeasure } from "@/server/catalog/uom";
 
 export async function createSupplierAction(formData: FormData): Promise<void | { error: string }> {
-  const ctx = await requirePurchasingPermission("suppliers:manage");
   const name = String(formData.get("name") ?? "").trim();
-  if (!name) return { error: "name is required" };
   try {
+    // Inside the try, like every other purchasing action (#159). Still the
+    // first thing that runs: nothing is validated before the permission check.
+    const ctx = await requirePurchasingPermission("suppliers:manage");
+    if (!name) return { error: "name is required" };
     await createSupplier(await resolvePurchasingActor(ctx), {
       name,
       contactName: String(formData.get("contactName") ?? "") || undefined,

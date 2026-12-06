@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
+import { useActionTransition } from "@/components/dashboard/useActionTransition";
 import { toast } from "sonner";
 import { Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,8 +34,8 @@ export function ReorderRuleHeaderActions({
   suppliers: ReorderSupplierOption[];
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
-  const [checking, startCheck] = useTransition();
+  const [pending, startTransition] = useActionTransition();
+  const [checking, startCheck] = useActionTransition();
 
   const [itemId, setItemId] = useState(items[0]?.id ?? "");
   const [locationId, setLocationId] = useState(locations[0]?.id ?? "");

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { DomainError, NonFiniteAmountError, type Locale } from "@/shared/errors";
+import { redirect } from "next/navigation";
 import { domainErrorValue } from "./action-errors";
 
 class SampleDomainError extends DomainError {
@@ -18,6 +19,14 @@ describe("domainErrorValue", () => {
     // swallowed into a toast.
     const bug = new NonFiniteAmountError("money", Number.NaN);
     expect(() => domainErrorValue(bug)).toThrow(bug);
+  });
+});
+
+describe("domainErrorValue and framework control flow (#159)", () => {
+  it("rethrows a redirect, so a navigation thrown inside an action's try still happens", () => {
+    let toLogin: unknown;
+    try { redirect("/login"); } catch (e) { toLogin = e; }
+    expect(() => domainErrorValue(toLogin)).toThrow(toLogin as Error);
   });
 });
 
