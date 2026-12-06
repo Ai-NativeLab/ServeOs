@@ -43,6 +43,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/whatsapp/linking.ts",
   "src/server/whatsapp/runner.ts",
   "src/server/whatsapp/status-worker.ts",
+  // #98: per-account template approval state, written from Meta's webhook as a
+  // system action (whatsapp.template_status_changed).
+  "src/server/whatsapp/templates.ts",
   "src/server/customers/service.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",

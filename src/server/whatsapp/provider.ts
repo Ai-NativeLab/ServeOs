@@ -6,7 +6,14 @@ export type Button = { id: string; title: string };
 export type OutboundMessage =
   | { kind: "text"; body: string }
   | { kind: "buttons"; body: string; buttons: Button[] }
-  | { kind: "list"; body: string; button: string; rows: ListRow[] };
+  | { kind: "list"; body: string; button: string; rows: ListRow[] }
+  /**
+   * A pre-approved message template — the ONLY kind Meta accepts outside the
+   * 24h customer-service window, and billed per message to the WABA's owner.
+   * `bodyParams` fill the template body's positional variables ({{1}}, {{2}}…)
+   * in order; the wording itself lives in the template Meta approved.
+   */
+  | { kind: "template"; name: string; language: string; bodyParams: string[] };
 
 /** Meta's hard limits. Exported so the renderer and the providers agree. */
 export const LIST_MAX_ROWS = 10;
@@ -32,6 +39,14 @@ export function assertSendable(msg: OutboundMessage): void {
     }
     const labels = new Set(msg.buttons.map((b) => b.title));
     if (labels.size !== msg.buttons.length) throw new Error("button labels must be unique");
+  }
+  if (msg.kind === "template") {
+    if (!msg.name.trim() || !msg.language.trim()) throw new Error("template needs a name and a language");
+    // Meta rejects a template send whose text parameter is empty or carries
+    // newlines, tabs or 4+ consecutive spaces.
+    for (const v of msg.bodyParams) {
+      if (!v.trim() || /[\n\t]| {4,}/.test(v)) throw new Error("template parameter is empty or has illegal whitespace");
+    }
   }
 }
 

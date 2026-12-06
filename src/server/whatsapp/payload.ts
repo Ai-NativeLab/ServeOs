@@ -86,3 +86,49 @@ export function parseWebhook(payload: unknown): { messages: InboundMessage[]; st
   }
   return { messages, statuses };
 }
+
+export type TemplateUpdate = {
+  wabaId: string;
+  name: string;
+  language: string;
+  event: string;
+  templateId: string | null;
+  reason: string | null;
+};
+
+/**
+ * Pulls `message_template_status_update` changes out of a webhook payload.
+ *
+ * Kept apart from `parseWebhook` because these have a different shape and a
+ * different key: they are addressed to a WhatsApp BUSINESS ACCOUNT (the entry
+ * id), carry no `metadata.phone_number_id`, and never touch a conversation.
+ * The app must be subscribed to that webhook field in Meta's dashboard for any
+ * to arrive.
+ */
+export function parseTemplateUpdates(payload: unknown): TemplateUpdate[] {
+  const out: TemplateUpdate[] = [];
+  const root = (payload ?? {}) as { entry?: unknown };
+
+  for (const entry of asArray(root.entry)) {
+    const wabaId = (entry as { id?: unknown }).id;
+    if (typeof wabaId !== "string" && typeof wabaId !== "number") continue;
+
+    for (const change of asArray((entry as { changes?: unknown }).changes)) {
+      const { field, value } = change as { field?: string; value?: Record<string, unknown> };
+      if (field !== "message_template_status_update" || !value) continue;
+
+      const name = value.message_template_name;
+      const language = value.message_template_language;
+      const event = value.event;
+      if (typeof name !== "string" || typeof language !== "string" || typeof event !== "string") continue;
+
+      const id = value.message_template_id;
+      out.push({
+        wabaId: String(wabaId), name, language, event,
+        templateId: typeof id === "string" || typeof id === "number" ? String(id) : null,
+        reason: typeof value.reason === "string" ? value.reason : null,
+      });
+    }
+  }
+  return out;
+}

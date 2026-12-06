@@ -4,7 +4,7 @@ import type { WhatsappAccount } from "./schema";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 
-function toBody(waId: string, msg: OutboundMessage): Record<string, unknown> {
+export function toBody(waId: string, msg: OutboundMessage): Record<string, unknown> {
   const base = { messaging_product: "whatsapp", recipient_type: "individual", to: waId };
   if (msg.kind === "text") return { ...base, type: "text", text: { body: msg.body } };
   if (msg.kind === "buttons") {
@@ -13,6 +13,19 @@ function toBody(waId: string, msg: OutboundMessage): Record<string, unknown> {
       interactive: {
         type: "button", body: { text: msg.body },
         action: { buttons: msg.buttons.map((b) => ({ type: "reply", reply: { id: b.id, title: b.title } })) },
+      },
+    };
+  }
+  if (msg.kind === "template") {
+    return {
+      ...base, type: "template",
+      template: {
+        name: msg.name,
+        language: { code: msg.language },
+        // `components` is only sent when the body has variables to fill.
+        ...(msg.bodyParams.length > 0
+          ? { components: [{ type: "body", parameters: msg.bodyParams.map((text) => ({ type: "text", text })) }] }
+          : {}),
       },
     };
   }
