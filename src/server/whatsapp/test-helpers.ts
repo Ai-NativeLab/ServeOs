@@ -12,12 +12,14 @@ import type { InboundMessage } from "./payload";
 let n = 0;
 
 /** A tenant with one branch, one published product, and a linked WhatsApp number. */
-export async function seedWhatsappContext(): Promise<{
+export async function seedWhatsappContext(
+  opts: { vertical?: "restaurant" | "retail" | "pharmacy" | "timber" } = {},
+): Promise<{
   account: WhatsappAccount; tenantId: string; branchId: string; categoryId: string; productId: string;
 }> {
   const i = n++;
   const [t] = await db.insert(tenants).values({
-    slug: `wa-run-${i}`, name: "T", country: "EG", vertical: "restaurant", status: "active",
+    slug: `wa-run-${i}`, name: "T", country: "EG", vertical: opts.vertical ?? "restaurant", status: "active",
   }).returning();
   await seedDefaultPlans();
   await startTrial(t.id, "pro");
