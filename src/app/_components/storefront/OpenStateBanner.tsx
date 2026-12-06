@@ -25,7 +25,7 @@ export function OpenStateBanner({ state, paused }: { state: BranchOpenState; pau
   }
   return (
     <div className="flex items-center gap-2.5 border-b border-border bg-accent px-4 py-2.5 text-sm font-medium text-ink sm:px-6">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-background/70 text-primary">
+      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-background/70 text-primary-ink">
         <Clock className="size-3.5" strokeWidth={1.75} />
       </span>
       Closed{state.opensAt ? ` · pre-order for when we open at ${state.opensAt}` : " · pre-orders welcome"}

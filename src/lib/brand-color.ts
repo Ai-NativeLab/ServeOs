@@ -44,17 +44,60 @@ export function readableForeground(background: string): string {
   return contrastRatio(background, WHITE) >= contrastRatio(background, INK) ? WHITE : INK;
 }
 
+/** `--background` in globals.css: what brand-coloured text and rings are drawn on. */
+export const STOREFRONT_BACKGROUND = "#fbf7f2";
+/** WCAG AA for body text. One shade serves text and focus rings (which need 3:1). */
+export const INK_MIN_CONTRAST = 4.5;
+
+function mixWithBlack(hex: string, amount: number): string {
+  const channel = (i: number) =>
+    Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - amount)).toString(16).padStart(2, "0");
+  return `#${channel(1)}${channel(3)}${channel(5)}`;
+}
+
+/**
+ * The shade of `color` to use where it is drawn AS TEXT or as a focus ring on
+ * the page background: the colour itself when it already reads there,
+ * otherwise the lightest darkening of it that does. Darkening scales all three
+ * channels together, so a pale yellow becomes a dark yellow, not a grey.
+ *
+ * Filled surfaces (buttons, the cart bar) keep the raw colour — a white brand
+ * is a legitimate white button with dark text on it; it is only as text on a
+ * near-white page that it disappears.
+ */
+export function accessibleInk(
+  color: string,
+  background: string = STOREFRONT_BACKGROUND,
+  minContrast: number = INK_MIN_CONTRAST,
+): string {
+  if (contrastRatio(color, background) >= minContrast) return color;
+  // Contrast against a light background rises monotonically as the colour
+  // darkens, so the smallest sufficient amount is a binary search away.
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2;
+    if (contrastRatio(mixWithBlack(color, mid), background) >= minContrast) hi = mid;
+    else lo = mid;
+  }
+  return mixWithBlack(color, hi);
+}
+
 export type StorefrontAccent = {
+  /** Filled surfaces: buttons, badges, the cart bar. */
   accent: string;
   /** Null on the vertical fallback: the theme's own --primary-foreground stays. */
   foreground: string | null;
+  /** Brand-coloured text, borders and focus rings on the page background. */
+  ink: string;
   source: "merchant" | "vertical";
 };
 
 /**
  * The colour a storefront renders in: the merchant's, when they chose one,
- * with a foreground picked by contrast; otherwise the vertical's accent,
- * exactly as before.
+ * with a foreground picked by contrast and a readable shade for text;
+ * otherwise the vertical's accent, exactly as before (its text shade is the
+ * accent itself — the built-in palettes are not re-tinted here).
  */
 export function resolveStorefrontAccent(
   primaryColor: string | null | undefined,
@@ -62,17 +105,23 @@ export function resolveStorefrontAccent(
 ): StorefrontAccent {
   const parsed = parseHexColor(primaryColor);
   if (!parsed || parsed.toLowerCase() === DEFAULT_PRIMARY_COLOR.toLowerCase()) {
-    return { accent: verticalAccent, foreground: null, source: "vertical" };
+    return { accent: verticalAccent, foreground: null, ink: verticalAccent, source: "vertical" };
   }
-  return { accent: parsed, foreground: readableForeground(parsed), source: "merchant" };
+  return { accent: parsed, foreground: readableForeground(parsed), ink: accessibleInk(parsed), source: "merchant" };
 }
 
 /**
  * The CSS custom properties that carry a merchant colour. Empty on the
- * vertical fallback (`foreground` null), where the theme's tokens stay.
- * `--ring` follows the accent so focus rings match the buttons they surround.
+ * vertical fallback, where the theme's tokens stay. `--primary` is the raw
+ * colour (fills); `--primary-ink` and `--ring` are the readable shade (text,
+ * borders, focus rings).
  */
-export function brandStyle(accent: string, foreground: string | null): Record<string, string> {
-  if (!foreground) return {};
-  return { "--primary": accent, "--primary-foreground": foreground, "--ring": accent };
+export function brandStyle(brand: StorefrontAccent): Record<string, string> {
+  if (brand.source !== "merchant" || !brand.foreground) return {};
+  return {
+    "--primary": brand.accent,
+    "--primary-foreground": brand.foreground,
+    "--primary-ink": brand.ink,
+    "--ring": brand.ink,
+  };
 }

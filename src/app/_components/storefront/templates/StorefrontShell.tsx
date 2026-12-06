@@ -45,7 +45,8 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
 
   // The merchant's own colour wins when they picked one (with a foreground
   // chosen by contrast); otherwise the vertical's accent, exactly as before.
-  const { accent, foreground } = resolveStorefrontAccent(tenant.primaryColor, verticalAccent);
+  const brand = resolveStorefrontAccent(tenant.primaryColor, verticalAccent);
+  const { accent } = brand;
 
   return (
     // The accent is scoped onto --primary for the whole storefront
@@ -55,7 +56,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
     // and every NEW control would have inherited that bug unless someone
     // remembered to pass accent down. Overriding the token fixes them all at
     // once and keeps future components correct by default.
-    <main className="min-h-screen bg-background" style={{ "--primary": accent, ...brandStyle(accent, foreground) } as React.CSSProperties}>
+    <main className="min-h-screen bg-background" style={{ "--primary": accent, "--primary-ink": brand.ink, ...brandStyle(brand) } as React.CSSProperties}>
       <Hero
         name={tenant.name}
         logoUrl={tenant.logoUrl}
@@ -93,7 +94,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
       )}
 
       <section className="px-4 pb-32 sm:px-6">
-        <h2 className="mb-4 font-display text-xl font-bold text-primary">
+        <h2 className="mb-4 font-display text-xl font-bold text-primary-ink">
           {config.menuHeading}
         </h2>
         {menu.categories.length === 0 ? (

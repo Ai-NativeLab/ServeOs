@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import { getStorefrontMetadata } from "@/server/tenancy/storefront-metadata";
-import { getTenantBySlug } from "@/server/tenancy";
+import { getStorefrontMetadata, PLATFORM_ICONS } from "@/server/tenancy/storefront-metadata";
+import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
 import { ServiceWorkerRegister } from "./sw-register";
 import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
@@ -10,6 +10,7 @@ import "./globals.css";
 const PLATFORM_METADATA: Metadata = {
   title: "ServeOS",
   description: "Restaurant ordering, reservations, and WhatsApp commerce.",
+  icons: PLATFORM_ICONS,
 };
 
 /** A storefront is the merchant's site, so it carries the store's name,
@@ -27,13 +28,13 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // dir/lang ship in the first byte — no client-side flip, no layout reflow.
   // Every other surface is unchanged: no x-locale, so en/ltr as before.
   const locale = h.get("x-locale") === "ar" ? "ar" : "en";
-  // A merchant colour is set on <body style={bodyStyle as React.CSSProperties | undefined}> so it also reaches the storefront pages
+  // A merchant colour is set on <body> so it also reaches the storefront pages
   // outside the template shell (checkout, order status, account). With no
   // merchant colour this is empty and those pages look exactly as before.
   const slug = h.get("x-tenant-slug");
-  const tenant = isStorefront && slug ? await getTenantBySlug(slug) : null;
+  const tenant = isStorefront && slug ? await getRequestTenantBySlug(slug) : null;
   const brand = tenant ? resolveStorefrontAccent(tenant.primaryColor, "") : null;
-  const bodyStyle = brand?.source === "merchant" ? brandStyle(brand.accent, brand.foreground) : undefined;
+  const bodyStyle = brand?.source === "merchant" ? brandStyle(brand) : undefined;
   return (
     <html
       lang={locale}

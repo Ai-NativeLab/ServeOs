@@ -45,7 +45,7 @@ export function StorefrontFooter({
               {branch?.phone && (
                 <a
                   href={`tel:${branch.phone}`}
-                  className="flex items-center gap-1.5 text-sm font-medium text-primary transition-colors hover:text-primary/80"
+                  className="flex items-center gap-1.5 text-sm font-medium text-primary-ink transition-colors hover:text-primary-ink/80"
                 >
                   <Phone className="size-3.5 shrink-0" strokeWidth={1.75} />
                   {branch.phone}
@@ -56,7 +56,7 @@ export function StorefrontFooter({
                   href={whatsappChatLink(whatsappNumber, "")}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 text-sm font-medium text-primary transition-colors hover:text-primary/80"
+                  className="flex items-center gap-1.5 text-sm font-medium text-primary-ink transition-colors hover:text-primary-ink/80"
                 >
                   <MessageCircle className="size-3.5 shrink-0" strokeWidth={1.75} />
                   WhatsApp us

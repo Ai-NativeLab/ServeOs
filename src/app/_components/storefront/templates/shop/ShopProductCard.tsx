@@ -42,7 +42,7 @@ export function ShopProductCard({
         onClick={clickable ? onOpen : undefined}
         disabled={!clickable}
         aria-label={product.nameEn}
-        className="flex flex-1 flex-col text-start outline-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-primary disabled:cursor-default"
+        className="flex flex-1 flex-col text-start outline-none after:absolute after:inset-0 after:rounded-2xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-primary-ink disabled:cursor-default"
       >
         <div className="relative aspect-square w-full">
           {product.imageUrl ? (

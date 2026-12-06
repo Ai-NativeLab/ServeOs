@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { getTenantBySlug, isTenantServable } from "@/server/tenancy";
+import { isTenantServable } from "@/server/tenancy";
+import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { currentCustomer } from "@/server/customers/require-customer";
 import { listCustomerOrders } from "@/server/customers/service";
 import { orderStatusMeta } from "@/lib/order-status";
@@ -20,7 +21,7 @@ export default async function AccountPage() {
       </main>
     );
   }
-  const tenant = await getTenantBySlug(slug);
+  const tenant = await getRequestTenantBySlug(slug);
   if (!tenant || !isTenantServable(tenant)) {
     return <main className="grid min-h-screen place-items-center bg-background p-6 text-sm text-muted-foreground">Not found.</main>;
   }
@@ -52,12 +53,12 @@ export default async function AccountPage() {
         ) : (
           <div className="space-y-8">
             <section>
-              <h2 className="eyebrow mb-3 text-primary">Profile</h2>
+              <h2 className="eyebrow mb-3 text-primary-ink">Profile</h2>
               <ProfileForm name={me.name} phone={me.phone} defaultAddressText={me.defaultAddressText} />
             </section>
 
             <section>
-              <h2 className="eyebrow mb-3 text-primary">Your orders</h2>
+              <h2 className="eyebrow mb-3 text-primary-ink">Your orders</h2>
               <OrderList tenantId={tenant.id} customerId={me.id} />
             </section>
           </div>

@@ -107,7 +107,7 @@ export function RetailProductSheet({
                     <input
                       type="number" min={1} inputMode="numeric" value={dims[f]}
                       onChange={(e) => setDims((d) => ({ ...d, [f]: e.target.value }))}
-                      className="rounded-lg border border-border bg-card px-2.5 py-2 text-sm text-ink outline-none focus:border-primary/60"
+                      className="rounded-lg border border-border bg-card px-2.5 py-2 text-sm text-ink outline-none focus:border-primary-ink/60"
                     />
                   </label>
                 ))}
@@ -131,7 +131,7 @@ export function RetailProductSheet({
                       key={v.id}
                       className={`flex items-center justify-between rounded-xl border px-3.5 py-3 text-sm transition-colors ${
                         !v.inStock ? "cursor-not-allowed opacity-50" : "cursor-pointer"
-                      } ${isSelected ? "border-primary bg-accent/60" : "border-border bg-card hover:border-primary/40"}`}
+                      } ${isSelected ? "border-primary-ink bg-accent/60" : "border-border bg-card hover:border-primary-ink/40"}`}
                     >
                       <span className="flex items-center gap-2.5">
                         <input
@@ -144,7 +144,7 @@ export function RetailProductSheet({
                         />
                         <span className={isSelected ? "font-medium text-ink" : "text-ink"}>{v.nameEn}</span>
                       </span>
-                      <span className={isSelected ? "font-medium text-primary" : "text-muted-foreground"}>
+                      <span className={isSelected ? "font-medium text-primary-ink" : "text-muted-foreground"}>
                         {v.inStock ? formatMoney(v.price, currency) : "Out of stock"}
                       </span>
                     </label>
@@ -158,9 +158,9 @@ export function RetailProductSheet({
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
           <div className="inline-flex items-center gap-1 rounded-full border border-border pl-1 pr-1">
             {/* size-11 (44px) hit area — was a bare glyph with no padding, well under the 44px tap-target minimum */}
-            <button type="button" onClick={() => setQuantity((q) => Math.max(1, q - 1))} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary" aria-label="Decrease quantity">−</button>
+            <button type="button" onClick={() => setQuantity((q) => Math.max(1, q - 1))} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label="Decrease quantity">−</button>
             <span className="w-4 text-center font-display font-semibold text-ink">{quantity}</span>
-            <button type="button" onClick={() => setQuantity((q) => q + 1)} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary" aria-label="Increase quantity">+</button>
+            <button type="button" onClick={() => setQuantity((q) => q + 1)} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label="Increase quantity">+</button>
           </div>
           <Button
             disabled={!canAdd}

@@ -13,6 +13,7 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-ink: var(--primary-ink);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -72,6 +73,11 @@
   --popover-foreground: #3a332c;
   --primary: #f0522b;
   --primary-foreground: #ffffff;
+  /* The brand colour where it is TEXT, a border or a focus ring on the page
+     background. Same as --primary by default; a storefront whose merchant
+     picked a pale colour overrides it with a darkened, readable shade while
+     --primary (fills) stays raw. Set wherever --primary is overridden. */
+  --primary-ink: #f0522b;
   --secondary: #f4ede4;
   --secondary-foreground: #1a0f0a;
   --muted: #f4ede4;

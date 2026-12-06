@@ -79,9 +79,9 @@ export function CartDrawer({
                   )}
                   <div className="mt-2 inline-flex items-center gap-1 rounded-full border border-border">
                     {/* size-11 (44px) hit area — was a bare glyph with no padding, well under the 44px tap-target minimum */}
-                    <button type="button" onClick={() => onSetQuantity(i, l.quantity - 1)} className="grid size-11 place-items-center rounded-full text-base leading-none text-ink transition-colors hover:text-primary" aria-label={`Decrease ${l.nameEn}`}>−</button>
+                    <button type="button" onClick={() => onSetQuantity(i, l.quantity - 1)} className="grid size-11 place-items-center rounded-full text-base leading-none text-ink transition-colors hover:text-primary-ink" aria-label={`Decrease ${l.nameEn}`}>−</button>
                     <span className="w-4 text-center text-sm font-medium text-ink">{l.quantity}</span>
-                    <button type="button" onClick={() => onSetQuantity(i, l.quantity + 1)} className="grid size-11 place-items-center rounded-full text-base leading-none text-ink transition-colors hover:text-primary" aria-label={`Increase ${l.nameEn}`}>+</button>
+                    <button type="button" onClick={() => onSetQuantity(i, l.quantity + 1)} className="grid size-11 place-items-center rounded-full text-base leading-none text-ink transition-colors hover:text-primary-ink" aria-label={`Increase ${l.nameEn}`}>+</button>
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-2">
