@@ -167,6 +167,27 @@ describe("phone verification by one-time code", () => {
     expect((await reload(tenantId, customer.id)).phoneVerifiedAt).toBeNull();
   });
 
+  it("does not verify a new number when the profile is switching numbers at the same moment the old number's code is confirmed", async () => {
+    const { tenantId, customer, mail, provider } = await withPhone("pv-11b");
+    await startPhoneVerification(tenantId, customer.id, { locale: "en", provider });
+    const code = codeIn(mail.sent[0].html);
+
+    // A profile save that has changed the number but not committed yet…
+    let confirming: Promise<unknown> = Promise.resolve();
+    await withTenant(tenantId, async (tx) => {
+      await tx.select().from(customers).where(eq(customers.id, customer.id)).for("update");
+      await tx.update(customers).set({ phone: "01199999999" }).where(eq(customers.id, customer.id));
+      // …while the code for the OLD number is being confirmed.
+      confirming = confirmPhoneVerification(tenantId, customer.id, code);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+
+    expect(await confirming).toEqual({ ok: false, code: "no_code" });
+    const after = await reload(tenantId, customer.id);
+    expect(after.phone).toBe("01199999999");
+    expect(after.phoneVerifiedAt).toBeNull();
+  });
+
   it("does not accept one customer's code for another", async () => {
     const { tenantId, customer, mail, provider } = await withPhone("pv-12");
     const sara = await registerCustomer(tenantId, { name: "Sara", email: "sara@x.com", password: "secret-123", phone: "01112345678" });

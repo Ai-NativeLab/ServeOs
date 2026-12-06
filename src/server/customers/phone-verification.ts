@@ -179,8 +179,11 @@ export async function confirmPhoneVerification(
 ): Promise<ConfirmPhoneVerificationResult> {
   const now = opts.now ?? new Date();
   return withTenant(tenantId, async (tx) => {
+    // The customer row is LOCKED for the whole check. A profile save takes the
+    // same lock, so the number cannot change between "this code is for the
+    // number on file" and "mark the number on file verified".
     const [customer] = await tx.select({ phone: customers.phone }).from(customers)
-      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).limit(1);
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).limit(1).for("update");
     // Row-locked: concurrent guesses at one code are counted one at a time.
     const [live] = await tx.select().from(customerOtpCodes)
       .where(and(eq(customerOtpCodes.customerId, customerId), isNull(customerOtpCodes.consumedAt), gt(customerOtpCodes.expiresAt, now)))
@@ -204,8 +207,15 @@ export async function confirmPhoneVerification(
     }
 
     await tx.update(customerOtpCodes).set({ consumedAt: now }).where(eq(customerOtpCodes.id, live.id));
-    await tx.update(customers).set({ phoneVerifiedAt: now, phoneVerifiedVia: live.channel })
-      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)));
+    // Belt and braces with the lock above: the write itself only lands on a
+    // row that still holds the number the code was issued for.
+    const [marked] = await tx.update(customers).set({ phoneVerifiedAt: now, phoneVerifiedVia: live.channel })
+      .where(and(
+        eq(customers.id, customerId), eq(customers.tenantId, tenantId),
+        sql`customer_phone_key(${customers.phone}) = ${live.destination}`,
+      ))
+      .returning({ id: customers.id });
+    if (!marked) return { ok: false, code: "no_code" } as const;
     await recordAuditEvent(customerAudit(tenantId), {
       action: "customer.phone_verified",
       entityType: "customer",
