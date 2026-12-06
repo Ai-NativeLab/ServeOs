@@ -44,28 +44,42 @@ keeps working. Tests never need the keys — sending goes through the
 `PushProvider` interface (`src/server/order-alerts/provider.ts`) and tests use
 `FakePushProvider`.
 
-### Rotating the keys — and what a wrong key looks like
+### What the push service answers, and what we do
 
-A subscription is tied to the public key it was created with. After a rotation
-the push service answers **401 or 403** for every older subscription (not
-404/410 — those mean the browser itself dropped the subscription). All four
-statuses are treated as "this subscription is dead": the row is deleted the
-first time an order tries to reach it, and staff re-enable push from the bell
-menu. Each 401/403 removal is logged:
+| Status | Meaning | Action |
+|---|---|---|
+| 404, 410 | the browser's subscription no longer exists | the row is deleted |
+| 401, 403 | **our VAPID credentials were rejected** | **nothing is deleted**; one error is logged; no further sends are started in that fan-out |
+| anything else (5xx, timeout) | transient | row kept, failure logged as `[order-alerts] push send failed` |
+
+401/403 never deletes because a mis-deployed `VAPID_PRIVATE_KEY` makes every
+device answer that way: deleting on it would wipe every subscription on the
+next order. Instead the log says what is wrong —
 
 ```
-[order-alerts] push service refused our credentials for a subscription; it was removed. …
+[order-alerts] VAPID credentials rejected by the push service (403). No subscription was removed and the rest of this fan-out was skipped. Check that VAPID_PRIVATE_KEY matches VAPID_PUBLIC_KEY, and VAPID_SUBJECT.
 ```
 
-**A mis-set key is indistinguishable from a rotation.** If `VAPID_PRIVATE_KEY`
-does not match `VAPID_PUBLIC_KEY`, every device answers 401/403 and every
-subscription is removed on the next order. Verify a new pair on one device
-before rolling it out, and treat that log line appearing for every device at
-once as a configuration alarm, not as housekeeping.
+— and fixing the variable restores push with no action from staff. Logs carry
+the tenant, order, push-service **host** and status; the full endpoint is never
+logged, because it is a capability.
 
-Other failures (5xx, timeouts) keep the subscription and are logged as
-`[order-alerts] push send failed` with the tenant, order, push-service **host**
-and status. The full endpoint is never logged — it is a capability.
+### Rotating the keys deliberately
+
+A subscription only ever works with the public key it was created under, so a
+rotation means **every device must subscribe again**. Nothing is wiped:
+
+- Each row records the key it subscribed with (`application_server_key`). After
+  a rotation, rows carrying the old key are **skipped** at send time — not
+  tried, not deleted — so they cannot be mistaken for a credentials failure
+  and cannot hold up devices that have already moved to the new key.
+- **Reconcile-on-load re-subscribes them.** When the dashboard is next opened
+  on such a device, the bell sees that the browser's subscription was made with
+  a different application server key, retires it, and subscribes again under
+  the current key — silently, since notification permission was already
+  granted. The user does nothing.
+- A device that is never reopened simply stays quiet until its session ends,
+  at which point its row is removed like any other (below).
 
 ## How it fits together
 
@@ -103,10 +117,12 @@ same words and the same tag, so the two collapse into one.
 ## Who gets what
 
 - In-app feed and (opt-in) email: `owner` and `manager`.
-- Web push: every **subscribed device** of a user who, **at send time**, is
-  active in that tenant, holds `orders:manage`, and has not switched their
-  alerts off. A subscription whose user is no longer active or no longer holds
-  the permission is **deleted** by the next order, not merely skipped.
+- Web push: every **subscribed device** whose user, **at send time**, is
+  active in that tenant, holds `orders:manage`, has not switched their alerts
+  off, **and whose sign-in on that device is still live** — the session it was
+  subscribed under must still exist and be unexpired. A subscription whose user
+  no longer qualifies, or whose session has ended, is **deleted** by the next
+  order, not merely skipped.
 - Dashboard sound/notification: any signed-in user with `orders:manage`.
 - **The bell's switch is one switch** (`users.order_alerts_enabled`): off stops
   the sound, the notification and push to all of that user's devices. Their
@@ -132,7 +148,11 @@ tenant's orders from reaching another's staff on a shared or re-used browser:
    shows push as on only when the server's row for that endpoint belongs to the
    signed-in user in the signed-in tenant. A row left by anyone else is
    released there and then.
-4. **Eligibility is re-checked on every send** (above).
+4. **Eligibility is re-checked on every send** (above), including the session:
+   a sign-in that expired without a sign-out stops receiving push at the next
+   order, and its row is deleted. If the same user signs in again before any
+   order arrives, opening the dashboard rebinds the device to the new session;
+   otherwise — and for anyone else — the bell shows push as off (rule 3).
 
 A user is capped at 10 devices; an eleventh retires the one subscribed longest
 ago.
@@ -196,7 +216,8 @@ until someone clicks in it; the toast and the browser notification still fire.
 - **Several tabs alert several times.** Each open dashboard tab runs its own
   listener. The browser notification is tagged per order, so those collapse to
   one; the chime plays once per tab.
-- **A session that expires without a sign-out keeps its push** until someone
-  next opens the dashboard in that browser (rule 3) or the user stops
-  qualifying (rule 4). That is deliberate — push exists for the hours the
-  dashboard is closed — but it means "sign out" is the way to hand a device on.
+- **Push lasts as long as the sign-in.** Sessions last 30 days; when one
+  expires, or is ended any other way, the device stops receiving push at the
+  next order and must be re-enabled from the bell after signing in again.
+- **The session check hashes, it does not store.** The table keeps a SHA-256 of
+  the session token; each send matches it against that user's own sessions.
