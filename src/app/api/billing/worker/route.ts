@@ -15,7 +15,8 @@ export const maxDuration = 300;
  * secret closes the route rather than opening it.
  *
  * It only QUEUES emails (the notification outbox); `/api/notifications/worker`
- * sends them. Safe to call twice: every step is idempotent.
+ * sends them. Safe to call twice, or twice at once: each notice is sent once
+ * per (subscription, kind, period) — see `sendNoticeOnce`.
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
@@ -23,5 +24,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   const billing = await runSubscriptionLifecycle();
+  // A subscription that failed is rolled back on its own and retried by the
+  // next run — but it must not pass for a clean run. Non-200 fails the
+  // workflow's `curl --fail-with-body`, which is how anyone finds out.
+  if (billing.errors > 0) {
+    return NextResponse.json(
+      { error: `${billing.errors} subscription(s) failed; see the server log`, billing },
+      { status: 500 },
+    );
+  }
   return NextResponse.json({ billing });
 }

@@ -12,16 +12,22 @@
 # 02:00 UTC is deliberate: the job only QUEUES its emails in the outbox, and the
 # notifications worker that sends them runs from vercel.json at 03:00.
 #
-# Configuration (repo settings, both required; until they exist every run warns
-# and exits 0 so the schedule never paints the repo red):
+# Configuration (repo settings, BOTH REQUIRED — a run without them FAILS):
 #   - variable BILLING_WORKER_URL: the production route, e.g.
 #     https://<prod host>/api/billing/worker
 #   - secret   CRON_SECRET: the same value as the production Vercel env var;
 #     the route only accepts `Authorization: Bearer ${CRON_SECRET}`.
+# Unlike fiscal-worker.yml this does NOT warn-and-pass when they are missing.
+# A billing job that silently never runs means trials that never end and
+# renewals nobody is reminded of — exactly the fault this job exists to fix —
+# so an unconfigured schedule is red until someone configures it.
+#
+# The run also fails when the route answers non-200, which it does if any
+# subscription errored (the body says how many; the rest were still handled).
 #
 # GitHub may delay or drop a scheduled run. That is safe: the job is idempotent
-# (each reminder is recorded on the subscription, each transition is checked
-# against the state machine), and what a tenant is ENTITLED to is decided from
+# (each notice is recorded once per subscription, kind and period, in the same
+# transaction as the status change it announces), and what a tenant is ENTITLED to is decided from
 # the dates at read time, not by this job — a late run delays the email and the
 # status label, never the loss of paid features on the end date.
 name: billing-worker
@@ -50,12 +56,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${BILLING_WORKER_URL:-}" ]; then
-            echo "::warning::repo variable BILLING_WORKER_URL is not set; skipping the subscription lifecycle job"
-            exit 0
+            echo "::error title=billing-worker is not configured::Repository variable BILLING_WORKER_URL is not set. Set it (Settings → Secrets and variables → Actions → Variables) to the production route, e.g. https://<prod host>/api/billing/worker. Until then trials do not end and no renewal reminders are sent."
+            exit 1
           fi
           if [ -z "${CRON_SECRET:-}" ]; then
-            echo "::warning::repo secret CRON_SECRET is not set; skipping the subscription lifecycle job"
-            exit 0
+            echo "::error title=billing-worker is not configured::Repository secret CRON_SECRET is not set. Set it (Settings → Secrets and variables → Actions → Secrets) to the same value as the production CRON_SECRET environment variable. Until then trials do not end and no renewal reminders are sent."
+            exit 1
           fi
           # The header is passed via a file descriptor so the secret never
           # appears in the process list or the log (GitHub also masks it).

@@ -7,7 +7,8 @@ import { NextRequest } from "next/server";
  */
 vi.mock("@/server/subscription/lifecycle", () => ({
   runSubscriptionLifecycle: vi.fn(async () => ({
-    reminders: 2, trialsEnded: 1, freeTrialsCompleted: 0, lapsed: 0, suspended: 0, errors: 0,
+    reminders: 2, trialsEnded: 1, freeTrialsCompleted: 0, lapsed: 0, suspended: 0,
+    planChangesApplied: 0, pausedForVerification: 0, errors: 0,
   })),
 }));
 
@@ -48,5 +49,18 @@ describe("GET /api/billing/worker", () => {
     delete process.env.CRON_SECRET;
     expect((await GET(req("Bearer undefined"))).status).toBe(401);
     expect(runSubscriptionLifecycle).not.toHaveBeenCalled();
+  });
+
+  it("answers 500, with what it did do, when any subscription failed — so the schedule goes red", async () => {
+    vi.mocked(runSubscriptionLifecycle).mockResolvedValueOnce({
+      reminders: 1, trialsEnded: 0, freeTrialsCompleted: 0, lapsed: 0, suspended: 0,
+      planChangesApplied: 0, pausedForVerification: 0, errors: 2,
+    });
+    const res = await GET(req("Bearer cron-secret-value"));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      error: "2 subscription(s) failed; see the server log",
+      billing: expect.objectContaining({ reminders: 1, errors: 2 }),
+    });
   });
 });
