@@ -16,7 +16,7 @@ import { recordSale } from "@/server/pos/record-sale";
 import { issueRefund, type RefundActor } from "@/server/pos/refund";
 import { refundLines, refunds } from "@/server/pos/refund-schema";
 import { getCheckoutPricing, setPricesIncludeVat, setServiceChargeRate } from "@/server/tenancy/settings";
-import { computeCartTotals } from "@/lib/order-totals";
+import { computeCartTotals, computeOrderTotals, computeOrderTotalsAsOlderTills } from "@/lib/order-totals";
 import type { PosCashierContext } from "@/server/pos/require-cashier";
 import {
   etaSubmissions, etaTenantConfig, etaPosCredentials, etaDeviceChains, productTaxCodes,
@@ -2480,5 +2480,83 @@ describe("drainEtaSubmissions — the late window", () => {
     expect(view.overdue).toBe(false);
     expect(view.sideEffects.late).toEqual({ kind: "on-time" });
     expect(await lateNotificationsFor(s.tenantId)).toHaveLength(0);
+  });
+});
+
+/**
+ * A till on a build older than the half-up rounding fix rings — offline — a
+ * total one cent below the server's on an exact half-cent tie, and the replay
+ * stores the TILL's figures (`placeOrder`). ETA must be told the same figures:
+ * the receipt and the return receipt are built from the stored row, so what was
+ * paid, what is declared and what is refunded are one set.
+ */
+describe("a sale replayed from a till that still rounds the old way (#221)", () => {
+  async function replayedOldRoundingSale() {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await seedTaxCode(s.tenantId, s.productId);
+    await seedFiscalConfig(s.tenantId);
+    await seedDeviceCredential(s.tenantId, s.ctx.deviceId);
+    // Egypt's 14% alone never lands on a tie the old float arithmetic got wrong;
+    // a 10% service charge does (0.35 is the first such subtotal).
+    await setServiceChargeRate(s.tenantId, 10);
+    const pricing = await getCheckoutPricing(s.tenantId);
+    const centsApart = (cents: number) =>
+      Math.round((computeOrderTotals(pricing, cents / 100, 0).total - computeOrderTotalsAsOlderTills(pricing, cents / 100, 0).total) * 100);
+    const cents = Array.from({ length: 10_000 }, (_, index) => index + 1).find((candidate) => centsApart(candidate) === 1);
+    if (cents === undefined) throw new Error("no subtotal up to 100.00 on which the two arithmetics are one cent apart");
+    const price = cents / 100;
+    const till = computeOrderTotalsAsOlderTills(pricing, price, 0);
+    const server = computeOrderTotals(pricing, price, 0);
+    await updateProduct(s.tenantId, s.productId, { basePrice: String(price) });
+    const receipt = await recordSale(s.ctx, {
+      clientOrderId: "old-rounding-eta",
+      lines: [{ productId: s.productId, quantity: 1, selectedOptionIds: [] }],
+      expectedTotal: till.total,
+      payments: [{ clientPaymentId: "old-rounding-eta-p", method: "cash", amount: till.total, tenderedAmount: till.total }],
+      replay: {
+        occurredAt: new Date(Date.now() - 60_000),
+        lineSnapshots: [{ productId: s.productId, productNameEn: "Margherita", productNameAr: "مارجريتا", unitPrice: price, quantity: 1, lineTotal: price }],
+      },
+    });
+    return { ...s, receipt, till, server };
+  }
+
+  it("files the e-receipt with the total and the VAT that were actually paid", async () => {
+    const s = await replayedOldRoundingSale();
+    // The premise: the server's own arithmetic is one cent higher, in the VAT.
+    expect(Math.round((s.server.total - s.till.total) * 100)).toBe(1);
+
+    const [row] = await rowsFor(s.tenantId);
+    expect(row.docType).toBe("e_receipt");
+    expect(row.lastError).toBeNull();
+    expect(row.etaUuid).toMatch(/^[0-9a-f]{64}$/);
+    const wire = JSON.parse(await storedWireText(s.tenantId, row.id));
+    expect(wire.totalAmount).toBe(s.till.total);
+    expect(wire.taxTotals).toEqual([{ taxType: "T1", amount: s.till.vatAmount }]);
+    expect(wire.netAmount).toBe(Number((s.till.total - s.till.vatAmount).toFixed(2)));
+  });
+
+  it("reverses exactly those figures on the return receipt of a full refund", async () => {
+    const s = await replayedOldRoundingSale();
+    const refund = await issueRefund(actorFrom(s.ctx), {
+      orderId: s.receipt.orderId, kind: "full", lines: [], payments: [{ method: "cash", amount: s.till.total }],
+      reasonCode: "customer_changed_mind", clientRefundId: "old-rounding-eta-r",
+    });
+    expect(await refundVatAmount(s.tenantId, refund.refundId)).toBe(s.till.vatAmount.toFixed(2));
+
+    const saleRow = (await rowsFor(s.tenantId)).find((row) => row.orderId === s.receipt.orderId && !row.refundId)!;
+    await drainEtaSubmissions({ provider: new FakeEta([accepted202("sub-sale")], [pollValid("LONG-SALE")]), reconcile: false });
+    await makeEligible(s.tenantId, saleRow.id);
+    await drainEtaSubmissions({ provider: new FakeEta([], [pollValid("LONG-SALE")]), reconcile: false });
+    const returnRow = (await rowsFor(s.tenantId)).find((row) => row.refundId === refund.refundId)!;
+    await makeEligible(s.tenantId, returnRow.id);
+    await drainEtaSubmissions({ provider: new FakeEta([accepted202("sub-return")]), reconcile: false });
+
+    const ret = (await rowsFor(s.tenantId)).find((row) => row.refundId === refund.refundId)!;
+    expect(ret.lastError).toBeNull();
+    expect(ret.status).toBe("submitted");
+    expect(Number(ret.requestJson.totalAmount)).toBe(s.till.total);
+    expect(ret.requestJson.taxTotals).toEqual([{ taxType: "T1", amount: s.till.vatAmount }]);
   });
 });

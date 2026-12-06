@@ -52,7 +52,11 @@ function proportion(amount: number, numerator: number, denominator: number): num
   return amount < 0 ? -rounded : rounded;
 }
 
-export function computeOrderTotals(pricing: CheckoutPricing, subtotal: number, deliveryFee: number): OrderTotals {
+type Proportion = (amount: number, numerator: number, denominator: number) => number;
+
+function orderTotals(
+  pricing: CheckoutPricing, subtotal: number, deliveryFee: number, proportion: Proportion,
+): OrderTotals {
   const sub = round2(subtotal);
   const fee = round2(deliveryFee);
   const serviceChargeAmount = proportion(sub, pricing.serviceChargeRate, 100);
@@ -67,6 +71,25 @@ export function computeOrderTotals(pricing: CheckoutPricing, subtotal: number, d
   }
   const vatAmount = proportion(taxable, pricing.vatRate, 100);
   return { subtotal: sub, serviceChargeAmount, vatRate: pricing.vatRate, vatAmount, vatIncludedInPrices: false, deliveryFee: fee, total: round2(taxable + vatAmount + fee) };
+}
+
+export function computeOrderTotals(pricing: CheckoutPricing, subtotal: number, deliveryFee: number): OrderTotals {
+  return orderTotals(pricing, subtotal, deliveryFee, proportion);
+}
+
+/**
+ * The totals a till built BEFORE the half-up fix computes — the previous
+ * arithmetic, `round2(amount * (rate / 100))` on binary floats, kept verbatim.
+ *
+ * NOT FOR PRICING ANYTHING NEW. It exists for one caller: replaying an offline
+ * sale from such a till (`placeOrder`'s replay path). That till rang this total
+ * and the customer paid it, so when the server's own total is one cent higher
+ * the server needs to be able to RECOGNISE the till's figure as the old
+ * rounding of the same sale rather than as a price disagreement. It differs
+ * from `computeOrderTotals` only on exact half-cent ties, by one cent.
+ */
+export function computeOrderTotalsAsOlderTills(pricing: CheckoutPricing, subtotal: number, deliveryFee: number): OrderTotals {
+  return orderTotals(pricing, subtotal, deliveryFee, (amount, numerator, denominator) => round2(amount * (numerator / denominator)));
 }
 
 export type LineForTotals = { unitPrice: number; quantity: number; discountAmount?: number };

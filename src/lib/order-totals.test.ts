@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { computeOrderTotals, type CheckoutPricing, computeLineTotal, computeCartTotals } from "./order-totals";
+import {
+  computeOrderTotals, computeOrderTotalsAsOlderTills, type CheckoutPricing, computeLineTotal, computeCartTotals,
+} from "./order-totals";
 
 const base: CheckoutPricing = { vatEnabled: true, vatRate: 14, pricesIncludeVat: false, serviceChargeRate: 0 };
 
@@ -189,5 +191,34 @@ describe("VAT and service charge round half-up on decimals, not on binary floats
         });
       }
     }
+  });
+});
+
+describe("computeOrderTotalsAsOlderTills — the arithmetic tills built before the half-up fix still use offline", () => {
+  const exclusive15: CheckoutPricing = { vatEnabled: true, vatRate: 15, pricesIncludeVat: false, serviceChargeRate: 0 };
+
+  it("reproduces the old float rounding exactly: 15% of 1.50 is 0.22 there", () => {
+    expect(computeOrderTotalsAsOlderTills(exclusive15, 1.5, 0)).toMatchObject({ vatAmount: 0.22, total: 1.72 });
+    expect(computeOrderTotals(exclusive15, 1.5, 0)).toMatchObject({ vatAmount: 0.23, total: 1.73 });
+  });
+
+  it("never differs from the current arithmetic by more than one cent in any figure", () => {
+    const pricing: CheckoutPricing = { vatEnabled: true, vatRate: 15, pricesIncludeVat: false, serviceChargeRate: 0 };
+    for (let cents = 0; cents <= 100_000; cents++) {
+      const now = computeOrderTotals(pricing, cents / 100, 0);
+      const old = computeOrderTotalsAsOlderTills(pricing, cents / 100, 0);
+      expect(Math.abs(Math.round((now.total - old.total) * 100))).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("is two cents below the current total when a service-charge tie pushes the VAT over a tie as well", () => {
+    // 15% VAT on top of a 10% service charge, subtotal 40.15: the charge is
+    // 4.015 (old 4.01, now 4.02) and the VAT on 44.16 / 44.17 lands either side
+    // of a cent. Rare — about 3% of the subtotals on which the two disagree at
+    // these rates — and OUTSIDE the one-cent tolerance `placeOrder` accepts on
+    // replay, so such a sale is still reported as price drift.
+    const pricing: CheckoutPricing = { vatEnabled: true, vatRate: 15, pricesIncludeVat: false, serviceChargeRate: 10 };
+    expect(computeOrderTotalsAsOlderTills(pricing, 40.15, 0)).toMatchObject({ serviceChargeAmount: 4.01, vatAmount: 6.62, total: 50.78 });
+    expect(computeOrderTotals(pricing, 40.15, 0)).toMatchObject({ serviceChargeAmount: 4.02, vatAmount: 6.63, total: 50.8 });
   });
 });

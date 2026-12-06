@@ -4,7 +4,9 @@ import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
-import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
+import {
+  computeOrderTotals, computeOrderTotalsAsOlderTills, computeLineTotal, type CheckoutPricing, type OrderTotals,
+} from "@/lib/order-totals";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -180,6 +182,32 @@ export function money(n: number): string {
  * as null) rather than trusted; the reference/screenshot are informational only
  * per the manual-payments spec, never authoritative. */
 const sanitizeProofUrl = sanitizeHttpUrl;
+
+/** The most a till's total may differ from the server's and still be the same
+ *  sale rounded by an older build: one cent. */
+const TILL_ROUNDING_TOLERANCE = 0.01;
+
+/**
+ * The till's own figures for a replayed sale, when — and only when — the
+ * difference from the server's is the old rounding and nothing else:
+ *
+ *   - the till's total is not the server's, but within one cent of it; and
+ *   - it is exactly the total the pre-fix arithmetic gives for the SAME
+ *     subtotal, rates and delivery fee.
+ *
+ * The second condition is what "explained by tax or service-charge rounding"
+ * means here. A one-cent difference with any other cause (a price change that
+ * happens to net to a cent, a mistyped total) fails it and is price drift.
+ * Returns `null` in every other case.
+ */
+function tillRoundingTotals(
+  pricing: CheckoutPricing, subtotal: number, deliveryFee: number, tillTotal: number, server: OrderTotals,
+): OrderTotals | null {
+  const gap = Math.abs(tillTotal - server.total);
+  if (gap <= 0.001 || gap > TILL_ROUNDING_TOLERANCE + 0.001) return null;
+  const olderTill = computeOrderTotalsAsOlderTills(pricing, subtotal, deliveryFee);
+  return Math.abs(olderTill.total - tillTotal) <= 0.001 ? olderTill : null;
+}
 
 /**
  * The same deliberately-loose test `@/app/subscribe/enquiry-input` uses, and
@@ -530,7 +558,19 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // discount further reduces that before computeOrderTotals — called
     // exactly once — applies the service charge and VAT to the final base.
     const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
-    const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
+    const serverTotals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
+    // A REPLAYED sale from a till that predates the half-up rounding fix. That
+    // till computed VAT / service charge with the old float arithmetic, offline,
+    // and the customer paid ITS total; on an exact half-cent tie the server's
+    // arithmetic is one cent higher. When the till's total is exactly what the
+    // old arithmetic gives for this same sale, and within a cent of ours, the
+    // till's figures stand — they are what was paid and what is in the drawer —
+    // and are what gets stored, so refunds, fiscal documents and reports all
+    // read one consistent set. Anything else is left to the drift handling below.
+    const tillTotals = input.replay && input.expectedTotal !== undefined
+      ? tillRoundingTotals(pricing, subtotal - orderDiscount, deliveryFee, input.expectedTotal, serverTotals)
+      : null;
+    const totals = tillTotals ?? serverTotals;
 
     // The register must never quietly charge a different amount than the one
     // shown to the customer. A stale cached catalog lands here.
@@ -694,6 +734,29 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // time, and no line snapshot can carry them. Without the totals check
     // below, a mid-outage VAT change is an under- or over-charged order with
     // nothing at all in the audit chain.
+    if (tillTotals) {
+      // Distinct from, and much quieter than, price drift: nothing disagreed
+      // about a price — the same sale was rounded by an older build.
+      await recordAuditEvent(
+        {
+          tenantId, branchId: input.branchId,
+          actorUserId: input.audit?.actorUserId ?? input.cashierUserId ?? null,
+          fingerprint: input.audit?.fingerprint ?? emptyFingerprint(),
+        },
+        {
+          action: "pos.replay.rounding_accepted", entityType: "order", entityId: order.id,
+          summary: `Order #${orderNumber} replayed with the till's rounding (${money(tillTotals.total)}, server ${money(serverTotals.total)})`,
+          metadata: {
+            tillTotal: money(tillTotals.total), serverTotal: money(serverTotals.total),
+            tillVat: money(tillTotals.vatAmount), serverVat: money(serverTotals.vatAmount),
+            tillServiceCharge: money(tillTotals.serviceChargeAmount), serverServiceCharge: money(serverTotals.serviceChargeAmount),
+            catalogVersion: input.replay?.catalogVersion ?? null,
+          },
+          actorType: input.audit?.actorType ?? (input.cashierUserId ? "user" : "customer"),
+        },
+        tx,
+      );
+    }
     const totalDrifted = Boolean(input.replay) && input.expectedTotal !== undefined
       && Math.abs(input.expectedTotal - totals.total) > 0.001;
     if (anyDrift || totalDrifted) {

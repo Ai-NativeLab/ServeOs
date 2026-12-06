@@ -3,8 +3,11 @@ import { and, eq } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { orders, orderItems } from "@/server/ordering/schema";
 import { BranchNotAcceptingOrdersError, OrderValidationError, OutOfStockError, TotalMismatchError } from "@/server/ordering/errors";
-import { getCheckoutPricing } from "@/server/tenancy/settings";
-import { computeCartTotals } from "@/lib/order-totals";
+import { getCheckoutPricing, setServiceChargeRate, setVatRate } from "@/server/tenancy/settings";
+import { computeCartTotals, computeOrderTotals, computeOrderTotalsAsOlderTills } from "@/lib/order-totals";
+import { issueRefund } from "./refund";
+import { refunds } from "./refund-schema";
+import { buildXReport } from "@/server/analytics/pos-reports";
 import { products } from "@/server/catalog/schema";
 import { updateProduct } from "@/server/catalog/service";
 import { updateBranchOrdering } from "@/server/branches/service";
@@ -318,5 +321,125 @@ describe("recordSale — live sales are unaffected by the replay path", () => {
     expect(res.total).toBe(total);
     const written = await withTenant(tenantId, (tx) => tx.select().from(orders));
     expect(written).toHaveLength(1);
+  });
+});
+
+/**
+ * A till on a build older than the half-up rounding fix computes VAT and
+ * service charge with the old float arithmetic, offline, and the customer pays
+ * THAT total. On replay the server's own arithmetic can be one cent higher (only
+ * on an exact half-cent tie). The till's figures stand: they are what was paid
+ * and what is in the drawer.
+ */
+describe("recordSale — replay from a till that still rounds the old way", () => {
+  async function replayOf(
+    s: Awaited<ReturnType<typeof seedPosContext>>, unitPrice: number, tillTotal: number, id: string, occurredAt: Date = past,
+  ) {
+    return recordSale(s.ctx, {
+      clientOrderId: id,
+      lines: [{ productId: s.productId, quantity: 1, selectedOptionIds: [] }],
+      expectedTotal: tillTotal,
+      payments: [{ clientPaymentId: `${id}-p`, method: "cash", amount: tillTotal, tenderedAmount: tillTotal }],
+      replay: {
+        occurredAt,
+        lineSnapshots: [{ productId: s.productId, productNameEn: "Margherita", productNameAr: "مارجريتا", unitPrice, quantity: 1, lineTotal: unitPrice }],
+      },
+    });
+  }
+  const orderOf = async (tenantId: string, orderId: string) =>
+    (await withTenant(tenantId, (tx) => tx.select().from(orders).where(eq(orders.id, orderId))))[0];
+  const eventsOf = async (tenantId: string, orderId: string) =>
+    (await withTenant(tenantId, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.entityId, orderId))))
+      .map((event) => event.action).filter((action) => action.startsWith("pos.replay."));
+
+  it("keeps the till's total at 15% VAT — stored, paid in full, and not reported as price drift", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await updateProduct(s.tenantId, s.productId, { basePrice: "1.5" });
+    // 15% of 1.50: the old till says 0.22 (total 1.72); the server now says 0.23 (1.73).
+    const res = await replayOf(s, 1.5, 1.72, "old-rounding-15");
+
+    expect(res.total).toBe(1.72);
+    expect(res.paymentStatus).toBe("paid");
+    expect(await orderOf(s.tenantId, res.orderId)).toMatchObject({
+      total: "1.72", vatAmount: "0.22", subtotal: "1.50", paymentStatus: "paid",
+    });
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.rounding_accepted"]);
+    const [event] = await withTenant(s.tenantId, (tx) => tx.select().from(auditEvents)
+      .where(and(eq(auditEvents.entityId, res.orderId), eq(auditEvents.action, "pos.replay.rounding_accepted"))));
+    expect(event.metadata).toMatchObject({ tillTotal: "1.72", serverTotal: "1.73" });
+  });
+
+  it("keeps the till's figures when the cent comes from the service charge", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setServiceChargeRate(s.tenantId, 10);
+    const pricing = await getCheckoutPricing(s.tenantId);
+    // The first price at which the two arithmetics disagree for this tenant's rates.
+    let cents = 1;
+    while (computeOrderTotals(pricing, cents / 100, 0).total === computeOrderTotalsAsOlderTills(pricing, cents / 100, 0).total) cents++;
+    const price = cents / 100;
+    const till = computeOrderTotalsAsOlderTills(pricing, price, 0);
+    await updateProduct(s.tenantId, s.productId, { basePrice: String(price) });
+
+    const res = await replayOf(s, price, till.total, "old-rounding-service");
+    expect(res.paymentStatus).toBe("paid");
+    const order = await orderOf(s.tenantId, res.orderId);
+    expect(Number(order.total)).toBe(till.total);
+    expect(Number(order.serviceChargeAmount)).toBe(till.serviceChargeAmount);
+    expect(Number(order.vatAmount)).toBe(till.vatAmount);
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.rounding_accepted"]);
+  });
+
+  it("refunds such a sale in full against the stored figures", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await updateProduct(s.tenantId, s.productId, { basePrice: "1.5" });
+    const res = await replayOf(s, 1.5, 1.72, "old-rounding-refund");
+    const refund = await issueRefund(
+      { tenantId: s.tenantId, branchId: s.branchId, actorUserId: s.ctx.cashierUserId, permissions: [...s.ctx.permissions] },
+      { orderId: res.orderId, kind: "full", lines: [], payments: [{ method: "cash", amount: 1.72 }], reasonCode: "customer_changed_mind", clientRefundId: "old-rounding-r1" },
+    );
+    expect(refund.paymentStatus).toBe("refunded");
+    expect(refund.totalAmount).toBe(1.72);
+    // The VAT taken back is the VAT that was stored for the sale — the till's
+    // 0.22, not the 0.23 the server would have charged.
+    const [stored] = await withTenant(s.tenantId, (tx) => tx.select().from(refunds).where(eq(refunds.id, refund.refundId)));
+    expect(stored).toMatchObject({ totalAmount: "1.72", vatAmount: "0.22" });
+  });
+
+  it("leaves the day's report balanced — sales are what the till took", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await updateProduct(s.tenantId, s.productId, { basePrice: "1.5" });
+    await replayOf(s, 1.5, 1.72, "old-rounding-report", new Date(Date.now() - 1000));
+    const report = await buildXReport(s.ctx);
+    expect(report).toMatchObject({ orderCount: 1, grossSales: 1.72 });
+    expect(report.tenders).toEqual([{ method: "cash", amount: 1.72, count: 1 }]);
+  });
+
+  it("still treats a larger difference as price drift, exactly as before", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await updateProduct(s.tenantId, s.productId, { basePrice: "1.5" });
+    const res = await replayOf(s, 1.5, 1.7, "not-rounding-big");
+    expect(res.total).toBe(1.73);
+    expect(res.paymentStatus).toBe("partially_paid");
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.price_drift"]);
+  });
+
+  it("does not accept a one-cent difference that the old rounding does not explain", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    // 100.00 at 15% is 115.00 in both arithmetics; a till saying 114.99 is not a rounding artefact.
+    const res = await replayOf(s, 100, 114.99, "not-rounding-cent");
+    expect(res.total).toBe(115);
+    expect(res.paymentStatus).toBe("partially_paid");
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.price_drift"]);
   });
 });
