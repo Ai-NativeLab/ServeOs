@@ -1,4 +1,4 @@
-import { eq, and, or, ilike, desc, sql , gte , lte} from "drizzle-orm";
+import { eq, and, or, ilike, desc, sql , gte , lte, gt } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tenants } from "@/server/tenancy/schema";
 import { onboardingApplications } from "@/server/onboarding/schema";
@@ -14,6 +14,7 @@ import { branches } from "@/server/branches/schema";
 import { products } from "@/server/catalog/schema";
 import { orders } from "@/server/ordering/schema";
 import { invoices } from "@/server/billing/schema";
+import { applyPaidInvoice } from "@/server/billing/service";
 
 export async function listPendingApplications() {
   return db
@@ -338,7 +339,19 @@ export async function cancelSubscription(
     "canceled",
     adminUserId,
     "tenant.subscription.canceled",
-  );
+  );  // The paid period ends with the cancellation: close it on the invoice, which
+  // is the history platform MRR is read from.
+  const now = new Date();
+  await db
+    .update(invoices)
+    .set({ periodEnd: now })
+    .where(
+      and(
+        eq(invoices.tenantId, tenantId),
+        eq(invoices.status, "paid"),
+        gt(invoices.periodEnd, now),
+      ),
+    );
 }
 
 export async function forceSubscriptionActive(
@@ -353,33 +366,46 @@ export async function forceSubscriptionActive(
   );
 }
 
+/**
+ * Admin override: the newest open invoice is settled without payment proof.
+ *
+ * A plan invoice then takes the same path a confirmed one does
+ * (`applyPaidInvoice`): the subscription moves onto the invoice's plan for the
+ * invoice's term and the invoice records the period it bought — so a
+ * marked-paid annual invoice is twelve months of service and counts in MRR,
+ * where it used to flip `status` and leave plan, period and revenue untouched.
+ * With no plan invoice to settle, this only forces the status to active.
+ */
 export async function markSubscriptionPaid(
   tenantId: string,
   adminUserId: string,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const [inv] = await tx
+  const settled = await db.transaction(async (tx) => {
+    const [open] = await tx
       .select()
       .from(invoices)
       .where(and(eq(invoices.tenantId, tenantId), eq(invoices.status, "open")))
       .orderBy(desc(invoices.createdAt))
       .limit(1);
-    if (inv) {
-      await tx
-        .update(invoices)
-        .set({
-          status: "paid",
-          method: "admin",
-          markedBy: adminUserId,
-          paidAt: new Date(),
-        })
-        .where(eq(invoices.id, inv.id));
-    }
-    const [sub] = await tx
-      .update(subscriptions)
-      .set({ status: "active" })
-      .where(eq(subscriptions.tenantId, tenantId))
-      .returning();
+    const [inv] = open
+      ? await tx
+          .update(invoices)
+          .set({
+            status: "paid",
+            method: "admin",
+            markedBy: adminUserId,
+            paidAt: new Date(),
+          })
+          .where(eq(invoices.id, open.id))
+          .returning()
+      : [];
+    const [sub] = inv?.planId
+      ? await tx.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId)).limit(1)
+      : await tx
+          .update(subscriptions)
+          .set({ status: "active" })
+          .where(eq(subscriptions.tenantId, tenantId))
+          .returning();
     if (!sub) throw new Error("Subscription not found");
     await tx.insert(auditLogs).values({
       tenantId,
@@ -387,5 +413,10 @@ export async function markSubscriptionPaid(
       action: "tenant.subscription.marked_paid",
       target: sub.id,
     });
+    return inv ?? null;
   });
+  // After the commit, not inside it: activation runs on its own connection and
+  // then stamps this invoice, which would wait forever on a row this
+  // transaction still held.
+  if (settled?.planId) await applyPaidInvoice(settled);
 }

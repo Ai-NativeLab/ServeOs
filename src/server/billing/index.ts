@@ -8,6 +8,7 @@ export {
   type CreatePlanInvoiceOptions,
   submitInvoiceProof,
   confirmInvoice,
+  applyPaidInvoice,
   rejectInvoice,
   listInvoicesPendingVerification,
 } from "./service";

@@ -12,7 +12,7 @@ import { users } from "@/server/auth/schema";
 import {
   getPlatformSignups,
   getTenantsByStatus,
-  getPlatformMrr,
+  getPlatformMrrByCurrency,
   getPlatformMrrTrend,
   getTrialsEndingSoon,
 } from "@/server/analytics/platform";
@@ -35,7 +35,7 @@ export default async function AdminOverview() {
     await Promise.all([
       getTenantsByStatus(),
       getPlatformSignups(30),
-      getPlatformMrr(),
+      getPlatformMrrByCurrency(),
       getPlatformMrrTrend(30),
       getTrialsEndingSoon(7),
       listPendingApplications(),
@@ -78,7 +78,11 @@ export default async function AdminOverview() {
           value={byStatus.find((r) => r.status === "suspended")?.count ?? 0}
         />
         <Stat label="Pending" value={pending.length} />
-        <Stat label="MRR" value={`${mrr.toLocaleString()}`} />
+        {/* Paid, active subscriptions only, normalised to a month — and one
+            figure per currency, because riyals and pounds do not add up. */}
+        {(mrr.length > 0 ? mrr : [{ currency: "EGP", mrr: 0 }]).map((m) => (
+          <Stat key={m.currency} label={`MRR (${m.currency})`} value={m.mrr.toLocaleString()} />
+        ))}
         <Stat label="Trials ≤7d" value={trialsSoon} />
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-6">

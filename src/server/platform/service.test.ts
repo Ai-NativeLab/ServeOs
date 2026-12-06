@@ -24,6 +24,12 @@ import {
   markSubscriptionPaid,
 } from "./service";
 
+import { plans } from "@/server/subscription/schema";
+import { invoices } from "@/server/billing/schema";
+import { createPlanInvoice } from "@/server/billing/service";
+import { getPlatformMrr } from "@/server/analytics/platform";
+import { addTermMonths } from "@/shared/billing-terms";
+
 async function admin() {
   const [a] = await db
     .insert(users)
@@ -241,5 +247,27 @@ describe("platform pagination", () => {
     });
     expect(rows.length).toBe(1);
     expect(total).toBe(2);
+  });
+});
+
+describe("marking a subscription paid from the admin console", () => {
+  it("settles the open invoice for its term: plan, period and MRR all follow", async () => {
+    await seedDefaultPlans();
+    const adminUser = await admin();
+    const { tenantId } = await registerTenant({
+      restaurantName: "Paid Co", slug: "paid-co", country: "EG", ownerName: "O", email: "o@paid.co", password: "x", vertical: "restaurant",
+    });
+    const [pro] = await db.select().from(plans).where(eq(plans.key, "pro")).limit(1);
+    const invoice = await createPlanInvoice(tenantId, pro.id, { term: "annual" });
+
+    await markSubscriptionPaid(tenantId, adminUser.id);
+
+    const [sub] = await db.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId));
+    expect(sub).toMatchObject({ status: "active", planId: pro.id, termMonths: 12 });
+    expect(sub.currentPeriodEnd!.getTime()).toBe(addTermMonths(sub.currentPeriodStart!, 12).getTime());
+    const [paid] = await db.select().from(invoices).where(eq(invoices.id, invoice.id));
+    expect(paid).toMatchObject({ status: "paid", method: "admin", markedBy: adminUser.id });
+    expect(paid.periodEnd!.getTime()).toBe(sub.currentPeriodEnd!.getTime());
+    expect(await getPlatformMrr()).toBeCloseTo(4790 / 12, 2);
   });
 });

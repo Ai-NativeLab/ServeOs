@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, gt, ne } from "drizzle-orm";
 import { db } from "@/db/client";
 import { invoices, type Invoice } from "./schema";
 import { plans, subscriptions } from "@/server/subscription/schema";
@@ -106,6 +106,37 @@ export async function submitInvoiceProof(tenantId: string, invoiceId: string, pr
   return inv;
 }
 
+/**
+ * What a paid invoice sets in motion, for every route to "paid" (proof
+ * confirmed here, or marked paid from the admin console): the subscription is
+ * activated on the invoice's plan for the invoice's term, and the invoice is
+ * stamped with the period it bought.
+ *
+ * Only plan invoices (created via createPlanInvoice) carry a planId. An invoice
+ * raised through the generic BillingProvider interface has no plan to activate
+ * and is returned untouched.
+ */
+export async function applyPaidInvoice(inv: Invoice): Promise<Invoice> {
+  const tenantId = inv.tenantId;
+  if (!inv.planId) return inv;
+  const period = await activateSubscriptionForPlan(tenantId, inv.planId, undefined, { termMonths: inv.termMonths });
+  // An invoice this one supersedes (a plan change mid-term) stops covering the
+  // moment the new period starts; a renewal starts where the old one ends, so
+  // nothing is cut short. Without this an upgrade would count twice in MRR.
+  await db.update(invoices)
+    .set({ periodEnd: period.periodStart })
+    .where(and(
+      eq(invoices.tenantId, tenantId), eq(invoices.status, "paid"),
+      ne(invoices.id, inv.id), gt(invoices.periodEnd, period.periodStart),
+    ));
+  // Stamp the period this payment bought. Platform MRR reads it as history.
+  const [stamped] = await db.update(invoices)
+    .set({ periodStart: period.periodStart, periodEnd: period.periodEnd })
+    .where(eq(invoices.id, inv.id))
+    .returning();
+  return stamped;
+}
+
 /** Admin confirms proof — pending_verification → paid, then activates the subscription onto the invoice's plan. */
 export async function confirmInvoice(tenantId: string, invoiceId: string, adminUserId: string): Promise<Invoice> {
   const [inv] = await db.update(invoices)
@@ -113,17 +144,7 @@ export async function confirmInvoice(tenantId: string, invoiceId: string, adminU
     .where(and(eq(invoices.id, invoiceId), eq(invoices.tenantId, tenantId), eq(invoices.status, "pending_verification")))
     .returning();
   if (!inv) throw new PaymentAlreadyResolvedError();
-  // Only plan invoices (created via createPlanInvoice) carry a planId — activate
-  // the subscription onto it. Invoices created via the generic BillingProvider
-  // interface have no associated plan to activate.
-  if (!inv.planId) return inv;
-  const period = await activateSubscriptionForPlan(tenantId, inv.planId, undefined, { termMonths: inv.termMonths });
-  // Stamp the period this payment bought. Platform MRR reads it as history.
-  const [stamped] = await db.update(invoices)
-    .set({ periodStart: period.periodStart, periodEnd: period.periodEnd })
-    .where(eq(invoices.id, inv.id))
-    .returning();
-  return stamped;
+  return applyPaidInvoice(inv);
 }
 
 /** Admin rejects proof — pending_verification → void. */
