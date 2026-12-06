@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
+import { phoneKey } from "@/lib/phone";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -194,6 +195,87 @@ export async function setTradeApproval(
       tx,
     );
 
+    return updated;
+  });
+}
+
+/**
+ * Staff-only: stop a customer signing in, or let them back in (R7). Disabling
+ * also ends every session the account has, so the lockout is immediate and a
+ * later re-enable does not hand an old browser its access back. Does nothing —
+ * and records nothing — when the customer is already in that state.
+ */
+export async function setCustomerStatus(
+  tenantId: string,
+  customerId: string,
+  status: Customer["status"],
+  audit: AuditActorInput,
+): Promise<Customer> {
+  return withTenant(tenantId, async (tx) => {
+    const [current] = await tx.select().from(customers)
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).limit(1).for("update");
+    if (!current) throw new Error("Customer not found");
+    if (current.status === status) return current;
+
+    const [updated] = await tx.update(customers).set({ status })
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).returning();
+    if (status === "disabled") {
+      await tx.delete(customerSessions).where(eq(customerSessions.customerId, customerId));
+    }
+
+    await recordAuditEvent(
+      { tenantId, actorUserId: audit.actorUserId ?? null, fingerprint: audit.fingerprint },
+      {
+        action: status === "disabled" ? "customer.disabled" : "customer.enabled",
+        entityType: "customer",
+        entityId: customerId,
+        summary: status === "disabled"
+          ? `Customer ${updated.name} disabled; all sessions ended`
+          : `Customer ${updated.name} enabled`,
+        metadata: { roleKey: audit.roleKey ?? null },
+        actorType: audit.actorType ?? "user",
+      },
+      tx,
+    );
+    return updated;
+  });
+}
+
+/**
+ * The customer editing their own details from the storefront. Changing the
+ * phone NUMBER (not merely how it is spelled) clears its verification — the
+ * proof was for the old number. Audited by field name only: the trail records
+ * that the phone changed, never what it changed to.
+ */
+export async function updateCustomerProfile(
+  tenantId: string,
+  customerId: string,
+  input: { name: string; phone: string | null; defaultAddressText: string | null },
+): Promise<Customer> {
+  return withTenant(tenantId, async (tx) => {
+    const [current] = await tx.select().from(customers)
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).limit(1).for("update");
+    if (!current) throw new Error("Customer not found");
+
+    const fields = (["name", "phone", "defaultAddressText"] as const).filter((f) => (current[f] ?? null) !== (input[f] ?? null));
+    if (fields.length === 0) return current;
+    const numberChanged = phoneKey(current.phone) !== phoneKey(input.phone);
+
+    const [updated] = await tx.update(customers)
+      .set({
+        name: input.name, phone: input.phone, defaultAddressText: input.defaultAddressText,
+        ...(numberChanged ? { phoneVerifiedAt: null, phoneVerifiedVia: null } : {}),
+      })
+      .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).returning();
+
+    await recordAuditEvent(auditCtx(tenantId), {
+      action: "customer.profile_updated",
+      entityType: "customer",
+      entityId: customerId,
+      summary: "Customer updated their profile",
+      metadata: { fields },
+      actorType: "customer",
+    }, tx);
     return updated;
   });
 }

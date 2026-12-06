@@ -44,6 +44,13 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/whatsapp/runner.ts",
   "src/server/whatsapp/status-worker.ts",
   "src/server/customers/service.ts",
+  // Customer account recovery and verification (R7). Every entry point emits;
+  // the token primitives in tokens.ts are allowlisted below because they only
+  // ever run on a caller's transaction, beside that caller's event.
+  "src/server/customers/password-reset.ts",
+  "src/server/customers/email-verification.ts",
+  "src/server/customers/phone-verification.ts",
+  "src/server/customers/tokens.ts",
   // Payment receipts (R4). The anonymous upload deliberately emits NOTHING —
   // see its allowlist entries below — and the audit event is written where a
   // receipt becomes part of an order (ordering/service.ts, on placeOrder's tx).
@@ -260,6 +267,14 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // action boundary.
   "service.createCustomerSession": "customer.login emitted by authenticateCustomer",
   "service.invalidateCustomerSession": "customer.logout emitted by the sign-out action",
+  // Customer link-token primitives (R7). Each takes the caller's transaction
+  // and has no meaning on its own: the domain event is the caller's, written
+  // on that same transaction. Listed one by one so that a NEW writer added to
+  // tokens.ts has to be justified rather than inheriting a blanket exemption.
+  "tokens.issueCustomerToken": "customer.password_reset_requested / customer.email_verification_sent emitted by the issuing caller on the same transaction",
+  "tokens.consumeCustomerToken": "customer.password_reset / customer.email_verified emitted by the consuming caller on the same transaction",
+  "tokens.retireCustomerTokens": "bookkeeping beside an issue or a reset, both of which emit on the same transaction",
+  "tokens.discardCustomerToken": "withdraws a link whose email never left; the request itself was already audited when the link was issued",
   // Low-level tenant bootstrap: registration goes through registerTenant, which
   // emits tenant.registered. createTenant is a bare control-table insert used by
   // seeds/tooling with no tenant context to attribute an actor to.
