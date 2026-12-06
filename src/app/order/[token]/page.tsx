@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import { getSaleFiscalStatusByToken } from "@/server/fiscal/read-model";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
+import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
@@ -237,9 +238,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
               {branch?.address && <><br /><span className="text-muted-foreground">{branch.address}</span></>}
             </p>
           )}
-          <p className="mt-2 text-muted-foreground">
-            {t("order.paymentLine", { method: t("paymentMethod.cash"), status: t(`paymentStatus.${order.paymentStatus}` as MessageKey) })}
-          </p>
+          <p className="mt-2 text-muted-foreground">{orderPaymentLine({ t }, order)}</p>
         </section>
 
         {whatsappNumber && (

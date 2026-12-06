@@ -10,8 +10,7 @@ import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
 import { listEnabledOfflineMethods } from "@/server/payments/offline/methods";
 import { listRxProductIds } from "@/server/catalog/service";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
-import { validatePayToDetail } from "@/server/payments/offline/validation";
-import type { OfflineMethodType } from "@/server/payments/offline/types";
+import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
@@ -50,7 +49,7 @@ export default async function CheckoutPage({
     // #174 last AC: a stored row that fails validation is warned about in
     // settings — it must not also be SERVED to customers here.
     listEnabledOfflineMethods(tenant.id).then((ms) =>
-      ms.filter((m) => validatePayToDetail(m.type as OfflineMethodType, m.payToDetail, tenant.country)),
+      ms.filter((m) => isMethodConfigValid(m, tenant.country)),
     ),
     // Signed-in customers get their contact details prefilled (P2, C3) —
     // checkout itself stays guest-shaped either way.
@@ -115,7 +114,9 @@ export default async function CheckoutPage({
           currency={tenant.currency}
           openNow={openState.open && branch.isActive && branch.acceptingOrders}
           slots={slots}
-          methods={offlineMethods.map((m) => ({ type: m.type, label: m.label, payToDetail: m.payToDetail }))}
+          methods={offlineMethods.map((m) => ({
+            type: m.type, label: m.label, payToDetail: m.payToDetail, bankName: m.bankName, accountHolder: m.accountHolder,
+          }))}
           customer={me ? { id: me.id, name: me.name, email: me.email } : null}
           country={tenant.country}
           rxProductIds={rxProductIds}
