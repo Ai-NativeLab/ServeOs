@@ -19,17 +19,19 @@ import { upsertReorderRuleAction, runReorderCheckAction } from "./actions";
 
 export type ReorderItemOption = { id: string; nameEn: string; sku: string | null };
 export type ReorderLocationOption = { id: string; name: string };
+/** A branch the user may act for, with ITS storage locations (#158). */
+export type ReorderBranchOption = { id: string; name: string; locations: ReorderLocationOption[] };
 export type ReorderSupplierOption = { id: string; name: string };
 
 const selectCls = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export function ReorderRuleHeaderActions({
   items,
-  locations,
+  branches,
   suppliers,
 }: {
   items: ReorderItemOption[];
-  locations: ReorderLocationOption[];
+  branches: ReorderBranchOption[];
   suppliers: ReorderSupplierOption[];
 }) {
   const [open, setOpen] = useState(false);
@@ -37,7 +39,20 @@ export function ReorderRuleHeaderActions({
   const [checking, startCheck] = useTransition();
 
   const [itemId, setItemId] = useState(items[0]?.id ?? "");
+  // A rule is for ONE branch and watches one of THAT branch's shelves (#158).
+  // The branch is chosen first; the location list is that branch's, so two
+  // branches' "Kitchen" can never be confused and the server's check — the
+  // location must belong to the chosen branch — cannot be tripped from here.
+  const usableBranches = branches.filter((b) => b.locations.length > 0);
+  const [branchId, setBranchId] = useState(usableBranches[0]?.id ?? "");
+  const branch = usableBranches.find((b) => b.id === branchId) ?? usableBranches[0];
+  const locations = branch?.locations ?? [];
   const [locationId, setLocationId] = useState(locations[0]?.id ?? "");
+
+  function onBranchChange(nextBranchId: string) {
+    setBranchId(nextBranchId);
+    setLocationId(usableBranches.find((b) => b.id === nextBranchId)?.locations[0]?.id ?? "");
+  }
   const [reorderPoint, setReorderPoint] = useState("5");
   const [reorderQty, setReorderQty] = useState("10");
   const [preferredSupplierId, setPreferredSupplierId] = useState("");
@@ -46,13 +61,17 @@ export function ReorderRuleHeaderActions({
     setOpen(nextOpen);
     if (nextOpen) {
       if (items.length > 0) setItemId(items[0].id);
-      if (locations.length > 0) setLocationId(locations[0].id);
+      const first = usableBranches[0];
+      if (first) {
+        setBranchId(first.id);
+        setLocationId(first.locations[0].id);
+      }
     }
   }
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!itemId || !locationId) {
+    if (!itemId || !branch || !locationId) {
       toast.error("Item and Location are required");
       return;
     }
@@ -69,6 +88,7 @@ export function ReorderRuleHeaderActions({
 
     startTransition(async () => {
       const res = await upsertReorderRuleAction({
+        branchId: branch.id,
         itemId,
         locationId,
         reorderPoint: point,
@@ -113,7 +133,7 @@ export function ReorderRuleHeaderActions({
 
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogTrigger asChild>
-          <Button size="sm" disabled={items.length === 0 || locations.length === 0}>
+          <Button size="sm" disabled={items.length === 0 || usableBranches.length === 0}>
             <Plus className="size-4 mr-1.5" /> Add rule
           </Button>
         </DialogTrigger>
@@ -144,6 +164,25 @@ export function ReorderRuleHeaderActions({
                 </select>
               </div>
 
+              {usableBranches.length > 1 && (
+                <div className="space-y-1.5">
+                  <Label htmlFor="rule-branch">Branch</Label>
+                  <select
+                    id="rule-branch"
+                    value={branch?.id ?? ""}
+                    onChange={(e) => onBranchChange(e.target.value)}
+                    required
+                    className={selectCls}
+                  >
+                    {usableBranches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <Label htmlFor="rule-location">Storage location</Label>
                 <select
@@ -155,7 +194,7 @@ export function ReorderRuleHeaderActions({
                 >
                   {locations.map((loc) => (
                     <option key={loc.id} value={loc.id}>
-                      {loc.name}
+                      {usableBranches.length > 1 && branch ? `${loc.name} (${branch.name})` : loc.name}
                     </option>
                   ))}
                 </select>

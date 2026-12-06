@@ -34,7 +34,10 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({ error: "reorderQty must be a positive finite number" }, { status: 400 });
   }
   try {
-    await upsertReorderRule(await resolvePurchasingActor(ctx), {
+    // `branchId` says which branch the rule is for; it must be one the caller
+    // may act for, and the location one of that branch's. Absent: the first branch.
+    const branchId = typeof body.branchId === "string" && body.branchId ? body.branchId : undefined;
+    await upsertReorderRule(await resolvePurchasingActor(ctx, branchId), {
       itemId: body.itemId,
       locationId: body.locationId,
       reorderPoint,

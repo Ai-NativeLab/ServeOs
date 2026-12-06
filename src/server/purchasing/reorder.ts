@@ -4,7 +4,7 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { requireCapability } from "@/server/verticals/registry";
 import type { UnitOfMeasure } from "@/server/catalog/uom";
-import { qty } from "@/server/inventory/uom";
+import { qty, roundQty, toBase, assertInventoryUom } from "@/server/inventory/uom";
 import { money } from "@/server/ordering/service";
 import { unitRate } from "./amounts";
 import { notify } from "@/server/notifications/service";
@@ -15,6 +15,9 @@ import { reorderRules } from "./reorder-schema";
 import type { PurchasingActor } from "./suppliers";
 import { InvalidPoInputError } from "./errors";
 import { lockPoNumbering } from "./locking";
+import { branches } from "@/server/branches/schema";
+import type { RoleKey } from "@/server/rbac/permissions";
+import { listActingBranches } from "./acting-branches";
 
 function auditCtx(actor: PurchasingActor) {
   return {
@@ -66,9 +69,12 @@ export async function upsertReorderRule(actor: PurchasingActor, input: ReorderRu
     if (!item) throw new InvalidPoInputError(`itemId ${input.itemId} is not an item of this tenant`);
     const [loc] = await tx.select().from(storageLocations).where(eq(storageLocations.id, input.locationId));
     if (!loc) throw new InvalidPoInputError(`locationId ${input.locationId} is not a location of this tenant`);
-    // A rule belongs to the branch its shelf is in (#158). The rules form used
-    // to list every branch's locations unlabelled, so a rule could be bound to
-    // a shelf in a branch the buyer was not acting for.
+    // A rule belongs to the branch its shelf is in (#158). `actor.branchId` is
+    // the branch the rule is being set up FOR — chosen in the form and already
+    // checked against the branches the user may act for (resolvePurchasingActor)
+    // — so the location must be one of that branch's. The rules form used to
+    // list every branch's locations unlabelled, so a rule could be bound to a
+    // shelf in a branch the buyer was not acting for.
     if (loc.branchId !== actor.branchId) {
       throw new InvalidPoInputError(`locationId ${input.locationId} belongs to another branch`);
     }
@@ -124,14 +130,19 @@ export type ReorderRun = { triggered: number; draftsCreated: number };
  *    `postReceipt` credits the stock there (#158) — so receiving the PO is what
  *    lifts the on-hand the rule is watching. The draft is for the branch that
  *    location belongs to, never simply the actor's.
- *  - A rule whose replenishment is already ON ORDER — a `sent` PO, not yet
- *    delivered, holding the same item for the same location — does not draft
- *    again. Only an open draft used to suppress a new one, so once a PO was
- *    sent the next sweep drafted it afresh, every day until delivery.
- *    Deliberately NOT extended to `partially_received`: a sent PO that never
- *    arrives can be cancelled, which frees the rule, but ./status.ts has no way
- *    to close a part-delivered PO short — counting its remainder as on order
- *    would let a supplier who never ships the rest silence the rule for good.
+ *  - What is already ON ORDER counts (#158). For each rule the sweep adds up
+ *    the OUTSTANDING quantity — ordered less received, in the item's base unit
+ *    — on every `sent` and `partially_received` PO holding that item for that
+ *    location. A rule drafts only while on-hand PLUS on-order is still at or
+ *    below its point, and then only for the shortfall: `reorderQty` less what
+ *    is on order. So a PO on its way stops the next sweep drafting the same
+ *    purchase again, and so does a short delivery (3 of 20 arrived, 17 owed):
+ *    only an open draft used to count, then only an undelivered `sent` PO.
+ *    KNOWN CONSEQUENCE: ./status.ts has no way to close a part-delivered PO
+ *    short, so a supplier who never ships the remainder keeps that remainder
+ *    "on order" indefinitely. The rule still ALERTS every day (the alert is on
+ *    on-hand alone) and still drafts once shelf + remainder falls to the point;
+ *    freeing it entirely needs a "close short" transition, which is not here.
  *  - Overlapping sweeps are serialized by `FOR UPDATE` on the reorder_rules rows
  *    themselves, taken with the debounce read. A rival run blocks there, and
  *    under READ COMMITTED re-reads the winner's committed `lastAlertedAt` when
@@ -316,26 +327,64 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
           if (Number.isFinite(amount) && amount >= 0) priorFromLines += amount;
         }
       }
-      // Already ON ORDER for this location: a `sent` PO, nothing delivered yet
-      // (#158). Only an open draft used to count, so a PO that had been sent
-      // left the rule free to draft the same purchase again on every sweep
-      // until the van arrived. `sent` only — see the docstring for why a
-      // part-delivered PO must not count. Read AFTER the draft lookup above on
-      // purpose: a draft being sent concurrently makes that `FOR UPDATE` wait
-      // for the send to commit, and this then sees it as sent. A plain read —
-      // it takes no lock, so THE RULE in ./locking.ts is intact.
-      const inbound = await tx.select({ itemId: purchaseOrderLines.itemId })
+      // Already ON ORDER for this location (#158): what `sent` and
+      // `partially_received` POs still owe, per item, in the item's base unit.
+      // Only an open draft used to count, so a sent PO left the rule free to
+      // draft the same purchase again on every sweep until the van arrived —
+      // and a short delivery did the same for the part still owed. Read AFTER
+      // the draft lookup above on purpose: a draft being sent concurrently
+      // makes that `FOR UPDATE` wait for the send to commit, and this then sees
+      // it as sent. A plain read — it takes no lock, so THE RULE in
+      // ./locking.ts is intact.
+      const inbound = await tx.select({
+        itemId: purchaseOrderLines.itemId, uom: purchaseOrderLines.uom,
+        qtyOrdered: purchaseOrderLines.qtyOrdered, qtyReceived: purchaseOrderLines.qtyReceived,
+      })
         .from(purchaseOrderLines)
         .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseOrderLines.poId))
         .where(and(
           eq(purchaseOrders.branchId, branchId),
           receivedHere,
-          eq(purchaseOrders.status, "sent"),
+          inArray(purchaseOrders.status, ["sent", "partially_received"]),
           inArray(purchaseOrderLines.itemId, group.map((r) => r.itemId)),
         ));
-      const onOrderItemIds = new Set(inbound.map((l) => l.itemId));
+      const onOrder = new Map<string, number>();
+      for (const l of inbound) {
+        const outstanding = Number(l.qtyOrdered) - Number(l.qtyReceived);
+        if (!(Number.isFinite(outstanding) && outstanding > 0)) continue; // delivered in full, or over
+        const item = itemById.get(l.itemId);
+        let inBase = outstanding;
+        try {
+          // A hand-drafted line may be in another unit — 20,000 g of a kg item,
+          // or the item's own purchase unit (a 24-can case) — while the rule's
+          // quantities are in the base unit. Converted exactly as `postReceipt`
+          // converts the delivery, so "on order" and "received" agree.
+          if (item) {
+            const uom = assertInventoryUom(l.uom);
+            const baseUom = assertInventoryUom(item.baseUom);
+            inBase = toBase(outstanding, uom, { ...item, baseUom }, uom === item.purchaseUom ? "purchase" : undefined);
+          }
+        } catch {
+          // A line whose unit cannot reach the item's base unit predates the
+          // check that now refuses one. Count it as stated rather than not at
+          // all: under-counting what is on order is what drafts duplicates.
+        }
+        onOrder.set(l.itemId, roundQty((onOrder.get(l.itemId) ?? 0) + inBase));
+      }
 
-      const pending = group.filter((r) => !coveredItemIds.has(r.itemId) && !onOrderItemIds.has(r.itemId));
+      // What each rule still needs drafted. Nothing while shelf + on-order is
+      // above the point; otherwise the shortfall beyond what is on order.
+      const shortfall = new Map<string, number>();
+      for (const r of group) {
+        if (coveredItemIds.has(r.itemId)) continue; // merged into the open draft already
+        const coming = onOrder.get(r.itemId) ?? 0;
+        const shelf = onHand.get(`${r.itemId}:${r.locationId}`) ?? 0;
+        if (shelf + coming > Number(r.reorderPoint)) continue;
+        const need = roundQty(Number(r.reorderQty) - coming);
+        if (need > 0) shortfall.set(r.itemId, need);
+      }
+
+      const pending = group.filter((r) => shortfall.has(r.itemId));
       if (pending.length === 0) continue;
 
       const groupItemIds = pending.map((r) => r.itemId);
@@ -367,8 +416,9 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
       let added = 0;
       const lines = pending.map((r) => {
         const cost = costByItem.get(r.itemId) ?? 0;
-        added += Number(r.reorderQty) * cost;
-        return { itemId: r.itemId, qtyOrdered: Number(r.reorderQty), uom: itemById.get(r.itemId)?.baseUom ?? "each", unitCost: cost };
+        const qtyOrdered = shortfall.get(r.itemId)!;
+        added += qtyOrdered * cost;
+        return { itemId: r.itemId, qtyOrdered, uom: itemById.get(r.itemId)?.baseUom ?? "each", unitCost: cost };
       });
 
       plans.push({ supplierId, locationId, branchId, open: open ?? null, lines, added, priorFromLines });
@@ -473,6 +523,9 @@ export type ReorderRuleWithDetails = {
   itemNameEn: string | null;
   locationId: string;
   locationName: string | null;
+  /** The branch the rule's location is in — two branches can each have a "Kitchen". */
+  branchId: string | null;
+  branchName: string | null;
   reorderPoint: string;
   reorderQty: string;
   preferredSupplierId: string | null;
@@ -489,11 +542,14 @@ export async function listReorderRules(tenantId: string): Promise<ReorderRuleWit
         rule: reorderRules,
         itemNameEn: inventoryItems.nameEn,
         locationName: storageLocations.name,
+        branchId: storageLocations.branchId,
+        branchName: branches.name,
         preferredSupplierName: suppliers.name,
       })
       .from(reorderRules)
       .leftJoin(inventoryItems, eq(inventoryItems.id, reorderRules.itemId))
       .leftJoin(storageLocations, eq(storageLocations.id, reorderRules.locationId))
+      .leftJoin(branches, eq(branches.id, storageLocations.branchId))
       .leftJoin(suppliers, eq(suppliers.id, reorderRules.preferredSupplierId))
       .orderBy(asc(inventoryItems.nameEn));
 
@@ -501,7 +557,32 @@ export async function listReorderRules(tenantId: string): Promise<ReorderRuleWit
       ...r.rule,
       itemNameEn: r.itemNameEn,
       locationName: r.locationName,
+      branchId: r.branchId,
+      branchName: r.branchName,
       preferredSupplierName: r.preferredSupplierName,
     }));
   });
+}
+
+export type ReorderBranchChoice = { id: string; name: string; locations: { id: string; name: string }[] };
+
+/**
+ * What the reorder-rule form offers (#158): the branches this user may act for
+ * (`listActingBranches`), each with ITS active storage locations. Grouped by
+ * branch because a location name alone does not identify a shelf — every
+ * branch has a "Kitchen" — and because `upsertReorderRule` requires the
+ * location to belong to the branch the rule is for.
+ */
+export async function listReorderLocationChoices(tenantId: string, roleKeys: RoleKey[]): Promise<ReorderBranchChoice[]> {
+  const acting = await listActingBranches(tenantId, roleKeys);
+  if (acting.length === 0) return [];
+  const locations = await withTenant(tenantId, (tx) =>
+    tx.select({ id: storageLocations.id, name: storageLocations.name, branchId: storageLocations.branchId })
+      .from(storageLocations)
+      .where(and(inArray(storageLocations.branchId, acting.map((b) => b.id)), eq(storageLocations.isActive, true)))
+      .orderBy(asc(storageLocations.name)));
+  return acting.map((b) => ({
+    ...b,
+    locations: locations.filter((l) => l.branchId === b.id).map((l) => ({ id: l.id, name: l.name })),
+  }));
 }

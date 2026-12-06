@@ -3,14 +3,14 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { users } from "@/server/auth/schema";
-import { createBranch } from "@/server/branches/service";
+import { createBranch, deleteBranch } from "@/server/branches/service";
 import { seedInventoryTenant, seedItem, seedLocation } from "@/server/inventory/test-helpers";
 import { inventoryLots } from "@/server/inventory/schema";
 import { purchaseOrders, purchaseOrderLines } from "./schema";
 import type { PurchasingActor } from "./suppliers";
 import { createSupplier, upsertSupplierItem } from "./suppliers";
 import { reorderRules } from "./reorder-schema";
-import { upsertReorderRule, checkReorder } from "./reorder";
+import { upsertReorderRule, checkReorder, listReorderRules, listReorderLocationChoices } from "./reorder";
 import { createDraftPo, cancelPurchaseOrder } from "./service";
 import { sendPurchaseOrder } from "./send";
 import { postReceipt } from "./receiving";
@@ -112,10 +112,26 @@ describe("a reorder rule off Back of House is fulfilled where it watches (#158)"
     expect(await checkReorder(actor)).toEqual({ triggered: 1, draftsCreated: 1 });
   });
 
-  // The status machine has no way to close a part-delivered PO short, so its
-  // remainder must NOT count as on order: a supplier who never ships the rest
-  // would otherwise silence the rule for good.
-  it("is not blocked by a part-delivered PO that leaves the shelf under its point", async () => {
+  // Review of #158: a part-delivered PO's remainder IS on order. Leaving it out
+  // meant a short delivery (3 of 20) drafted another 20 the next day while 17
+  // were still on their way.
+  it("counts what a part-delivered PO still owes as on order — 3 of 20 arrived, nothing more is drafted", async () => {
+    const { tenantId, actor, supplierId, itemId, kitchen } = await seedContext();
+    await upsertReorderRule(actor, { itemId, locationId: kitchen, reorderPoint: 5, reorderQty: 20, preferredSupplierId: supplierId });
+    await checkReorder(actor);
+    const [po] = await allPos(tenantId);
+    await sendPurchaseOrder(actor, po!.id);
+    expect((await receive(actor, po!.id, 3)).status).toBe("partially_received");
+    expect(await onHand(tenantId, itemId)).toEqual({ [kitchen]: 3 });
+
+    // Still under its point, so it still alerts — but 3 on the shelf plus 17
+    // on their way is well above it.
+    await aDayLater(tenantId);
+    expect(await checkReorder(actor)).toEqual({ triggered: 1, draftsCreated: 0 });
+    expect(await allPos(tenantId)).toHaveLength(1);
+  });
+
+  it("does not draft again while the shelf plus what is still owed is above the point", async () => {
     const { tenantId, actor, supplierId, itemId, kitchen } = await seedContext();
     await upsertReorderRule(actor, { itemId, locationId: kitchen, reorderPoint: 15, reorderQty: 20, preferredSupplierId: supplierId });
     await checkReorder(actor);
@@ -125,7 +141,62 @@ describe("a reorder rule off Back of House is fulfilled where it watches (#158)"
     expect(await onHand(tenantId, itemId)).toEqual({ [kitchen]: 8 });
 
     await aDayLater(tenantId);
+    expect(await checkReorder(actor)).toEqual({ triggered: 1, draftsCreated: 0 });
+    expect(await allPos(tenantId)).toHaveLength(1);
+  });
+
+  it("reorders only the shortfall beyond what is on order", async () => {
+    const { tenantId, actor, supplierId, itemId, kitchen } = await seedContext();
+    await upsertReorderRule(actor, { itemId, locationId: kitchen, reorderPoint: 5, reorderQty: 20, preferredSupplierId: supplierId });
+    await checkReorder(actor);
+    const [first] = await allPos(tenantId);
+    await sendPurchaseOrder(actor, first!.id);
+    await receive(actor, first!.id, 18); // 2 kg still owed
+    // The kitchen uses all 18.
+    await withTenant(tenantId, (tx) => tx.update(inventoryLots).set({ qtyRemaining: "0" }).where(eq(inventoryLots.itemId, itemId)));
+
+    // Empty shelf + 2 on order = 2, at or below the point of 5: reorder — but
+    // only the 18 that the 2 still coming do not cover.
+    await aDayLater(tenantId);
     expect(await checkReorder(actor)).toEqual({ triggered: 1, draftsCreated: 1 });
+    const pos = await allPos(tenantId);
+    expect(pos.map((p) => p.status)).toEqual(["partially_received", "draft"]);
+    const lines = await withTenant(tenantId, (tx) =>
+      tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, pos[1]!.id)));
+    expect(lines.map((l) => [l.itemId, Number(l.qtyOrdered)])).toEqual([[itemId, 18]]);
+    expect(pos[1]!.total).toBe("225.00"); // 18 × 12.50
+  });
+
+  it("measures a sent PO by its quantity too: a small one on its way leaves the rest to be drafted", async () => {
+    const { tenantId, branchId, actor, supplierId, itemId, backOfHouse } = await seedContext();
+    // The buyer's own order for 4 kg, by hand, already sent.
+    const { poId } = await createDraftPo(actor, {
+      supplierId, branchId, lines: [{ itemId, qtyOrdered: 4, uom: "kg", unitCost: 12.5 }],
+    });
+    await sendPurchaseOrder(actor, poId);
+    await upsertReorderRule(actor, { itemId, locationId: backOfHouse, reorderPoint: 5, reorderQty: 20, preferredSupplierId: supplierId });
+
+    expect(await checkReorder(actor)).toEqual({ triggered: 1, draftsCreated: 1 });
+    const pos = await allPos(tenantId);
+    const lines = await withTenant(tenantId, (tx) =>
+      tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, pos[1]!.id)));
+    expect(lines.map((l) => Number(l.qtyOrdered))).toEqual([16]);
+  });
+
+  it("compares in the item's base unit: 4,000 g on order is 4 kg of a 20 kg rule", async () => {
+    const { tenantId, branchId, actor, supplierId, itemId, backOfHouse } = await seedContext();
+    const { poId } = await createDraftPo(actor, {
+      supplierId, branchId, lines: [{ itemId, qtyOrdered: 4000, uom: "g", unitCost: 0.0125 }],
+    });
+    await sendPurchaseOrder(actor, poId);
+    await upsertReorderRule(actor, { itemId, locationId: backOfHouse, reorderPoint: 5, reorderQty: 20, preferredSupplierId: supplierId });
+
+    // Read as 4000 of the base unit it would cover the rule a hundred times over.
+    expect(await checkReorder(actor)).toEqual({ triggered: 1, draftsCreated: 1 });
+    const pos = await allPos(tenantId);
+    const lines = await withTenant(tenantId, (tx) =>
+      tx.select().from(purchaseOrderLines).where(eq(purchaseOrderLines.poId, pos[1]!.id)));
+    expect(lines.map((l) => [Number(l.qtyOrdered), l.uom])).toEqual([[16, "kg"]]);
   });
 
   it("drafts one PO per receiving location, and each is credited to its own shelf", async () => {
@@ -201,3 +272,31 @@ describe("a reorder rule belongs to the branch its location is in (#158)", () =>
     expect(await onHand(tenantId, itemId)).toEqual({ [theirKitchen]: 20 });
   });
 });
+
+describe("the branches and locations a reorder rule may be put on (#158)", () => {
+  it("groups each branch's active locations under that branch, so two Kitchens are told apart", async () => {
+    const { tenantId, branchId, kitchen, backOfHouse } = await seedContext();
+    const second = await createBranch(tenantId, { name: "Second" });
+    const theirKitchen = await seedLocation(tenantId, second.id, "kitchen");
+    const closed = await createBranch(tenantId, { name: "Closed" });
+    await seedLocation(tenantId, closed.id, "kitchen");
+    await deleteBranch(tenantId, closed.id);
+
+    const choices = await listReorderLocationChoices(tenantId, ["owner"]);
+    expect(choices.map((b) => b.id)).toEqual([branchId, second.id]);
+    expect(choices[0]!.locations.map((l) => l.id).sort()).toEqual([kitchen, backOfHouse].sort());
+    expect(choices[1]).toMatchObject({ name: "Second", locations: [{ id: theirKitchen }] });
+    expect(await listReorderLocationChoices(tenantId, ["staff"])).toEqual([]);
+  });
+
+  it("names the branch beside the location in the rules list", async () => {
+    const { tenantId, actor, supplierId, itemId } = await seedContext();
+    const second = await createBranch(tenantId, { name: "Second" });
+    const theirKitchen = await seedLocation(tenantId, second.id, "kitchen");
+    await upsertReorderRule({ ...actor, branchId: second.id }, {
+      itemId, locationId: theirKitchen, reorderPoint: 5, reorderQty: 20, preferredSupplierId: supplierId,
+    });
+    expect(await listReorderRules(tenantId)).toMatchObject([{ locationId: theirKitchen, branchId: second.id, branchName: "Second" }]);
+  });
+});
+

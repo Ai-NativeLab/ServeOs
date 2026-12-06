@@ -82,6 +82,8 @@ Query: `productId` (required), `variantId?`. **200** `{ ok: true }`.
 #### GET /api/inventory/reorder-rules — `purchasing:manage`
 Returns `{ rules }`.
 #### PUT /api/inventory/reorder-rules — `purchasing:manage`
-Body: `{ itemId, locationId, reorderPoint ≥ 0, reorderQty > 0, preferredSupplierId? }`. **201** `{ ok: true }`.
+Body: `{ branchId?, itemId, locationId, reorderPoint ≥ 0, reorderQty > 0, preferredSupplierId? }`. **201** `{ ok: true }`. `branchId` is the branch the rule is for — one of the caller's active branches; omitted, the tenant's first branch. `locationId` must be a location of that branch; anything else is **400**.
+
+Each rule in `GET` carries `branchId` / `branchName` (the branch its location is in).
 #### POST /api/inventory/reorder/check — `purchasing:manage`
-Runs the reorder sweep now (the same function `.github/workflows/reorder-check.yml` runs daily via `scripts/reorder-check.ts`). Returns the run result.
+Runs the reorder sweep now (the same function `.github/workflows/reorder-check.yml` runs daily via `scripts/reorder-check.ts`). Returns the run result. A rule drafts only while on-hand plus what `sent` and `partially_received` POs still owe for that item and location is at or below its point, and then only for `reorderQty` less that outstanding quantity.
