@@ -8,7 +8,7 @@ import { PushSubscriptionGoneError } from "./provider";
 
 const vapid = { publicKey: "pub", privateKey: "priv", subject: "mailto:ops@x.com" };
 const target = { endpoint: "https://push.example/d", p256dh: "p", auth: "a" };
-const message = { title: "New order #7", body: "Ahmed · Pickup · 114.00", url: "/dashboard/orders/abc", tag: "order-abc" };
+const message = { title: "New order #7", body: "Pickup · 114.00", url: "/dashboard/orders/abc", tag: "order-abc" };
 
 describe("WebPushProvider", () => {
   // Braces matter: mockReset() returns the mock, and a function returned from
@@ -26,11 +26,13 @@ describe("WebPushProvider", () => {
     expect(options.timeout).toBeGreaterThan(0);
   });
 
-  it.each([404, 410])("reports a %i from the push service as a subscription that is gone", async (statusCode) => {
+  it.each([401, 403, 404, 410])("reports a %i from the push service as a subscription that is gone, keeping the status", async (statusCode) => {
     sendNotification.mockImplementation(async () => {
       throw Object.assign(new Error("Received unexpected response code"), { statusCode });
     });
-    await expect(new WebPushProvider(vapid).send(target, message)).rejects.toBeInstanceOf(PushSubscriptionGoneError);
+    const failure = await new WebPushProvider(vapid).send(target, message).catch((e) => e);
+    expect(failure).toBeInstanceOf(PushSubscriptionGoneError);
+    expect(failure.statusCode).toBe(statusCode);
   });
 
   it("passes any other failure through untouched, so the subscription is kept", async () => {

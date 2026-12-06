@@ -5,15 +5,29 @@ export type PushMessage = { title: string; body: string; url: string; tag: strin
 
 export type PushTarget = { endpoint: string; p256dh: string; auth: string };
 
-/** The push service answered 404/410: this browser's subscription no longer
- *  exists (uninstalled, permission revoked, expired). The row is dead weight
- *  and the caller deletes it. Any other failure is treated as transient. */
+/**
+ * The push service will never deliver to this subscription again, and the row
+ * should be deleted:
+ *
+ *  - 404 / 410 — the subscription no longer exists (browser data cleared,
+ *    permission revoked, expired).
+ *  - 401 / 403 — the push service refuses OUR credentials for it. That is what
+ *    a subscription made under a previous VAPID key answers after the key pair
+ *    is rotated, and it does not heal: the browser must subscribe again.
+ *
+ * `statusCode` is kept so the caller can tell the two apart in its log — a
+ * 401/403 on EVERY device is the signature of a wrong VAPID key, not of dead
+ * devices. Any other failure is treated as transient and the row is kept.
+ */
 export class PushSubscriptionGoneError extends Error {
-  constructor() {
-    super("push subscription is gone");
+  constructor(public readonly statusCode: number) {
+    super(`push subscription is gone (${statusCode})`);
     this.name = "PushSubscriptionGoneError";
   }
 }
+
+/** The statuses that mean "delete this subscription". */
+export const GONE_STATUSES: readonly number[] = [401, 403, 404, 410];
 
 /** Shaped like EmailProvider (src/server/email/provider.ts): a tiny interface,
  *  one concrete implementation behind it, a fake for tests. */

@@ -4,7 +4,7 @@ import {
 } from "./order-alerts";
 
 const order = (id: string, n = 1): AlertOrder => ({
-  id, orderNumber: n, customerName: "Ahmed", total: "230.00", fulfillmentType: "delivery",
+  id, orderNumber: n, total: "230.00", fulfillmentType: "delivery",
 });
 
 describe("nextAlertState", () => {
@@ -35,10 +35,10 @@ describe("nextAlertState", () => {
 });
 
 describe("alertNotification", () => {
-  it("names the order and links to it, tagged so a push for the same order replaces it", () => {
+  it("names the order by number, type and total only, tagged so a push for the same order replaces it", () => {
     expect(alertNotification(order("abc", 12))).toEqual({
       title: "New order #12",
-      body: "Ahmed · Delivery · 230.00",
+      body: "Delivery · 230.00",
       url: "/dashboard/orders/abc",
       tag: "order-abc",
     });

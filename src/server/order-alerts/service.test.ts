@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
@@ -8,31 +8,36 @@ import { auditEvents } from "@/server/audit/schema";
 import { pushSubscriptions } from "./schema";
 import { FakePushProvider, PushSubscriptionGoneError } from "./provider";
 import {
-  savePushSubscription, removePushSubscription, sendOrderPlacedPush, setOrderAlertsEnabled,
-  InvalidPushSubscriptionError,
+  savePushSubscription, removePushSubscription, removePushSubscriptionsForSession, reconcilePushSubscription,
+  sendOrderPlacedPush, setOrderAlertsEnabled, orderPlacedMessage, InvalidPushSubscriptionError,
+  MAX_SUBSCRIPTIONS_PER_USER,
 } from "./service";
 
-type Role = "owner" | "manager" | "staff";
+type Role = "owner" | "manager" | "staff" | "pharmacist";
 
 async function seed(slug: string) {
   const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG" }).returning();
-  const mkUser = async (name: string, roleKey: Role, status = "active") => {
-    const [u] = await db.insert(users).values({ tenantId: t.id, name, status }).returning();
+  const roleId = async (roleKey: string) => {
     const [r] = await db.insert(roles).values({ tenantId: t.id, key: roleKey, name: roleKey })
       .onConflictDoNothing().returning();
-    const roleId = r?.id ?? (await withTenant(t.id, (tx) => tx.select().from(roles)))
-      .find((x) => x.key === roleKey)!.id;
-    await db.insert(userRoles).values({ userId: u.id, roleId });
+    return r?.id ?? (await withTenant(t.id, (tx) => tx.select().from(roles))).find((x) => x.key === roleKey)!.id;
+  };
+  const mkUser = async (name: string, roleKey: Role | null, status = "active") => {
+    const [u] = await db.insert(users).values({ tenantId: t.id, name, status }).returning();
+    if (roleKey) await db.insert(userRoles).values({ userId: u.id, roleId: await roleId(roleKey) });
     return u;
   };
-  return { tenantId: t.id, mkUser };
+  return { tenantId: t.id, mkUser, roleId };
 }
 
 const sub = (n: string) => ({ endpoint: `https://push.example/${n}`, keys: { p256dh: `p-${n}`, auth: `a-${n}` } });
-const order = { orderId: "11111111-1111-4111-8111-111111111111", orderNumber: 7, customerName: "Ahmed", total: "230.00", fulfillmentType: "delivery" as const };
+const order = { orderId: "11111111-1111-4111-8111-111111111111", orderNumber: 7, total: "230.00", fulfillmentType: "delivery" as const };
 
 const subs = (tenantId: string) => withTenant(tenantId, (tx) => tx.select().from(pushSubscriptions));
 const audits = (tenantId: string) => withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+const endpoints = async (tenantId: string) => (await subs(tenantId)).map((r) => r.endpoint).sort();
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 describe("savePushSubscription", () => {
   it("stores one row per device and audits it", async () => {
@@ -40,8 +45,7 @@ describe("savePushSubscription", () => {
     const owner = await mkUser("Owner", "owner");
     await savePushSubscription(tenantId, owner.id, { ...sub("phone"), userAgent: "UA" });
     await savePushSubscription(tenantId, owner.id, sub("laptop"));
-    const rows = await subs(tenantId);
-    expect(rows.map((r) => r.endpoint).sort()).toEqual(["https://push.example/laptop", "https://push.example/phone"]);
+    expect(await endpoints(tenantId)).toEqual(["https://push.example/laptop", "https://push.example/phone"]);
     expect((await audits(tenantId)).filter((a) => a.action === "push.subscribed")).toHaveLength(2);
   });
 
@@ -59,10 +63,112 @@ describe("savePushSubscription", () => {
   it("refuses an endpoint that is not an https URL, or a subscription without keys", async () => {
     const { tenantId, mkUser } = await seed("oa-3");
     const owner = await mkUser("Owner", "owner");
-    await expect(savePushSubscription(tenantId, owner.id, { endpoint: "http://insecure.example/x", keys: { p256dh: "p", auth: "a" } }))
-      .rejects.toThrow(InvalidPushSubscriptionError);
+    for (const endpoint of ["http://insecure.example/x", "ftp://push.example/x", "javascript:alert(1)", "not a url", ""]) {
+      await expect(savePushSubscription(tenantId, owner.id, { endpoint, keys: { p256dh: "p", auth: "a" } }))
+        .rejects.toThrow(InvalidPushSubscriptionError);
+    }
     await expect(savePushSubscription(tenantId, owner.id, { endpoint: "https://push.example/x", keys: { p256dh: "", auth: "a" } }))
       .rejects.toThrow(InvalidPushSubscriptionError);
+    expect(await subs(tenantId)).toHaveLength(0);
+  });
+
+  it("keeps at most ten devices per user — an eleventh retires the one subscribed longest ago", async () => {
+    const { tenantId, mkUser } = await seed("oa-cap");
+    const owner = await mkUser("Owner", "owner");
+    const manager = await mkUser("Manager", "manager");
+    await savePushSubscription(tenantId, manager.id, sub("m")); // someone else's device is never counted or evicted
+    for (let i = 0; i < MAX_SUBSCRIPTIONS_PER_USER; i++) await savePushSubscription(tenantId, owner.id, sub(`d${i}`));
+    await savePushSubscription(tenantId, owner.id, sub("newest"));
+
+    const mine = (await subs(tenantId)).filter((r) => r.userId === owner.id).map((r) => r.endpoint);
+    expect(mine).toHaveLength(10);
+    expect(mine).not.toContain("https://push.example/d0");
+    expect(mine).toContain("https://push.example/d1");
+    expect(mine).toContain("https://push.example/newest");
+    expect((await subs(tenantId)).filter((r) => r.userId === manager.id)).toHaveLength(1);
+  });
+
+  it("re-subscribing a device already held does not evict anything", async () => {
+    const { tenantId, mkUser } = await seed("oa-cap2");
+    const owner = await mkUser("Owner", "owner");
+    for (let i = 0; i < MAX_SUBSCRIPTIONS_PER_USER; i++) await savePushSubscription(tenantId, owner.id, sub(`d${i}`));
+    await savePushSubscription(tenantId, owner.id, sub("d3"));
+    expect(await subs(tenantId)).toHaveLength(10);
+  });
+});
+
+describe("one browser, two tenants", () => {
+  it("subscribing under tenant Y takes the browser's endpoint away from tenant X", async () => {
+    const x = await seed("oa-x");
+    const y = await seed("oa-y");
+    const xOwner = await x.mkUser("X owner", "owner");
+    const yOwner = await y.mkUser("Y owner", "owner");
+    const browser = sub("the-one-browser");
+
+    await savePushSubscription(x.tenantId, xOwner.id, browser);
+    // X's user walks away without signing out; Y's user signs in on the same
+    // browser and turns push on. The browser hands back the SAME endpoint.
+    await savePushSubscription(y.tenantId, yOwner.id, browser);
+
+    expect(await subs(x.tenantId)).toHaveLength(0);
+    const [row] = await subs(y.tenantId);
+    expect(row).toMatchObject({ tenantId: y.tenantId, userId: yOwner.id, endpoint: browser.endpoint });
+
+    // An order in X must not reach the browser Y's staff now use…
+    const provider = new FakePushProvider();
+    expect(await sendOrderPlacedPush(x.tenantId, order, provider)).toMatchObject({ sent: 0 });
+    expect(provider.sent).toHaveLength(0);
+    // …and an order in Y reaches it exactly once.
+    await sendOrderPlacedPush(y.tenantId, order, provider);
+    expect(provider.sent.map((s) => s.subscription.endpoint)).toEqual([browser.endpoint]);
+  });
+
+  it("just opening the dashboard as tenant Y releases tenant X's stale subscription, and shows push as off", async () => {
+    const x = await seed("oa-x2");
+    const y = await seed("oa-y2");
+    const xOwner = await x.mkUser("X owner", "owner");
+    const yOwner = await y.mkUser("Y owner", "owner");
+    const browser = sub("stale-browser");
+    await savePushSubscription(x.tenantId, xOwner.id, browser);
+
+    expect(await reconcilePushSubscription(y.tenantId, yOwner.id, browser.endpoint)).toBe(false);
+
+    expect(await subs(x.tenantId)).toHaveLength(0);
+    expect(await subs(y.tenantId)).toHaveLength(0);
+    const provider = new FakePushProvider();
+    await sendOrderPlacedPush(x.tenantId, order, provider);
+    expect(provider.sent).toHaveLength(0);
+  });
+});
+
+describe("reconcilePushSubscription", () => {
+  it("is on only when the server row belongs to this user in this tenant", async () => {
+    const { tenantId, mkUser } = await seed("oa-rec1");
+    const owner = await mkUser("Owner", "owner");
+    expect(await reconcilePushSubscription(tenantId, owner.id, sub("d").endpoint)).toBe(false); // browser says yes, server has no row
+    await savePushSubscription(tenantId, owner.id, sub("d"));
+    expect(await reconcilePushSubscription(tenantId, owner.id, sub("d").endpoint)).toBe(true);
+    expect(await subs(tenantId)).toHaveLength(1);
+  });
+
+  it("releases a colleague's subscription on a shared machine rather than showing it as the caller's", async () => {
+    const { tenantId, mkUser } = await seed("oa-rec2");
+    const owner = await mkUser("Owner", "owner");
+    const manager = await mkUser("Manager", "manager");
+    await savePushSubscription(tenantId, owner.id, sub("till"));
+    expect(await reconcilePushSubscription(tenantId, manager.id, sub("till").endpoint)).toBe(false);
+    expect(await subs(tenantId)).toHaveLength(0);
+    expect((await audits(tenantId)).filter((a) => a.action === "push.subscription_released")).toHaveLength(1);
+  });
+
+  it("re-binds the row to the session now using the device, so signing out of it still removes it", async () => {
+    const { tenantId, mkUser } = await seed("oa-rec3");
+    const owner = await mkUser("Owner", "owner");
+    await savePushSubscription(tenantId, owner.id, sub("d"), { sessionToken: "old-session" });
+    expect(await reconcilePushSubscription(tenantId, owner.id, sub("d").endpoint, { sessionToken: "new-session" })).toBe(true);
+    await removePushSubscriptionsForSession(tenantId, "old-session");
+    expect(await subs(tenantId)).toHaveLength(1);
+    await removePushSubscriptionsForSession(tenantId, "new-session");
     expect(await subs(tenantId)).toHaveLength(0);
   });
 });
@@ -82,29 +188,63 @@ describe("removePushSubscription", () => {
   });
 });
 
+describe("removePushSubscriptionsForSession", () => {
+  it("signing out removes the device that session subscribed, and no other", async () => {
+    const { tenantId, mkUser } = await seed("oa-so1");
+    const owner = await mkUser("Owner", "owner");
+    await savePushSubscription(tenantId, owner.id, sub("laptop"), { sessionToken: "laptop-session" });
+    await savePushSubscription(tenantId, owner.id, sub("phone"), { sessionToken: "phone-session" });
+    expect(await removePushSubscriptionsForSession(tenantId, "laptop-session")).toBe(1);
+    expect(await endpoints(tenantId)).toEqual(["https://push.example/phone"]);
+    expect((await audits(tenantId)).filter((a) => a.action === "push.unsubscribed")).toHaveLength(1);
+  });
+
+  it("never stores the session token itself", async () => {
+    const { tenantId, mkUser } = await seed("oa-so2");
+    const owner = await mkUser("Owner", "owner");
+    await savePushSubscription(tenantId, owner.id, sub("d"), { sessionToken: "super-secret-token" });
+    const [row] = await subs(tenantId);
+    expect(row.sessionHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row)).not.toContain("super-secret-token");
+  });
+
+  it("does nothing for a session that subscribed no device", async () => {
+    const { tenantId, mkUser } = await seed("oa-so3");
+    const owner = await mkUser("Owner", "owner");
+    await savePushSubscription(tenantId, owner.id, sub("d")); // no session recorded
+    expect(await removePushSubscriptionsForSession(tenantId, "some-session")).toBe(0);
+    expect(await subs(tenantId)).toHaveLength(1);
+  });
+});
+
+describe("orderPlacedMessage", () => {
+  it("carries the order number, fulfilment type and total — and no customer details", () => {
+    expect(orderPlacedMessage(order)).toEqual({
+      title: "New order #7",
+      body: "Delivery · 230.00",
+      url: `/dashboard/orders/${order.orderId}`,
+      tag: `order-${order.orderId}`,
+    });
+    expect(orderPlacedMessage({ ...order, fulfillmentType: "pickup" }).body).toBe("Pickup · 230.00");
+  });
+});
+
 describe("sendOrderPlacedPush", () => {
   it("pushes the order to every subscribed device of active order-handling staff", async () => {
     const { tenantId, mkUser } = await seed("oa-5");
     const owner = await mkUser("Owner", "owner");
     const staff = await mkUser("Staff", "staff");
-    const gone = await mkUser("Left", "manager", "inactive");
     await savePushSubscription(tenantId, owner.id, sub("o1"));
     await savePushSubscription(tenantId, owner.id, sub("o2"));
     await savePushSubscription(tenantId, staff.id, sub("s"));
-    await savePushSubscription(tenantId, gone.id, sub("g"));
 
     const provider = new FakePushProvider();
     const result = await sendOrderPlacedPush(tenantId, order, provider);
 
-    expect(result).toEqual({ sent: 3, pruned: 0, failed: 0 });
+    expect(result).toEqual({ sent: 3, pruned: 0, revoked: 0, failed: 0 });
     expect(provider.sent.map((s) => s.subscription.endpoint).sort())
       .toEqual(["https://push.example/o1", "https://push.example/o2", "https://push.example/s"]);
-    expect(provider.sent[0].message).toEqual({
-      title: "New order #7",
-      body: "Ahmed · Delivery · 230.00",
-      url: `/dashboard/orders/${order.orderId}`,
-      tag: `order-${order.orderId}`,
-    });
+    expect(provider.sent[0].message).toEqual(orderPlacedMessage(order));
   });
 
   it("never reaches another tenant's devices", async () => {
@@ -117,34 +257,116 @@ describe("sendOrderPlacedPush", () => {
     expect(provider.sent.map((s) => s.subscription.endpoint)).toEqual(["https://push.example/a"]);
   });
 
+  it.each(["owner", "manager", "staff", "pharmacist"] as const)("sends to a %s — every role that may work orders", async (role) => {
+    const { tenantId, mkUser } = await seed(`oa-role-${role}`);
+    await savePushSubscription(tenantId, (await mkUser("U", role)).id, sub("d"));
+    const provider = new FakePushProvider();
+    expect(await sendOrderPlacedPush(tenantId, order, provider)).toMatchObject({ sent: 1, revoked: 0 });
+  });
+
+  it("does not send to — and deletes the subscription of — a user who no longer holds orders:manage", async () => {
+    const { tenantId, mkUser, roleId } = await seed("oa-role-lost");
+    const staff = await mkUser("Staff", "staff");
+    const keeper = await mkUser("Owner", "owner");
+    await savePushSubscription(tenantId, staff.id, sub("was-staff"));
+    await savePushSubscription(tenantId, keeper.id, sub("owner"));
+    // The staff role is taken away after they subscribed.
+    await db.delete(userRoles).where(eq(userRoles.userId, staff.id));
+    // A role that exists but grants no order permission does not qualify either.
+    await db.insert(userRoles).values({ userId: staff.id, roleId: await roleId("super_admin") });
+
+    const provider = new FakePushProvider();
+    const result = await sendOrderPlacedPush(tenantId, order, provider);
+
+    expect(result).toEqual({ sent: 1, pruned: 0, revoked: 1, failed: 0 });
+    expect(provider.sent.map((s) => s.subscription.endpoint)).toEqual(["https://push.example/owner"]);
+    expect(await endpoints(tenantId)).toEqual(["https://push.example/owner"]);
+    expect((await audits(tenantId)).filter((a) => a.action === "push.subscription_revoked")).toHaveLength(1);
+  });
+
+  it("does not send to — and deletes the subscription of — a user who has been deactivated", async () => {
+    const { tenantId, mkUser } = await seed("oa-inactive");
+    const left = await mkUser("Left", "manager");
+    await savePushSubscription(tenantId, left.id, sub("left"));
+    await db.update(users).set({ status: "inactive" }).where(eq(users.id, left.id));
+
+    const provider = new FakePushProvider();
+    expect(await sendOrderPlacedPush(tenantId, order, provider)).toEqual({ sent: 0, pruned: 0, revoked: 1, failed: 0 });
+    expect(provider.sent).toHaveLength(0);
+    expect(await subs(tenantId)).toHaveLength(0);
+  });
+
+  it("stays silent for a user who switched their alerts off, and keeps the subscription for when they switch back", async () => {
+    const { tenantId, mkUser } = await seed("oa-muted");
+    const owner = await mkUser("Owner", "owner");
+    const manager = await mkUser("Manager", "manager");
+    await savePushSubscription(tenantId, owner.id, sub("o"));
+    await savePushSubscription(tenantId, manager.id, sub("m"));
+    await setOrderAlertsEnabled(tenantId, owner.id, false);
+
+    const provider = new FakePushProvider();
+    expect(await sendOrderPlacedPush(tenantId, order, provider)).toEqual({ sent: 1, pruned: 0, revoked: 0, failed: 0 });
+    expect(provider.sent.map((s) => s.subscription.endpoint)).toEqual(["https://push.example/m"]);
+    expect(await subs(tenantId)).toHaveLength(2);
+
+    await setOrderAlertsEnabled(tenantId, owner.id, true);
+    await sendOrderPlacedPush(tenantId, order, provider);
+    expect(provider.sent).toHaveLength(3);
+  });
+
   it("drops a subscription the push service says is gone, and keeps the rest", async () => {
     const { tenantId, mkUser } = await seed("oa-7");
     const owner = await mkUser("Owner", "owner");
     await savePushSubscription(tenantId, owner.id, sub("dead"));
     await savePushSubscription(tenantId, owner.id, sub("alive"));
     const provider = new FakePushProvider();
-    provider.failFor.set(sub("dead").endpoint, new PushSubscriptionGoneError());
+    provider.failFor.set(sub("dead").endpoint, new PushSubscriptionGoneError(410));
 
     const result = await sendOrderPlacedPush(tenantId, order, provider);
 
-    expect(result).toEqual({ sent: 1, pruned: 1, failed: 0 });
-    expect((await subs(tenantId)).map((r) => r.endpoint)).toEqual(["https://push.example/alive"]);
+    expect(result).toEqual({ sent: 1, pruned: 1, revoked: 0, failed: 0 });
+    expect(await endpoints(tenantId)).toEqual(["https://push.example/alive"]);
   });
 
-  it("keeps a subscription whose send failed for any other reason", async () => {
+  it("drops a subscription the push service refuses our credentials for, and says so loudly", async () => {
+    const { tenantId, mkUser } = await seed("oa-403");
+    const owner = await mkUser("Owner", "owner");
+    await savePushSubscription(tenantId, owner.id, sub("old-key"));
+    const provider = new FakePushProvider();
+    provider.failFor.set(sub("old-key").endpoint, new PushSubscriptionGoneError(403));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await sendOrderPlacedPush(tenantId, order, provider)).toEqual({ sent: 0, pruned: 1, revoked: 0, failed: 0 });
+    expect(await subs(tenantId)).toHaveLength(0);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0][0])).toMatch(/\[order-alerts\].*VAPID/);
+    expect(JSON.stringify(logged.mock.calls[0])).toContain("403");
+    // The endpoint is a capability — it must never be written to a log.
+    expect(JSON.stringify(logged.mock.calls[0])).not.toContain("old-key");
+  });
+
+  it("keeps a subscription whose send failed for any other reason, and logs the failure", async () => {
     const { tenantId, mkUser } = await seed("oa-8");
     const owner = await mkUser("Owner", "owner");
     await savePushSubscription(tenantId, owner.id, sub("flaky"));
     const provider = new FakePushProvider();
-    provider.failFor.set(sub("flaky").endpoint, new Error("push service 503"));
-    expect(await sendOrderPlacedPush(tenantId, order, provider)).toEqual({ sent: 0, pruned: 0, failed: 1 });
+    provider.failFor.set(sub("flaky").endpoint, Object.assign(new Error("push service 503"), { statusCode: 503 }));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(await sendOrderPlacedPush(tenantId, order, provider)).toEqual({ sent: 0, pruned: 0, revoked: 0, failed: 1 });
     expect(await subs(tenantId)).toHaveLength(1);
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0][0])).toContain("[order-alerts]");
+    expect(JSON.stringify(logged.mock.calls[0])).toContain("503");
+    expect(JSON.stringify(logged.mock.calls[0])).not.toContain("flaky");
   });
 
   it("is a silent no-op when no provider is configured", async () => {
     const { tenantId, mkUser } = await seed("oa-9");
     await savePushSubscription(tenantId, (await mkUser("Owner", "owner")).id, sub("x"));
-    expect(await sendOrderPlacedPush(tenantId, order, null)).toEqual({ sent: 0, pruned: 0, failed: 0 });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await sendOrderPlacedPush(tenantId, order, null)).toEqual({ sent: 0, pruned: 0, revoked: 0, failed: 0 });
+    expect(logged).not.toHaveBeenCalled();
   });
 });
 
@@ -192,7 +414,7 @@ describe("listNewOnlineOrders", () => {
     expect(feed.cursor).toBe(NOW.toISOString());
   });
 
-  it("returns web and WhatsApp orders placed since the cursor, never POS sales", async () => {
+  it("returns web and WhatsApp orders placed since the cursor, never POS sales, and no customer details", async () => {
     const { listNewOnlineOrders } = await import("./service");
     const { tenantId, mk } = await seedOrders("oa-f2");
     const cursor = ago(300);
@@ -203,7 +425,7 @@ describe("listNewOnlineOrders", () => {
     const feed = await listNewOnlineOrders(tenantId, cursor, NOW);
     expect(feed.orders.map((o) => o.id).sort()).toEqual([web.id, wa.id].sort());
     expect(feed.orders.find((o) => o.id === web.id)).toEqual({
-      id: web.id, orderNumber: web.orderNumber, customerName: web.customerName, total: "114.00", fulfillmentType: "pickup",
+      id: web.id, orderNumber: web.orderNumber, total: "114.00", fulfillmentType: "pickup",
     });
   });
 

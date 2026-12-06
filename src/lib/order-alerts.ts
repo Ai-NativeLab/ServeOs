@@ -7,7 +7,6 @@
 export type AlertOrder = {
   id: string;
   orderNumber: number;
-  customerName: string;
   total: string;
   fulfillmentType: "pickup" | "delivery";
 };
@@ -45,12 +44,14 @@ export type AlertNotification = { title: string; body: string; url: string; tag:
 
 /** Same words and the same tag as the web push for this order
  *  (orderPlacedMessage, server side), so when both reach one device the
- *  second replaces the first instead of stacking beside it. */
+ *  second replaces the first instead of stacking beside it. Like the push it
+ *  names no customer: an OS notification outlives the tab and shows on a
+ *  locked screen. */
 export function alertNotification(order: AlertOrder): AlertNotification {
   const type = order.fulfillmentType === "delivery" ? "Delivery" : "Pickup";
   return {
     title: `New order #${order.orderNumber}`,
-    body: `${order.customerName} · ${type} · ${order.total}`,
+    body: `${type} · ${order.total}`,
     url: `/dashboard/orders/${order.id}`,
     tag: `order-${order.id}`,
   };

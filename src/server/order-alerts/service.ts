@@ -1,9 +1,13 @@
-import { and, desc, eq, gt, inArray } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
+import type { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { users, roles, userRoles } from "@/server/auth/schema";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { ROLE_PERMISSIONS, type RoleKey } from "@/server/rbac/permissions";
+import { can } from "@/server/rbac/authorize";
+import type { RoleKey } from "@/server/rbac/permissions";
+import { redactedCause } from "@/lib/redacted-cause";
 import { activePushProvider } from "./config";
 import { InvalidPushSubscriptionError } from "./errors";
 import { PushSubscriptionGoneError, type PushMessage, type PushProvider } from "./provider";
@@ -13,7 +17,9 @@ import { pushSubscriptions } from "./schema";
 
 export { InvalidPushSubscriptionError } from "./errors";
 
-function auditCtx(tenantId: string, userId: string, audit?: AuditActorInput) {
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+function auditCtx(tenantId: string, userId: string | null, audit?: AuditActorInput) {
   return { tenantId, actorUserId: audit?.actorUserId ?? userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
 }
 
@@ -24,10 +30,18 @@ export type PushSubscriptionInput = {
   userAgent?: string | null;
 };
 
+/** The session a device is being used under, and who is acting. */
+export type DeviceContext = { sessionToken?: string | null; audit?: AuditActorInput };
+
 const MAX_ENDPOINT_LENGTH = 2048;
 
-function validated(input: PushSubscriptionInput): PushSubscriptionInput {
-  const endpoint = typeof input?.endpoint === "string" ? input.endpoint.trim() : "";
+/** A person has a handful of browsers, not dozens. Past this, the device
+ *  subscribed longest ago is retired to make room — a forgotten browser is a
+ *  likelier explanation for an eleventh row than an eleventh device in use. */
+export const MAX_SUBSCRIPTIONS_PER_USER = 10;
+
+function validEndpoint(raw: unknown): string {
+  const endpoint = typeof raw === "string" ? raw.trim() : "";
   let url: URL | null = null;
   try { url = new URL(endpoint); } catch { /* handled below */ }
   // The server will POST to this URL on every order, so it must be a real
@@ -36,37 +50,74 @@ function validated(input: PushSubscriptionInput): PushSubscriptionInput {
   if (!url || url.protocol !== "https:" || endpoint.length > MAX_ENDPOINT_LENGTH) {
     throw new InvalidPushSubscriptionError("endpoint must be an https URL");
   }
+  return endpoint;
+}
+
+function validated(input: PushSubscriptionInput): PushSubscriptionInput {
+  const endpoint = validEndpoint(input?.endpoint);
   const p256dh = typeof input.keys?.p256dh === "string" ? input.keys.p256dh.trim() : "";
   const auth = typeof input.keys?.auth === "string" ? input.keys.auth.trim() : "";
   if (!p256dh || !auth) throw new InvalidPushSubscriptionError("missing encryption keys");
   return { endpoint, keys: { p256dh, auth }, userAgent: input.userAgent?.slice(0, 300) ?? null };
 }
 
+/** SHA-256 of a session token. The table stores this, never the token. */
+function sessionHashOf(token: string | null | undefined): string | null {
+  return token ? createHash("sha256").update(token).digest("hex") : null;
+}
+
 /**
- * Registers this browser for the signed-in user. Idempotent per browser: the
- * endpoint is the device's identity, so subscribing again — after a key
- * rotation, or as a different staff member on a shared machine — replaces the
- * row rather than adding one.
+ * Declares, for the rest of this transaction, that the caller holds `endpoint`.
+ * The table's RLS policy (drizzle/0057) then also exposes the ONE row with that
+ * exact endpoint, whichever tenant it sits in — the only cross-tenant reach in
+ * this module, and only as wide as a single unguessable URL the caller already
+ * possesses. Writes are still pinned to the caller's own tenant by WITH CHECK.
+ */
+async function presentEndpoint(tx: Tx, endpoint: string): Promise<void> {
+  await tx.execute(sql`select set_config('app.push_endpoint', ${endpoint}, true)`);
+}
+
+/**
+ * Registers this browser for the signed-in user.
+ *
+ * One endpoint, one row, across every tenant: the browser hands back the same
+ * endpoint whoever is signed in, so subscribing TAKES the row over — from an
+ * earlier user of a shared machine, and from another tenant entirely. Without
+ * that, the previous tenant's orders would keep arriving on a device now used
+ * by someone else's staff.
  */
 export async function savePushSubscription(
-  tenantId: string, userId: string, input: PushSubscriptionInput, audit?: AuditActorInput,
+  tenantId: string, userId: string, input: PushSubscriptionInput, device: DeviceContext = {},
 ): Promise<void> {
   const sub = validated(input);
+  const sessionHash = sessionHashOf(device.sessionToken);
   await withTenant(tenantId, async (tx) => {
+    await presentEndpoint(tx, sub.endpoint);
     const values = {
       tenantId, userId, endpoint: sub.endpoint,
-      p256dh: sub.keys.p256dh, auth: sub.keys.auth, userAgent: sub.userAgent ?? null,
+      p256dh: sub.keys.p256dh, auth: sub.keys.auth, userAgent: sub.userAgent ?? null, sessionHash,
     };
     const [row] = await tx.insert(pushSubscriptions).values(values)
       .onConflictDoUpdate({
-        target: [pushSubscriptions.tenantId, pushSubscriptions.endpoint],
-        set: { userId, p256dh: values.p256dh, auth: values.auth, userAgent: values.userAgent },
+        target: pushSubscriptions.endpoint,
+        // tenantId included: this is the takeover. createdAt restarts so the
+        // per-user cap below retires the device subscribed longest ago.
+        set: { ...values, createdAt: new Date() },
       })
       .returning({ id: pushSubscriptions.id });
-    await recordAuditEvent(auditCtx(tenantId, userId, audit), {
+
+    // Cap: keep the newest MAX_SUBSCRIPTIONS_PER_USER of this user's devices.
+    const mine = await tx.select({ id: pushSubscriptions.id }).from(pushSubscriptions)
+      .where(and(eq(pushSubscriptions.tenantId, tenantId), eq(pushSubscriptions.userId, userId), ne(pushSubscriptions.id, row.id)))
+      .orderBy(asc(pushSubscriptions.createdAt));
+    const surplus = mine.slice(0, Math.max(0, mine.length - (MAX_SUBSCRIPTIONS_PER_USER - 1))).map((r) => r.id);
+    if (surplus.length > 0) await tx.delete(pushSubscriptions).where(inArray(pushSubscriptions.id, surplus));
+
+    await recordAuditEvent(auditCtx(tenantId, userId, device.audit), {
       action: "push.subscribed", entityType: "push_subscription", entityId: row.id,
       summary: "Device subscribed to new-order push notifications",
-      metadata: { userId, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType ?? "user",
+      metadata: { userId, retiredOlderDevices: surplus.length, roleKey: device.audit?.roleKey ?? null },
+      actorType: device.audit?.actorType ?? "user",
     }, tx);
   });
 }
@@ -78,18 +129,95 @@ export async function removePushSubscription(
 ): Promise<void> {
   await withTenant(tenantId, async (tx) => {
     const removed = await tx.delete(pushSubscriptions)
-      .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint)))
+      .where(and(eq(pushSubscriptions.tenantId, tenantId), eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint)))
       .returning({ id: pushSubscriptions.id });
     if (removed.length === 0) return;
     await recordAuditEvent(auditCtx(tenantId, userId, audit), {
       action: "push.unsubscribed", entityType: "push_subscription", entityId: removed[0].id,
       summary: "Device unsubscribed from new-order push notifications",
-      metadata: { userId, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType ?? "user",
+      metadata: { userId, reason: "user", roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType ?? "user",
     }, tx);
   });
 }
 
-/** The user's own switch for the in-dashboard sound and browser notification. */
+/**
+ * Sign-out: removes the device(s) this session subscribed. Keyed on the
+ * session, not on anything the browser sends, so it works for a sign-out with
+ * JavaScript disabled or a service worker that is gone — the push must stop
+ * when the person leaves the device. Returns how many rows went.
+ */
+export async function removePushSubscriptionsForSession(
+  tenantId: string, sessionToken: string, audit?: AuditActorInput,
+): Promise<number> {
+  const sessionHash = sessionHashOf(sessionToken);
+  if (!sessionHash) return 0;
+  return withTenant(tenantId, async (tx) => {
+    const removed = await tx.delete(pushSubscriptions)
+      .where(and(eq(pushSubscriptions.tenantId, tenantId), eq(pushSubscriptions.sessionHash, sessionHash)))
+      .returning({ id: pushSubscriptions.id, userId: pushSubscriptions.userId });
+    for (const r of removed) {
+      await recordAuditEvent(auditCtx(tenantId, r.userId, audit), {
+        action: "push.unsubscribed", entityType: "push_subscription", entityId: r.id,
+        summary: "Device unsubscribed from new-order push notifications on sign-out",
+        metadata: { userId: r.userId, reason: "sign_out", roleKey: audit?.roleKey ?? null },
+        actorType: audit?.actorType ?? "user",
+      }, tx);
+    }
+    return removed.length;
+  });
+}
+
+/**
+ * The dashboard asks this on load, with the endpoint the browser says it
+ * holds: is push really on for THIS user in THIS tenant on this device?
+ *
+ * True only when the server's row for that endpoint is theirs. A row that
+ * belongs to anyone else — a colleague who used the machine before, or another
+ * tenant altogether — is deleted on the spot: the device is demonstrably in
+ * other hands now, and its previous owner's orders must stop arriving on it.
+ * The caller then sees "off" and may subscribe for themselves.
+ *
+ * When the row IS theirs it is re-bound to the current session (a silent
+ * bookkeeping write, not a domain event), so that signing out of the session
+ * actually using the device removes it.
+ */
+export async function reconcilePushSubscription(
+  tenantId: string, userId: string, endpoint: string, device: DeviceContext = {},
+): Promise<boolean> {
+  let presented: string;
+  try { presented = validEndpoint(endpoint); } catch { return false; }
+  const sessionHash = sessionHashOf(device.sessionToken);
+  return withTenant(tenantId, async (tx) => {
+    await presentEndpoint(tx, presented);
+    const [row] = await tx.select().from(pushSubscriptions).where(eq(pushSubscriptions.endpoint, presented)).limit(1);
+    if (!row) return false;
+
+    if (row.tenantId === tenantId && row.userId === userId) {
+      if (sessionHash && row.sessionHash !== sessionHash) {
+        await tx.update(pushSubscriptions).set({ sessionHash }).where(eq(pushSubscriptions.id, row.id));
+      }
+      return true;
+    }
+
+    await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.id, row.id));
+    // Recorded in the ACTING tenant's chain (the only one this transaction may
+    // write to) and deliberately without the previous tenant or user: a
+    // foreign tenant's identifiers do not belong in this tenant's audit log.
+    await recordAuditEvent(auditCtx(tenantId, userId, device.audit), {
+      action: "push.subscription_released", entityType: "push_subscription", entityId: row.id,
+      summary: "Released a push subscription left on this device by a previous user",
+      metadata: { userId, sameTenant: row.tenantId === tenantId, roleKey: device.audit?.roleKey ?? null },
+      actorType: device.audit?.actorType ?? "user",
+    }, tx);
+    return false;
+  });
+}
+
+/**
+ * The user's own switch for new-order alerts: the in-dashboard sound and
+ * notification AND web push to their devices. Off means off everywhere; the
+ * subscriptions are kept so switching back on needs no re-subscribe.
+ */
 export async function setOrderAlertsEnabled(
   tenantId: string, userId: string, enabled: boolean, audit?: AuditActorInput,
 ): Promise<void> {
@@ -104,10 +232,11 @@ export async function setOrderAlertsEnabled(
   });
 }
 
+/** Deliberately no customer name, phone or address: a push crosses a third
+ *  party's service and lands on a lock screen. */
 export type PlacedOrderAlert = {
   orderId: string;
   orderNumber: number;
-  customerName: string;
   total: string;
   fulfillmentType: "pickup" | "delivery";
 };
@@ -116,89 +245,147 @@ export function orderPlacedMessage(order: PlacedOrderAlert): PushMessage {
   const type = order.fulfillmentType === "delivery" ? "Delivery" : "Pickup";
   return {
     title: `New order #${order.orderNumber}`,
-    body: `${order.customerName} · ${type} · ${order.total}`,
+    body: `${type} · ${order.total}`,
     url: `/dashboard/orders/${order.orderId}`,
     // One notification per order: a re-delivered push replaces, never stacks.
     tag: `order-${order.orderId}`,
   };
 }
 
-/** Whoever may work an order may be told about one. Subscribing is opt-in per
- *  device, so this decides who is ELIGIBLE, not who is bothered. */
-const ORDER_ROLES = (Object.keys(ROLE_PERMISSIONS) as RoleKey[])
-  .filter((r) => ROLE_PERMISSIONS[r].includes("orders:manage"));
-
-/** The whole fan-out may cost the placing request this much and no more. */
+/** The whole fan-out may run this long and no longer. */
 const FANOUT_TIMEOUT_MS = 3_000;
 
-export type PushFanoutResult = { sent: number; pruned: number; failed: number };
+export type PushFanoutResult = { sent: number; pruned: number; revoked: number; failed: number };
+
+/** Only the host: the full endpoint is a capability and never goes in a log. */
+function pushHost(endpoint: string): string {
+  try { return new URL(endpoint).host; } catch { return "unknown"; }
+}
 
 /**
- * Pushes "new order" to every subscribed device of the tenant's active
- * order-handling staff. Call AFTER the order's transaction commits, like
- * publishTenantEvent — this is the network half, and it goes straight to the
- * push service: it does not wait on the email outbox or its worker.
+ * Pushes "new order" to the subscribed devices of the tenant's order-handling
+ * staff. Call AFTER the order's transaction commits. This is the network half
+ * and goes straight to the push service: it does not wait on the email outbox
+ * or its worker.
  *
- * Never throws and never blocks for long: with no provider (VAPID keys absent)
- * it returns before touching the database; a slow push service is abandoned
- * at FANOUT_TIMEOUT_MS; a dead subscription is deleted; anything else is
- * counted and left for the next order.
+ * Who receives is decided HERE, at send time, not when the device subscribed:
+ *  - the user must still be active, in this tenant, and hold `orders:manage`;
+ *    a row whose user no longer qualifies is deleted, not just skipped;
+ *  - a user who switched their alerts off is skipped and keeps their rows.
+ *
+ * Never throws: with no provider (VAPID keys absent) it returns before
+ * touching the database; a slow push service is abandoned at
+ * FANOUT_TIMEOUT_MS; a dead subscription is deleted. Failures are logged —
+ * a wrong VAPID key shows up as every device answering 401/403.
  */
 export async function sendOrderPlacedPush(
   tenantId: string,
   order: PlacedOrderAlert,
   provider: PushProvider | null = activePushProvider(),
 ): Promise<PushFanoutResult> {
-  const result: PushFanoutResult = { sent: 0, pruned: 0, failed: 0 };
+  const result: PushFanoutResult = { sent: 0, pruned: 0, revoked: 0, failed: 0 };
   if (!provider) return result;
   try {
-    const targets = await withTenant(tenantId, (tx) =>
-      tx.selectDistinct({
-        id: pushSubscriptions.id, endpoint: pushSubscriptions.endpoint,
-        p256dh: pushSubscriptions.p256dh, auth: pushSubscriptions.auth,
-      })
-        .from(pushSubscriptions)
-        .innerJoin(users, eq(users.id, pushSubscriptions.userId))
-        .innerJoin(userRoles, eq(userRoles.userId, users.id))
-        .innerJoin(roles, eq(roles.id, userRoles.roleId))
-        .where(and(eq(users.tenantId, tenantId), eq(users.status, "active"), inArray(roles.key, ORDER_ROLES))),
-    );
-    if (targets.length === 0) return result;
+    const { eligible, disqualified } = await withTenant(tenantId, (tx) => partitionSubscriptions(tx, tenantId));
+    if (disqualified.length > 0) {
+      result.revoked = await deleteSubscriptions(tenantId, disqualified, "push.subscription_revoked",
+        "Push subscription removed — its user can no longer work orders here");
+    }
+    if (eligible.length === 0) return result;
 
     const message = orderPlacedMessage(order);
     const gone: string[] = [];
-    const fanout = Promise.all(targets.map(async (t) => {
+    let settled = false;
+    const fanout = Promise.all(eligible.map(async (t) => {
       try {
         await provider.send(t, message);
-        result.sent++;
+        if (!settled) result.sent++;
       } catch (e) {
-        if (e instanceof PushSubscriptionGoneError) gone.push(t.id);
-        else result.failed++;
+        if (settled) return;
+        if (e instanceof PushSubscriptionGoneError) {
+          gone.push(t.id);
+          if (e.statusCode === 401 || e.statusCode === 403) {
+            console.error(
+              "[order-alerts] push service refused our credentials for a subscription; it was removed. "
+              + "Expected once per device after a VAPID key rotation — on every device, check VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY.",
+              { tenantId, orderId: order.orderId, host: pushHost(t.endpoint), status: e.statusCode },
+            );
+          }
+          return;
+        }
+        result.failed++;
+        console.error("[order-alerts] push send failed", {
+          tenantId, orderId: order.orderId, host: pushHost(t.endpoint),
+          status: (e as { statusCode?: unknown })?.statusCode ?? null, ...redactedCause(e),
+        });
       }
     }));
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      fanout,
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, FANOUT_TIMEOUT_MS); }),
+    const timedOut = await Promise.race([
+      fanout.then(() => false),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), FANOUT_TIMEOUT_MS); }),
     ]);
     clearTimeout(timer);
+    settled = true;
+    if (timedOut) {
+      console.error(`[order-alerts] push fan-out abandoned after ${FANOUT_TIMEOUT_MS}ms`, {
+        tenantId, orderId: order.orderId, devices: eligible.length, sent: result.sent,
+      });
+    }
 
-    if (gone.length > 0) result.pruned = await pruneSubscriptions(tenantId, gone);
-  } catch {
-    /* deliberately swallowed — an order must never fail because a push did */
+    if (gone.length > 0) {
+      result.pruned = await deleteSubscriptions(tenantId, gone, "push.subscription_pruned",
+        "Push subscription removed — the push service no longer accepts it");
+    }
+  } catch (e) {
+    // An order must never fail because a push did — but say that it did.
+    console.error("[order-alerts] push fan-out failed", { tenantId, orderId: order.orderId, ...redactedCause(e) });
   }
   return result;
 }
 
-async function pruneSubscriptions(tenantId: string, ids: string[]): Promise<number> {
+type Deliverable = { id: string; endpoint: string; p256dh: string; auth: string };
+
+async function partitionSubscriptions(
+  tx: Tx, tenantId: string,
+): Promise<{ eligible: Deliverable[]; disqualified: string[] }> {
+  const rows = await tx.select({
+    id: pushSubscriptions.id, endpoint: pushSubscriptions.endpoint,
+    p256dh: pushSubscriptions.p256dh, auth: pushSubscriptions.auth,
+    userId: pushSubscriptions.userId,
+    userTenantId: users.tenantId, status: users.status, alertsOn: users.orderAlertsEnabled,
+  })
+    .from(pushSubscriptions)
+    .innerJoin(users, eq(users.id, pushSubscriptions.userId))
+    .where(eq(pushSubscriptions.tenantId, tenantId));
+  if (rows.length === 0) return { eligible: [], disqualified: [] };
+
+  const held = await tx.select({ userId: userRoles.userId, key: roles.key })
+    .from(userRoles)
+    .innerJoin(roles, eq(roles.id, userRoles.roleId))
+    .where(and(eq(roles.tenantId, tenantId), inArray(userRoles.userId, [...new Set(rows.map((r) => r.userId))])));
+  const rolesOf = new Map<string, RoleKey[]>();
+  for (const h of held) rolesOf.set(h.userId, [...(rolesOf.get(h.userId) ?? []), h.key as RoleKey]);
+
+  const eligible: Deliverable[] = [];
+  const disqualified: string[] = [];
+  for (const r of rows) {
+    const mayWorkOrders = r.userTenantId === tenantId && r.status === "active"
+      && can(rolesOf.get(r.userId) ?? [], "orders:manage");
+    if (!mayWorkOrders) disqualified.push(r.id);
+    else if (r.alertsOn) eligible.push({ id: r.id, endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
+  }
+  return { eligible, disqualified };
+}
+
+async function deleteSubscriptions(tenantId: string, ids: string[], action: string, summary: string): Promise<number> {
   return withTenant(tenantId, async (tx) => {
-    const removed = await tx.delete(pushSubscriptions).where(inArray(pushSubscriptions.id, ids))
+    const removed = await tx.delete(pushSubscriptions)
+      .where(and(eq(pushSubscriptions.tenantId, tenantId), inArray(pushSubscriptions.id, ids)))
       .returning({ id: pushSubscriptions.id });
     for (const r of removed) {
       await recordAuditEvent({ tenantId, actorUserId: null, fingerprint: emptyFingerprint() }, {
-        action: "push.subscription_pruned", entityType: "push_subscription", entityId: r.id,
-        summary: "Push subscription removed — the push service reported it gone",
-        actorType: "system",
+        action, entityType: "push_subscription", entityId: r.id, summary, actorType: "system",
       }, tx);
     }
     return removed.length;
@@ -225,7 +412,7 @@ export async function listNewOnlineOrders(tenantId: string, since: Date | null, 
   const from = new Date((since ?? now).getTime() - FEED_OVERLAP_MS);
   const rows = await withTenant(tenantId, (tx) =>
     tx.select({
-      id: orders.id, orderNumber: orders.orderNumber, customerName: orders.customerName,
+      id: orders.id, orderNumber: orders.orderNumber,
       total: orders.total, fulfillmentType: orders.fulfillmentType,
     })
       .from(orders)
