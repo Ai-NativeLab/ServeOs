@@ -1,8 +1,28 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { classifyHost } from "./middleware-routing";
 import { declaresLocaleInQuery, marketingLocaleAction, queryLocale } from "./marketing-locale";
+import { resolveStorefrontLocale, STOREFRONT_LOCALE_COOKIE, isLocale } from "./lib/i18n";
+import { getTenantDefaultLocale } from "./server/tenancy/default-locale";
 
-export function proxy(req: NextRequest) {
+/**
+ * The storefront's language: the shopper's cookie when it names a supported
+ * locale, otherwise the store's `defaultLocale`. The lookup is skipped when
+ * the cookie already decides, and a failed lookup degrades to English — the
+ * proxy sits in front of every storefront request, so a database hiccup here
+ * must cost a shopper the right language, never the page.
+ */
+async function storefrontLocale(req: NextRequest, slug: string) {
+  const cookie = req.cookies.get(STOREFRONT_LOCALE_COOKIE)?.value;
+  if (isLocale(cookie)) return cookie;
+  try {
+    return resolveStorefrontLocale(cookie, await getTenantDefaultLocale(slug));
+  } catch (error) {
+    console.error("storefront locale lookup failed", { slug, error });
+    return resolveStorefrontLocale(cookie, null);
+  }
+}
+
+export async function proxy(req: NextRequest) {
   const root = process.env.ROOT_DOMAIN ?? "serveos.localhost";
   const host = req.headers.get("host") ?? root;
   const cls = classifyHost(host, root);
@@ -15,8 +35,12 @@ export function proxy(req: NextRequest) {
     // Prevent a client from spoofing x-tenant-slug on non-storefront hosts.
     requestHeaders.delete("x-tenant-slug");
   }
-  // Same reasoning: only this function may declare the marketing locale.
+  // Same reasoning: only this function may declare the locale.
   requestHeaders.delete("x-locale");
+
+  if (cls.surface === "storefront") {
+    requestHeaders.set("x-locale", await storefrontLocale(req, cls.slug));
+  }
 
   if (cls.surface === "marketing") {
     const action = marketingLocaleAction(req.nextUrl.pathname);
