@@ -6,7 +6,7 @@ export async function GET() {
   const slug = (await headers()).get("x-tenant-slug");
   const tenant = slug ? await getTenantBySlug(slug) : null;
   const manifest = tenant
-    ? buildManifest({ name: tenant.name, primaryColor: tenant.primaryColor, slug: tenant.slug })
+    ? buildManifest({ name: tenant.name, primaryColor: tenant.primaryColor, slug: tenant.slug, logoUrl: tenant.logoUrl })
     : buildManifest({ name: "ServeOS", primaryColor: "#0F172A", slug: "serveos" });
 
   return new Response(JSON.stringify(manifest), {
