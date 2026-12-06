@@ -12,6 +12,7 @@ Consumed by the Electron till (`apps/pos`). The Electron main process (`apps/pos
 
 - The **device token** is a 64-hex-char opaque token minted at pairing. It identifies the tenant and branch; the tenant/branch is never taken from the request body. Revoke a device from **Dashboard → Settings → POS devices** (`revokeDeviceAction`).
 - The **cashier token** comes from `POST /cashier/login`. It is stored hashed in `pos_cashier_sessions` and lasts 12 hours. A cashier token minted for another tenant is rejected.
+- **Blocked tenant:** a valid device token whose tenant is not servable (suspended, rejected or still onboarding) is answered **403** `{ error, code: "tenant_blocked" }` on every route, not 401 (`posAuthResponse` in `src/server/pos/errors.ts`), so the till can tell "retry after reactivation" from "re-pair". `POST /pair` and `POST /login` answer the same way for a blocked tenant.
 - **Permissions** are the cashier's `pos:*` and `reconciliation:manage` permissions, snapshotted at sign-in. Routes that need more than `pos:sell` (discounts, refunds, over-threshold pay-outs, cross-cashier close) resolve it inside the service: either the cashier holds the permission, or the request carries a **manager grant** from `POST /authorize`.
 
 ---
@@ -60,7 +61,7 @@ Manager override. A manager types their own email + password on the till; the se
 
 ### GET /api/pos/v1/catalog
 - **Auth:** device
-- **200:** `{ menu, pricing, catalogVersion, shiftPolicy, syncedAt }` — `menu` is `getPublishedMenu` for the device's branch, `pricing` is `getCheckoutPricing`, `shiftPolicy` carries the pay-out threshold / blind-close settings the till needs offline.
+- **200:** `{ menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled, syncedAt }` — `menu` is `getPublishedMenu` for the device's branch, `pricing` is `getCheckoutPricing`, `shiftPolicy` carries the pay-out threshold / blind-close settings the till needs offline, and `fiscalEnabled` is `isFiscalEnabled` (tenant country `EG` and ETA activation `active`), which tells the till whether to show the fiscal receipt footer and B2B buyer capture.
 
 ### GET /api/pos/v1/realtime
 - **Auth:** device
@@ -110,11 +111,13 @@ Only one shift can be open per device: unique index `pos_shifts_device_open` on 
 All sales routes require device + cashier and `pos:sell`.
 
 ### POST /api/pos/v1/sales
-- **Body** (`RecordSaleInput`): `{ clientOrderId, lines, expectedTotal, payments: TenderInput[], orderDiscountAmount?, orderDiscountReason?, grants?, notes? }`
+- **Body** (`RecordSaleInput`): `{ clientOrderId, lines, expectedTotal, payments: TenderInput[], orderDiscountAmount?, orderDiscountReason?, grants?, notes?, buyer? }`
   - `lines` are `PlaceOrderLine`s (`productId`, `variantId?`, `quantity`, `selectedOptionIds`, `dimensions?`)
   - `TenderInput`: `{ clientPaymentId, method: "cash" | "card" | "other", amount, tipAmount?, tenderedAmount?, reference? }`
   - `grants`: `{ permission, token }[]` from `POST /authorize` (e.g. `pos:discount`)
+  - `buyer` (ETA tenants): the business buyer `{ rin, name, address: { country, governate, regionCity, street, buildingNumber, … } }`. When present the sale is filed with ETA as an `e_invoice` instead of an `e_receipt`; when absent nothing changes. It is not validated on the sale path: a malformed buyer shows up as a `failed` invoice submission, never as a blocked sale.
 - **Idempotent** on `(deviceId, clientOrderId)` via `pos_order_receipts`: a retry returns the original receipt.
+- **Fiscal:** for a fiscal-enabled tenant the ETA document is enqueued after the sale commits (`enqueueAndFinalizeReceipt` / `enqueueAndFinalizeInvoice` in `src/server/fiscal/finalize.ts`); a failure there is logged and never fails the sale.
 - **200:** the receipt
 - **409:** `{ error: "Prices have changed — review the cart", expected, actual }` when `expectedTotal` disagrees with the server total; or "Open a shift before taking cash"
 - **403:** discount without `pos:discount` / grant · **400:** out of stock, validation, `PosSaleError`
@@ -125,8 +128,14 @@ Sales-history search. Query: `from`, `to` (dates), `cashier`, `phone`, `orderNum
 ### GET /api/pos/v1/sales/[id] · POST /api/pos/v1/sales/[id]/reprint
 Sale detail / receipt data for a reprint. 404 `{ error: "Sale not found" }`.
 
+### GET /api/pos/v1/sales/[id]/fiscal
+The ETA fiscal state of one sale, for the receipt footer. `pos:sell` only; returns no credential or configuration.
+
+- **200:** `null` when the order has no submission (a non-EG tenant, or an EG sale before its enqueue lands), otherwise `{ docType: "e_receipt" | "e_invoice", status, etaUuid, etaLongId, qrPayload, qrImageDataUrl }` (`SaleFiscalStatus` in `src/server/fiscal/read-model.ts`). `status` is an `eta_submission_status`; `accepted` and `rejected` are terminal, `failed` is retried by the worker, so a client must bound its polling by attempts or time.
+- **400:** `{ error: "Invalid sale id" }` for a non-uuid id.
+
 ### POST /api/pos/v1/sales/[id]/payments
-Adds a tender to an existing sale. Body is a `TenderInput` (`clientPaymentId`, `method`, `amount` required). Returns the receipt; the order's `payment_status` becomes `paid` or `partially_paid`. 409 with no open shift.
+Adds a tender to an existing sale. Body is a `TenderInput` (`clientPaymentId`, `method`, `amount` required). Returns the receipt; the order's `payment_status` becomes `paid` or `partially_paid`. 409 with no open shift; 400 for an inconsistent tender (`PosSaleError`); **422** `{ error, code: "payment_needs_verification" }` when the order's offline payment is still `pending_verification` (it must be resolved in the dashboard payments queue).
 
 ### POST /api/pos/v1/sales/[id]/refund
 - **Body** (`RefundInput` minus `orderId`): `{ clientRefundId, kind: "full" | "partial", lines, payments, reasonCode, reasonText?, shiftId?, grantToken? }` — each line carries a `restock` flag.
@@ -143,6 +152,7 @@ Adds a tender to an existing sale. Body is a `TenderInput` (`clientPaymentId`, `
 - **Auth:** device (attributed to the user who paired the device)
 - **Body:** `{ orderId: string, toStatus: "confirmed" | "preparing" | "ready" | "completed" | "cancelled" }`
 - **200:** `{ id, status }`. The order state machine still applies (see [state-machines.md](../flows/state-machines.md)).
+- **400:** `orderId` is not a uuid or `toStatus` is not in the list · **404:** `{ error, code }` unknown order · **422:** `{ error, code }` for a refused transition (an illegal move, a pending prescription review, or `payment_not_verified` when a `pending_verification` order is moved to `ready`, `out_for_delivery` or `completed`).
 
 ## Held tickets
 
