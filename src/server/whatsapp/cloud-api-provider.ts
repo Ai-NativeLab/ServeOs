@@ -1,8 +1,7 @@
-import { assertSendable, type OutboundMessage, type WhatsAppProvider } from "./provider";
+import { assertSendable, type ExchangeResult, type OutboundMessage, type WhatsAppProvider } from "./provider";
 import { resolveToken } from "./secrets";
+import { exchangeCode, GRAPH, GRAPH_TIMEOUT_MS } from "./graph";
 import type { WhatsappAccount } from "./schema";
-
-const GRAPH = "https://graph.facebook.com/v21.0";
 
 export function toBody(waId: string, msg: OutboundMessage): Record<string, unknown> {
   const base = { messaging_product: "whatsapp", recipient_type: "individual", to: waId };
@@ -41,11 +40,14 @@ export function toBody(waId: string, msg: OutboundMessage): Record<string, unkno
 export class CloudApiProvider implements WhatsAppProvider {
   async send(account: WhatsappAccount, waId: string, msg: OutboundMessage): Promise<string> {
     assertSendable(msg);
-    const token = await resolveToken(account.tokenRef);
+    const token = await resolveToken(account);
     const res = await fetch(`${GRAPH}/${account.phoneNumberId}/messages`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify(toBody(waId, msg)),
+      // Bounded: the status worker holds a lease on the row it is sending, and
+      // an unbounded request could outlive it.
+      signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS),
     });
     if (!res.ok) {
       // Never include the token or the raw response in the thrown message.
@@ -55,5 +57,9 @@ export class CloudApiProvider implements WhatsAppProvider {
     const id = json.messages?.[0]?.id;
     if (!id) throw new Error("WhatsApp send returned no message id");
     return id;
+  }
+
+  exchangeCode(code: string): Promise<ExchangeResult> {
+    return exchangeCode(code);
   }
 }

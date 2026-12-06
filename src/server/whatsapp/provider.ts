@@ -50,7 +50,32 @@ export function assertSendable(msg: OutboundMessage): void {
   }
 }
 
+/**
+ * What Meta says a completed Embedded Signup belongs to. Every identifier here
+ * comes from a server-to-server call — never from the browser callback: a
+ * client that could name its own phoneNumberId could squat or misroute another
+ * tenant's number.
+ *
+ * Exactly one of the two token fields is set. `accessToken` is the business
+ * token itself, which the linking service encrypts and stores; `tokenRef` is a
+ * ready-made reference (the operator-managed `env://` path).
+ */
+export type ExchangeResult = {
+  wabaId: string;
+  phoneNumberId: string;
+  displayPhoneNumber: string;
+  accessToken?: string;
+  tokenRef?: string;
+};
+
 export interface WhatsAppProvider {
   /** Returns the provider message id (wamid) of the sent message. */
   send(account: WhatsappAccount, waId: string, msg: OutboundMessage): Promise<string>;
+  /**
+   * Completes Embedded Signup: exchanges the one-time `code` the merchant's
+   * browser received for the business token, reads back which WhatsApp
+   * business account and phone number it covers, and subscribes this app to
+   * that account's webhooks so inbound messages start arriving.
+   */
+  exchangeCode(code: string): Promise<ExchangeResult>;
 }
