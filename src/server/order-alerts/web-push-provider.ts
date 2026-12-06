@@ -1,4 +1,6 @@
-import { GONE_STATUSES, PushSubscriptionGoneError, type PushMessage, type PushProvider, type PushTarget } from "./provider";
+import {
+  CREDENTIAL_STATUSES, GONE_STATUSES, PushCredentialsRejectedError, PushSubscriptionGoneError,
+  type PushMessage, type PushProvider, type PushTarget } from "./provider";
 
 export type VapidConfig = { publicKey: string; privateKey: string; subject: string };
 
@@ -28,6 +30,7 @@ export class WebPushProvider implements PushProvider {
     } catch (e) {
       const status = (e as { statusCode?: unknown })?.statusCode;
       if (typeof status === "number" && GONE_STATUSES.includes(status)) throw new PushSubscriptionGoneError(status);
+      if (typeof status === "number" && CREDENTIAL_STATUSES.includes(status)) throw new PushCredentialsRejectedError(status);
       throw e;
     }
   }

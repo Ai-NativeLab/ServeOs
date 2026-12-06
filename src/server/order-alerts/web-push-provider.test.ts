@@ -4,7 +4,7 @@ const sendNotification = vi.fn();
 vi.mock("web-push", () => ({ default: { sendNotification } }));
 
 import { WebPushProvider } from "./web-push-provider";
-import { PushSubscriptionGoneError } from "./provider";
+import { PushSubscriptionGoneError, PushCredentialsRejectedError } from "./provider";
 
 const vapid = { publicKey: "pub", privateKey: "priv", subject: "mailto:ops@x.com" };
 const target = { endpoint: "https://push.example/d", p256dh: "p", auth: "a" };
@@ -26,12 +26,22 @@ describe("WebPushProvider", () => {
     expect(options.timeout).toBeGreaterThan(0);
   });
 
-  it.each([401, 403, 404, 410])("reports a %i from the push service as a subscription that is gone, keeping the status", async (statusCode) => {
+  it.each([404, 410])("reports a %i as a subscription that is gone", async (statusCode) => {
     sendNotification.mockImplementation(async () => {
       throw Object.assign(new Error("Received unexpected response code"), { statusCode });
     });
     const failure = await new WebPushProvider(vapid).send(target, message).catch((e) => e);
     expect(failure).toBeInstanceOf(PushSubscriptionGoneError);
+    expect(failure.statusCode).toBe(statusCode);
+  });
+
+  it.each([401, 403])("reports a %i as our credentials being rejected — never as a dead subscription", async (statusCode) => {
+    sendNotification.mockImplementation(async () => {
+      throw Object.assign(new Error("Received unexpected response code"), { statusCode });
+    });
+    const failure = await new WebPushProvider(vapid).send(target, message).catch((e) => e);
+    expect(failure).toBeInstanceOf(PushCredentialsRejectedError);
+    expect(failure).not.toBeInstanceOf(PushSubscriptionGoneError);
     expect(failure.statusCode).toBe(statusCode);
   });
 

@@ -2,15 +2,17 @@ import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
-import { users, roles, userRoles } from "@/server/auth/schema";
+import { users, roles, userRoles, sessions } from "@/server/auth/schema";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { can } from "@/server/rbac/authorize";
 import type { RoleKey } from "@/server/rbac/permissions";
 import { redactedCause } from "@/lib/redacted-cause";
-import { activePushProvider } from "./config";
+import { activePushProvider, vapidPublicKey } from "./config";
 import { InvalidPushSubscriptionError } from "./errors";
-import { PushSubscriptionGoneError, type PushMessage, type PushProvider } from "./provider";
+import {
+  PushCredentialsRejectedError, PushSubscriptionGoneError, type PushMessage, type PushProvider,
+} from "./provider";
 import { orders } from "@/server/ordering/schema";
 import type { AlertFeed } from "@/lib/order-alerts";
 import { pushSubscriptions } from "./schema";
@@ -28,6 +30,9 @@ export type PushSubscriptionInput = {
   endpoint: string;
   keys: { p256dh: string; auth: string };
   userAgent?: string | null;
+  /** The VAPID public key the browser subscribed with. Defaults to the
+   *  server's current one. */
+  applicationServerKey?: string | null;
 };
 
 /** The session a device is being used under, and who is acting. */
@@ -58,7 +63,10 @@ function validated(input: PushSubscriptionInput): PushSubscriptionInput {
   const p256dh = typeof input.keys?.p256dh === "string" ? input.keys.p256dh.trim() : "";
   const auth = typeof input.keys?.auth === "string" ? input.keys.auth.trim() : "";
   if (!p256dh || !auth) throw new InvalidPushSubscriptionError("missing encryption keys");
-  return { endpoint, keys: { p256dh, auth }, userAgent: input.userAgent?.slice(0, 300) ?? null };
+  const key = typeof input.applicationServerKey === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(input.applicationServerKey)
+    ? input.applicationServerKey
+    : vapidPublicKey();
+  return { endpoint, keys: { p256dh, auth }, userAgent: input.userAgent?.slice(0, 300) ?? null, applicationServerKey: key };
 }
 
 /** SHA-256 of a session token. The table stores this, never the token. */
@@ -96,6 +104,7 @@ export async function savePushSubscription(
     const values = {
       tenantId, userId, endpoint: sub.endpoint,
       p256dh: sub.keys.p256dh, auth: sub.keys.auth, userAgent: sub.userAgent ?? null, sessionHash,
+      applicationServerKey: sub.applicationServerKey ?? null,
     };
     const [row] = await tx.insert(pushSubscriptions).values(values)
       .onConflictDoUpdate({
@@ -254,8 +263,21 @@ export function orderPlacedMessage(order: PlacedOrderAlert): PushMessage {
 
 /** The whole fan-out may run this long and no longer. */
 const FANOUT_TIMEOUT_MS = 3_000;
+/** Sends in flight at once. Bounded so that a credentials rejection can stop
+ *  the fan-out with only a few requests spent, rather than after all of them. */
+const FANOUT_CONCURRENCY = 4;
 
-export type PushFanoutResult = { sent: number; pruned: number; revoked: number; failed: number };
+export type PushFanoutResult = {
+  sent: number;
+  /** Deleted: the push service says the subscription is gone (404/410). */
+  pruned: number;
+  /** Deleted: the user or the session behind it no longer qualifies. */
+  revoked: number;
+  failed: number;
+  /** The push service refused our VAPID credentials (401/403). Nothing was
+   *  deleted and the rest of the fan-out was skipped. */
+  credentialsRejected: boolean;
+};
 
 /** Only the host: the full endpoint is a capability and never goes in a log. */
 function pushHost(endpoint: string): string {
@@ -270,72 +292,105 @@ function pushHost(endpoint: string): string {
  *
  * Who receives is decided HERE, at send time, not when the device subscribed:
  *  - the user must still be active, in this tenant, and hold `orders:manage`;
- *    a row whose user no longer qualifies is deleted, not just skipped;
- *  - a user who switched their alerts off is skipped and keeps their rows.
+ *  - the session the device is used under must still exist and be unexpired —
+ *    push ends with the sign-in, whether by sign-out or by expiry;
+ *    a row failing either test is DELETED, not just skipped;
+ *  - a user who switched their alerts off is skipped and keeps their rows;
+ *  - a row subscribed under an earlier VAPID key is skipped and kept: it
+ *    cannot work until that browser re-subscribes, which the dashboard does
+ *    the next time it is opened there.
+ *
+ * What the push service answers decides the rest:
+ *  - 404/410: that subscription is gone — the row is deleted;
+ *  - 401/403: OUR VAPID credentials were rejected. Nothing is deleted (a wrong
+ *    key would otherwise wipe every device), an error naming the cause is
+ *    logged once, and no further sends are started in this fan-out;
+ *  - anything else: counted, logged, and the row kept for the next order.
  *
  * Never throws: with no provider (VAPID keys absent) it returns before
- * touching the database; a slow push service is abandoned at
- * FANOUT_TIMEOUT_MS; a dead subscription is deleted. Failures are logged —
- * a wrong VAPID key shows up as every device answering 401/403.
+ * touching the database, and the whole fan-out is abandoned at
+ * FANOUT_TIMEOUT_MS.
  */
 export async function sendOrderPlacedPush(
   tenantId: string,
   order: PlacedOrderAlert,
   provider: PushProvider | null = activePushProvider(),
+  currentKey: string | null = vapidPublicKey(),
 ): Promise<PushFanoutResult> {
-  const result: PushFanoutResult = { sent: 0, pruned: 0, revoked: 0, failed: 0 };
+  const result: PushFanoutResult = { sent: 0, pruned: 0, revoked: 0, failed: 0, credentialsRejected: false };
   if (!provider) return result;
   try {
-    const { eligible, disqualified } = await withTenant(tenantId, (tx) => partitionSubscriptions(tx, tenantId));
-    if (disqualified.length > 0) {
-      result.revoked = await deleteSubscriptions(tenantId, disqualified, "push.subscription_revoked",
-        "Push subscription removed — its user can no longer work orders here");
+    const { eligible, ineligibleUsers, endedSessions } = await withTenant(tenantId, (tx) =>
+      partitionSubscriptions(tx, tenantId, currentKey));
+    if (ineligibleUsers.length > 0) {
+      result.revoked += await deleteSubscriptions(tenantId, ineligibleUsers, "push.subscription_revoked",
+        "Push subscription removed — its user can no longer work orders here", { reason: "user_ineligible" });
+    }
+    if (endedSessions.length > 0) {
+      result.revoked += await deleteSubscriptions(tenantId, endedSessions, "push.subscription_revoked",
+        "Push subscription removed — the sign-in it belonged to has ended", { reason: "session_ended" });
     }
     if (eligible.length === 0) return result;
 
     const message = orderPlacedMessage(order);
     const gone: string[] = [];
+    const queue = [...eligible];
+    let attempted = 0;
+    // Set by a credentials rejection, or by the timeout: no new send starts.
+    let halted = false;
     let settled = false;
-    const fanout = Promise.all(eligible.map(async (t) => {
-      try {
-        await provider.send(t, message);
-        if (!settled) result.sent++;
-      } catch (e) {
-        if (settled) return;
-        if (e instanceof PushSubscriptionGoneError) {
-          gone.push(t.id);
-          if (e.statusCode === 401 || e.statusCode === 403) {
-            console.error(
-              "[order-alerts] push service refused our credentials for a subscription; it was removed. "
-              + "Expected once per device after a VAPID key rotation — on every device, check VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY.",
-              { tenantId, orderId: order.orderId, host: pushHost(t.endpoint), status: e.statusCode },
-            );
+
+    const worker = async () => {
+      while (!halted && queue.length > 0) {
+        const t = queue.shift()!;
+        attempted++;
+        try {
+          await provider.send(t, message);
+          if (!settled) result.sent++;
+        } catch (e) {
+          if (settled) return;
+          if (e instanceof PushCredentialsRejectedError) {
+            if (!result.credentialsRejected) {
+              result.credentialsRejected = true;
+              console.error(
+                `[order-alerts] VAPID credentials rejected by the push service (${e.statusCode}). `
+                + "No subscription was removed and the rest of this fan-out was skipped. "
+                + "Check that VAPID_PRIVATE_KEY matches VAPID_PUBLIC_KEY, and VAPID_SUBJECT.",
+                { tenantId, orderId: order.orderId, host: pushHost(t.endpoint), status: e.statusCode, devices: eligible.length, attempted },
+              );
+            }
+            halted = true;
+          } else if (e instanceof PushSubscriptionGoneError) {
+            gone.push(t.id);
+          } else {
+            result.failed++;
+            console.error("[order-alerts] push send failed", {
+              tenantId, orderId: order.orderId, host: pushHost(t.endpoint),
+              status: (e as { statusCode?: unknown })?.statusCode ?? null, ...redactedCause(e),
+            });
           }
-          return;
         }
-        result.failed++;
-        console.error("[order-alerts] push send failed", {
-          tenantId, orderId: order.orderId, host: pushHost(t.endpoint),
-          status: (e as { statusCode?: unknown })?.statusCode ?? null, ...redactedCause(e),
-        });
       }
-    }));
+    };
+    const fanout = Promise.all(Array.from({ length: Math.min(FANOUT_CONCURRENCY, eligible.length) }, worker));
+
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timedOut = await Promise.race([
       fanout.then(() => false),
       new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), FANOUT_TIMEOUT_MS); }),
     ]);
     clearTimeout(timer);
+    halted = true;
     settled = true;
     if (timedOut) {
       console.error(`[order-alerts] push fan-out abandoned after ${FANOUT_TIMEOUT_MS}ms`, {
-        tenantId, orderId: order.orderId, devices: eligible.length, sent: result.sent,
+        tenantId, orderId: order.orderId, devices: eligible.length, attempted, sent: result.sent,
       });
     }
 
     if (gone.length > 0) {
       result.pruned = await deleteSubscriptions(tenantId, gone, "push.subscription_pruned",
-        "Push subscription removed — the push service no longer accepts it");
+        "Push subscription removed — the push service reports it gone", { reason: "gone" });
     }
   } catch (e) {
     // An order must never fail because a push did — but say that it did.
@@ -347,18 +402,27 @@ export async function sendOrderPlacedPush(
 type Deliverable = { id: string; endpoint: string; p256dh: string; auth: string };
 
 async function partitionSubscriptions(
-  tx: Tx, tenantId: string,
-): Promise<{ eligible: Deliverable[]; disqualified: string[] }> {
+  tx: Tx, tenantId: string, currentKey: string | null,
+): Promise<{ eligible: Deliverable[]; ineligibleUsers: string[]; endedSessions: string[] }> {
   const rows = await tx.select({
     id: pushSubscriptions.id, endpoint: pushSubscriptions.endpoint,
     p256dh: pushSubscriptions.p256dh, auth: pushSubscriptions.auth,
-    userId: pushSubscriptions.userId,
+    userId: pushSubscriptions.userId, applicationServerKey: pushSubscriptions.applicationServerKey,
     userTenantId: users.tenantId, status: users.status, alertsOn: users.orderAlertsEnabled,
+    // The table holds only a SHA-256 of the session token, so the match is
+    // made by hashing the candidate sessions — this user's own, which is a
+    // handful of rows. Must be the SAME user's session, live and unexpired.
+    sessionLive: sql<boolean>`exists (
+      select 1 from ${sessions}
+      where ${sessions.userId} = ${pushSubscriptions.userId}
+        and ${sessions.expiresAt} > now()
+        and encode(sha256(convert_to(${sessions.id}, 'UTF8')), 'hex') = ${pushSubscriptions.sessionHash}
+    )`,
   })
     .from(pushSubscriptions)
     .innerJoin(users, eq(users.id, pushSubscriptions.userId))
     .where(eq(pushSubscriptions.tenantId, tenantId));
-  if (rows.length === 0) return { eligible: [], disqualified: [] };
+  if (rows.length === 0) return { eligible: [], ineligibleUsers: [], endedSessions: [] };
 
   const held = await tx.select({ userId: userRoles.userId, key: roles.key })
     .from(userRoles)
@@ -368,24 +432,33 @@ async function partitionSubscriptions(
   for (const h of held) rolesOf.set(h.userId, [...(rolesOf.get(h.userId) ?? []), h.key as RoleKey]);
 
   const eligible: Deliverable[] = [];
-  const disqualified: string[] = [];
+  const ineligibleUsers: string[] = [];
+  const endedSessions: string[] = [];
   for (const r of rows) {
     const mayWorkOrders = r.userTenantId === tenantId && r.status === "active"
       && can(rolesOf.get(r.userId) ?? [], "orders:manage");
-    if (!mayWorkOrders) disqualified.push(r.id);
-    else if (r.alertsOn) eligible.push({ id: r.id, endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
+    if (!mayWorkOrders) { ineligibleUsers.push(r.id); continue; }
+    if (!r.sessionLive) { endedSessions.push(r.id); continue; }
+    if (!r.alertsOn) continue;
+    // Subscribed under a different VAPID key: it cannot work, and trying would
+    // only draw a 401/403 that looks like a credentials failure. Kept — the
+    // dashboard re-subscribes that browser the next time it is opened there.
+    if (currentKey && r.applicationServerKey && r.applicationServerKey !== currentKey) continue;
+    eligible.push({ id: r.id, endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth });
   }
-  return { eligible, disqualified };
+  return { eligible, ineligibleUsers, endedSessions };
 }
 
-async function deleteSubscriptions(tenantId: string, ids: string[], action: string, summary: string): Promise<number> {
+async function deleteSubscriptions(
+  tenantId: string, ids: string[], action: string, summary: string, metadata: Record<string, unknown>,
+): Promise<number> {
   return withTenant(tenantId, async (tx) => {
     const removed = await tx.delete(pushSubscriptions)
       .where(and(eq(pushSubscriptions.tenantId, tenantId), inArray(pushSubscriptions.id, ids)))
       .returning({ id: pushSubscriptions.id });
     for (const r of removed) {
       await recordAuditEvent({ tenantId, actorUserId: null, fingerprint: emptyFingerprint() }, {
-        action, entityType: "push_subscription", entityId: r.id, summary, actorType: "system",
+        action, entityType: "push_subscription", entityId: r.id, summary, metadata, actorType: "system",
       }, tx);
     }
     return removed.length;

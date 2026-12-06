@@ -76,3 +76,16 @@ export function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
   return out;
 }
+
+/**
+ * Whether a browser's existing subscription was made with `currentKey`. A
+ * subscription only ever works with the key it was created under, so `false`
+ * means the VAPID keys were rotated since and this device must subscribe
+ * again. A browser that does not expose the key gets the benefit of the doubt.
+ */
+export function subscribedWithKey(used: ArrayBuffer | null | undefined, currentKey: string): boolean {
+  if (!used) return true;
+  const a = new Uint8Array(used);
+  const b = urlBase64ToUint8Array(currentKey);
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
-  initialAlertState, nextAlertState, alertNotification, alertPollMs, urlBase64ToUint8Array, type AlertOrder,
+  initialAlertState, nextAlertState, alertNotification, alertPollMs, urlBase64ToUint8Array,
+  subscribedWithKey, type AlertOrder,
 } from "./order-alerts";
 
 const order = (id: string, n = 1): AlertOrder => ({
@@ -57,5 +58,23 @@ describe("urlBase64ToUint8Array", () => {
     // 0xfb 0xff 0xfe → "+//+" in base64, "-__-" URL-safe.
     expect([...urlBase64ToUint8Array("-__-")]).toEqual([0xfb, 0xff, 0xfe]);
     expect([...urlBase64ToUint8Array("AQI")]).toEqual([1, 2]);
+  });
+});
+
+describe("subscribedWithKey", () => {
+  const bytes = (...b: number[]) => new Uint8Array(b).buffer;
+
+  it("recognises a subscription made with the current VAPID key", () => {
+    expect(subscribedWithKey(bytes(0xfb, 0xff, 0xfe), "-__-")).toBe(true);
+  });
+
+  it("spots one made with a different key — the sign of a key rotation", () => {
+    expect(subscribedWithKey(bytes(0xfb, 0xff, 0xff), "-__-")).toBe(false);
+    expect(subscribedWithKey(bytes(0xfb, 0xff), "-__-")).toBe(false);
+  });
+
+  it("gives the benefit of the doubt when the browser does not expose the key", () => {
+    expect(subscribedWithKey(null, "-__-")).toBe(true);
+    expect(subscribedWithKey(undefined, "-__-")).toBe(true);
   });
 });

@@ -20,9 +20,17 @@ import { users } from "@/server/auth/schema";
  * presenting it is proof of holding the device. WITH CHECK still pins every
  * written row to the caller's own tenant.
  *
- * `sessionHash` is SHA-256 of the session token that subscribed, so sign-out
- * can remove this device's row without the browser's help. A hash, not the
- * token: this table must not become a second place to steal sessions from.
+ * `sessionHash` is SHA-256 of the session token the device is used under. It
+ * is what binds push to a live sign-in: sign-out removes the row by it, and
+ * every send requires it to match a session that still exists and has not
+ * expired. A hash, not the token: this table must not become a second place
+ * to steal sessions from.
+ *
+ * `applicationServerKey` is the VAPID public key the browser subscribed with.
+ * A subscription only ever works with that key, so after a key rotation a row
+ * carrying the old one is known-stale and is skipped at send time — which is
+ * what lets a 401/403 on a row carrying the CURRENT key be read as "our
+ * credentials are wrong" rather than "this device is old".
  *
  * `p256dh` and `auth` are the browser's public encryption key and shared
  * secret. They let the server ENCRYPT to that one browser; they authorize
@@ -38,6 +46,7 @@ export const pushSubscriptions = pgTable("push_subscriptions", {
   auth: text("auth").notNull(),
   userAgent: text("user_agent"),
   sessionHash: text("session_hash"),
+  applicationServerKey: text("application_server_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("push_subscriptions_endpoint").on(t.endpoint),

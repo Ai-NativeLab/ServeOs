@@ -1203,7 +1203,9 @@ describe("placeOrder — new-order alerts", () => {
   it("a POS sale raises no alert at all", async () => {
     const c = await withStaff("po-alert-3");
     const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
-    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const { createSession } = await import("@/server/auth/session");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } },
+      { sessionToken: await createSession(c.owner.id) });
     const provider = new FakePushProvider();
     const release = usePushProvider(provider);
     try {
@@ -1229,7 +1231,9 @@ describe("placeOrder — new-order alerts", () => {
   it("pushes to subscribed devices once the order commits — no outbox worker involved, no customer details", async () => {
     const c = await withStaff("po-alert-5");
     const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
-    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const { createSession } = await import("@/server/auth/session");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } },
+      { sessionToken: await createSession(c.owner.id) });
     const provider = new FakePushProvider();
     const release = usePushProvider(provider);
     let res;
@@ -1250,7 +1254,9 @@ describe("placeOrder — new-order alerts", () => {
     const c = await withStaff("po-alert-5b");
     const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
     const { useAfterResponseScheduler } = await import("@/server/runtime/after-response");
-    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const { createSession } = await import("@/server/auth/session");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } },
+      { sessionToken: await createSession(c.owner.id) });
     const provider = new FakePushProvider();
     const releaseProvider = usePushProvider(provider);
     const afterTheResponse: (() => Promise<void>)[] = [];
@@ -1271,7 +1277,9 @@ describe("placeOrder — new-order alerts", () => {
   it("a failing push never fails the order", async () => {
     const c = await withStaff("po-alert-6");
     const { usePushProvider, savePushSubscription } = await import("@/server/order-alerts");
-    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const { createSession } = await import("@/server/auth/session");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } },
+      { sessionToken: await createSession(c.owner.id) });
     const release = usePushProvider({ name: "broken", send: async () => { throw new Error("push service down"); } });
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {

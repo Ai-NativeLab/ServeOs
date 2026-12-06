@@ -6,18 +6,9 @@ export type PushMessage = { title: string; body: string; url: string; tag: strin
 export type PushTarget = { endpoint: string; p256dh: string; auth: string };
 
 /**
- * The push service will never deliver to this subscription again, and the row
- * should be deleted:
- *
- *  - 404 / 410 — the subscription no longer exists (browser data cleared,
- *    permission revoked, expired).
- *  - 401 / 403 — the push service refuses OUR credentials for it. That is what
- *    a subscription made under a previous VAPID key answers after the key pair
- *    is rotated, and it does not heal: the browser must subscribe again.
- *
- * `statusCode` is kept so the caller can tell the two apart in its log — a
- * 401/403 on EVERY device is the signature of a wrong VAPID key, not of dead
- * devices. Any other failure is treated as transient and the row is kept.
+ * 404 / 410 — the subscription no longer exists at the push service (browser
+ * data cleared, permission revoked, expired). It will never deliver again and
+ * the row is deleted.
  */
 export class PushSubscriptionGoneError extends Error {
   constructor(public readonly statusCode: number) {
@@ -26,8 +17,22 @@ export class PushSubscriptionGoneError extends Error {
   }
 }
 
-/** The statuses that mean "delete this subscription". */
-export const GONE_STATUSES: readonly number[] = [401, 403, 404, 410];
+/**
+ * 401 / 403 — the push service refused OUR credentials: the VAPID signature,
+ * key or subject. This says nothing about the device. A mis-deployed
+ * `VAPID_PRIVATE_KEY` makes every device in every tenant answer this way, so
+ * it must NEVER lead to a deletion — the caller logs it, stops the fan-out,
+ * and leaves every row where it is.
+ */
+export class PushCredentialsRejectedError extends Error {
+  constructor(public readonly statusCode: number) {
+    super(`push service rejected our VAPID credentials (${statusCode})`);
+    this.name = "PushCredentialsRejectedError";
+  }
+}
+
+export const GONE_STATUSES: readonly number[] = [404, 410];
+export const CREDENTIAL_STATUSES: readonly number[] = [401, 403];
 
 /** Shaped like EmailProvider (src/server/email/provider.ts): a tiny interface,
  *  one concrete implementation behind it, a fake for tests. */
@@ -41,8 +46,11 @@ export class FakePushProvider implements PushProvider {
   public sent: { subscription: PushTarget; message: PushMessage }[] = [];
   /** endpoint → the error its sends reject with. */
   public failFor = new Map<string, Error>();
+  /** Every endpoint a send was attempted for, failed or not. */
+  public attempts: string[] = [];
 
   async send(target: PushTarget, message: PushMessage): Promise<void> {
+    this.attempts.push(target.endpoint);
     const failure = this.failFor.get(target.endpoint);
     if (failure) throw failure;
     this.sent.push({ subscription: target, message });

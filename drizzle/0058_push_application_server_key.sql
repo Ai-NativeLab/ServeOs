@@ -1,0 +1,1 @@
+ALTER TABLE "push_subscriptions" ADD COLUMN "application_server_key" text;
