@@ -6,8 +6,10 @@ import { STOREFRONT_LOCALE_COOKIE, type Locale } from "@/lib/i18n";
 const ONE_YEAR_SECONDS = 365 * 24 * 60 * 60;
 
 /** The `document.cookie` assignment that records a shopper's language choice. */
-export function localeCookie(locale: Locale): string {
-  return `${STOREFRONT_LOCALE_COOKIE}=${locale}; path=/; max-age=${ONE_YEAR_SECONDS}; samesite=lax`;
+export function localeCookie(locale: Locale, secure: boolean): string {
+  // Same attributes the proxy uses when it first records the store's default,
+  // so the shopper's choice replaces that cookie instead of sitting beside it.
+  return `${STOREFRONT_LOCALE_COOKIE}=${locale}; path=/; max-age=${ONE_YEAR_SECONDS}; samesite=lax${secure ? "; secure" : ""}`;
 }
 
 /**
@@ -30,7 +32,7 @@ export function LanguageSwitch({ className = "" }: { className?: string }) {
       lang={next}
       aria-label={t("lang.switchAria")}
       onClick={() => {
-        document.cookie = localeCookie(next);
+        document.cookie = localeCookie(next, window.location.protocol === "https:");
         window.location.reload();
       }}
       className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-card/90 px-3 py-1.5 text-xs font-semibold text-ink shadow-sm backdrop-blur transition-colors hover:border-primary-ink ${className}`}

@@ -6,19 +6,29 @@ import * as schema from "./schema";
 // DATABASE_URL. A Next.js production build collects page data for every route
 // (which imports this module transitively); the build must not need database
 // credentials. The connection is created on first actual use at runtime.
-let _pool: Pool | undefined;
-let _db: NodePgDatabase<typeof schema> | undefined;
+//
+// The pool is kept on globalThis rather than in a module variable. This module
+// is evaluated more than once per process — the proxy is bundled apart from the
+// routes, and the dev server re-evaluates modules on every hot reload — and
+// each evaluation of a module-level `let` would open its own pool against the
+// same database. One process, one pool.
+type Shared = { pool: Pool; db: NodePgDatabase<typeof schema> };
+const SHARED = Symbol.for("serveos.db");
+const holder = globalThis as unknown as Record<symbol, Shared | undefined>;
 
-function ensure(): { pool: Pool; db: NodePgDatabase<typeof schema> } {
-  if (!_db || !_pool) {
-    const connectionString = process.env.DATABASE_URL;
-    if (!connectionString) {
-      throw new Error("DATABASE_URL is not set — check .env.local / .env.test");
-    }
-    _pool = new Pool({ connectionString });
-    _db = drizzle(_pool, { schema });
+function ensure(): Shared {
+  const existing = holder[SHARED];
+  // A pool that was ended (a test file's afterAll, a script's shutdown) is
+  // useless to whoever asks next; replace it rather than hand it out.
+  if (existing && !existing.pool.ended) return existing;
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("DATABASE_URL is not set — check .env.local / .env.test");
   }
-  return { pool: _pool, db: _db };
+  const pool = new Pool({ connectionString });
+  const shared: Shared = { pool, db: drizzle(pool, { schema }) };
+  holder[SHARED] = shared;
+  return shared;
 }
 
 function lazy<T extends object>(pick: () => T): T {

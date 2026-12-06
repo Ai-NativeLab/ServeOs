@@ -13,6 +13,7 @@ export default defineConfig({
       "src/proxy.test.ts",
       "src/proxy-storefront-locale.test.ts",
       "src/lib/i18n/**/*.test.ts",
+      "src/db/client.test.ts",
       // Parens must be escaped: tinyglobby reads (marketing) as an extglob
       // group, and silently matches ZERO files rather than erroring.
       "src/app/\\(marketing\\)/**/*.test.ts",

@@ -1,25 +1,57 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { classifyHost } from "./middleware-routing";
 import { declaresLocaleInQuery, marketingLocaleAction, queryLocale } from "./marketing-locale";
-import { resolveStorefrontLocale, STOREFRONT_LOCALE_COOKIE, isLocale } from "./lib/i18n";
+import { FALLBACK_LOCALE, STOREFRONT_LOCALE_COOKIE, isLocale, type Locale } from "./lib/i18n";
 import { getTenantDefaultLocale } from "./server/tenancy/default-locale";
 
+/** How long the proxy waits for a store's default locale before guessing. */
+export const LOCALE_LOOKUP_TIMEOUT_MS = 300;
+
+const ONE_YEAR_SECONDS = 365 * 24 * 60 * 60;
+
 /**
- * The storefront's language: the shopper's cookie when it names a supported
- * locale, otherwise the store's `defaultLocale`. The lookup is skipped when
- * the cookie already decides, and a failed lookup degrades to English — the
- * proxy sits in front of every storefront request, so a database hiccup here
- * must cost a shopper the right language, never the page.
+ * Only a page navigation needs the store's language. API routes take it from
+ * the request itself (or the cookie), and a static file has none — so neither
+ * is worth a database read in front of it.
  */
-async function storefrontLocale(req: NextRequest, slug: string) {
-  const cookie = req.cookies.get(STOREFRONT_LOCALE_COOKIE)?.value;
-  if (isLocale(cookie)) return cookie;
+function rendersAPage(pathname: string): boolean {
+  if (pathname.startsWith("/api/") || pathname === "/api") return false;
+  if (pathname.startsWith("/_next/")) return false;
+  if (pathname === "/apple-icon") return false;
+  return !/\.[a-z0-9]+$/i.test(pathname);
+}
+
+/**
+ * The store's default locale, or null when it cannot be had in time.
+ *
+ * The proxy sits in front of every storefront page, so it must never wait on
+ * the database: the read races a short timer, and a slow, failed or exhausted
+ * pool costs the shopper the right language (they get Arabic, the fallback),
+ * never the page. The lookup goes through the app's one shared pool
+ * (`@/db/client` keeps it on globalThis), not a connection of the proxy's own.
+ */
+async function storeDefaultLocale(slug: string): Promise<Locale | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), LOCALE_LOOKUP_TIMEOUT_MS);
+  });
+  // `.catch` is attached to the lookup itself, so a rejection that lands after
+  // the timer has already won is still handled.
+  const found = getTenantDefaultLocale(slug)
+    .then((value) => (isLocale(value) ? value : null))
+    .catch((error: unknown) => {
+      console.error("storefront locale lookup failed", { slug, error });
+      return null;
+    });
   try {
-    return resolveStorefrontLocale(cookie, await getTenantDefaultLocale(slug));
-  } catch (error) {
-    console.error("storefront locale lookup failed", { slug, error });
-    return resolveStorefrontLocale(cookie, null);
+    return await Promise.race([found, timedOut]);
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+function isHttps(req: NextRequest): boolean {
+  return req.nextUrl.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
 }
 
 export async function proxy(req: NextRequest) {
@@ -38,8 +70,22 @@ export async function proxy(req: NextRequest) {
   // Same reasoning: only this function may declare the locale.
   requestHeaders.delete("x-locale");
 
+  // The storefront's language: the shopper's cookie when it names a supported
+  // locale; otherwise, for a page navigation, the store's `defaultLocale` —
+  // which is then written back as that cookie, so each shopper costs ONE
+  // lookup, not one per request.
+  let rememberLocale: Locale | null = null;
   if (cls.surface === "storefront") {
-    requestHeaders.set("x-locale", await storefrontLocale(req, cls.slug));
+    const cookie = req.cookies.get(STOREFRONT_LOCALE_COOKIE)?.value;
+    if (isLocale(cookie)) {
+      requestHeaders.set("x-locale", cookie);
+    } else if (rendersAPage(req.nextUrl.pathname)) {
+      const storeDefault = await storeDefaultLocale(cls.slug);
+      requestHeaders.set("x-locale", storeDefault ?? FALLBACK_LOCALE);
+      // Only a real answer is remembered. A timeout or an unknown store is a
+      // guess, and pinning a guess for a year would outlive the blip.
+      rememberLocale = storeDefault;
+    }
   }
 
   if (cls.surface === "marketing") {
@@ -71,7 +117,20 @@ export async function proxy(req: NextRequest) {
     }
   }
 
-  return NextResponse.next({ request: { headers: requestHeaders } });
+  const res = NextResponse.next({ request: { headers: requestHeaders } });
+  if (rememberLocale) {
+    res.cookies.set(STOREFRONT_LOCALE_COOKIE, rememberLocale, {
+      path: "/",
+      maxAge: ONE_YEAR_SECONDS,
+      sameSite: "lax",
+      // Secure wherever the storefront is served over TLS — i.e. everywhere
+      // but plain-http local development, where a Secure cookie is dropped.
+      secure: isHttps(req),
+      // Not HttpOnly: the header language switch reads and rewrites it.
+      httpOnly: false,
+    });
+  }
+  return res;
 }
 
 export const config = {
