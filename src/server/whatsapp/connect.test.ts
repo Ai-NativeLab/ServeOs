@@ -179,6 +179,11 @@ describe("a merchant disconnects a number", () => {
     await expect(linkAccount(tenantId, { code: "c2" }, audit, provider)).resolves.toMatchObject({ status: "active" });
   });
 
+  it("treats a malformed account id as nothing to disconnect, not as a database error", async () => {
+    const tenantId = await seedTenant();
+    await expect(unlinkAccount(tenantId, "not-a-uuid", audit)).resolves.toBeUndefined();
+  });
+
   it("cannot disconnect another tenant's number", async () => {
     const t1 = await seedTenant();
     const t2 = await seedTenant();

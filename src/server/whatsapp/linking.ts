@@ -99,6 +99,8 @@ export async function linkAccount(
  * else is a no-op, so a repeated or cross-tenant request changes nothing.
  */
 export async function unlinkAccount(tenantId: string, accountId: string, audit: AuditActorInput): Promise<void> {
+  // The id arrives from a browser; a non-uuid would be a Postgres cast error.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) return;
   await withTenant(tenantId, async (tx) => {
     const [row] = await tx.update(whatsappAccounts)
       .set({ status: "disconnected", disconnectedAt: new Date() })
