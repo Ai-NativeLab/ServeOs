@@ -4,12 +4,17 @@ import { createDraftPo, listPurchaseOrders } from "@/server/purchasing/service";
 import { purchasingErrorResponse } from "../purchasing-errors";
 import { parseLines } from "./validation";
 import { invalidIdResponse } from "../invalid-id";
+import { enumQueryParam } from "../invalid-param";
+import { poStatusEnum } from "@/server/purchasing/schema";
 
 export async function GET(req: NextRequest) {
   const { ctx, denied } = await resolvePurchasingContext("purchasing:manage");
   if (denied) return denied;
-  const status = req.nextUrl.searchParams.get("status") ?? undefined;
-  const rows = await listPurchaseOrders(ctx.tenantId, { status: status as never });
+  // `status` lands in the `po_status` enum column: checked against the enum
+  // here, never cast, or a stray value is a 500 from the driver (#176).
+  const status = enumQueryParam(req.nextUrl.searchParams, "status", poStatusEnum.enumValues);
+  if (status.invalid) return status.invalid;
+  const rows = await listPurchaseOrders(ctx.tenantId, { status: status.value });
   return NextResponse.json({ purchaseOrders: rows });
 }
 

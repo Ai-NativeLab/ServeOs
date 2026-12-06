@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { NextRequest } from "next/server";
 import { invalidIdResponse } from "./invalid-id";
+import { enumQueryParam, dateQueryParam } from "./invalid-param";
 
 /**
  * #176 — "the same guard covers other id-accepting routes, not just
@@ -169,6 +170,79 @@ describe("id-accepting routes refuse a malformed UUID before any query (#176)", 
     expect(res.status).toBe(422);
     expect(await res.json()).toMatchObject({ code: "invalid_id", field: c.field });
     expect(queryRan).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * #176 review — the same defect one column type over. A list route's filter
+ * that lands in a Postgres ENUM column (`?status=`, `?kind=`, …) was cast in
+ * TypeScript and handed to the driver, so a value outside the enum came back
+ * as `invalid input value for enum` — another 500 for a routine bad request.
+ */
+const ENUM_CASES: Case[] = [
+  { route: "purchase-orders", method: "GET", query: "status=bogus", field: "status" },
+  { route: "inventory/counts", method: "GET", query: "status=bogus", field: "status" },
+  { route: "inventory/items", method: "GET", query: "kind=bogus", field: "kind" },
+  { route: "dashboard/notifications", method: "GET", query: "type=bogus", field: "type" },
+  { route: "dashboard/notifications", method: "GET", query: "severity=bogus", field: "severity" },
+  { route: "audit/events", method: "GET", query: "actorType=bogus", field: "actorType" },
+  // Not an enum, but the same failure on the same route: an unparseable date
+  // became an Invalid Date, which throws ("Invalid time value") when the
+  // driver serialises it — a 500 again.
+  { route: "audit/events", method: "GET", query: "from=bogus", field: "from" },
+  { route: "audit/events", method: "GET", query: "to=bogus", field: "to" },
+];
+
+describe("list routes refuse a filter value outside its enum before any query (#176)", () => {
+  beforeEach(() => queryRan.mockClear());
+
+  it.each(ENUM_CASES)("$method /api/$route?$query", async (c) => {
+    const res = await call(c);
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body).toMatchObject({ code: "invalid_parameter", field: c.field });
+    expect(JSON.stringify(body)).not.toContain("bogus"); // the value is never echoed
+    expect(queryRan).not.toHaveBeenCalled();
+  });
+});
+
+describe("enumQueryParam", () => {
+  const allowed = ["draft", "sent"] as const;
+  const params = (query: string) => new URLSearchParams(query);
+
+  it("returns a value that is in the enum", () => {
+    expect(enumQueryParam(params("status=sent"), "status", allowed)).toEqual({ value: "sent", invalid: null });
+  });
+
+  it.each(["", "other=1", "status="])("treats %j as no filter", (query) => {
+    expect(enumQueryParam(params(query), "status", allowed)).toEqual({ value: undefined, invalid: null });
+  });
+
+  it.each(["SENT", " sent", "sent,draft", "'; drop table orders; --"])("refuses %j with 422, the field and the allowed values", async (value) => {
+    const { invalid } = enumQueryParam(params(`status=${encodeURIComponent(value)}`), "status", allowed);
+    expect(invalid?.status).toBe(422);
+    expect(await invalid!.json()).toEqual({
+      error: "Invalid status", code: "invalid_parameter", field: "status", allowed: ["draft", "sent"],
+    });
+  });
+});
+
+describe("dateQueryParam", () => {
+  const params = (query: string) => new URLSearchParams(query);
+
+  it("parses an ISO date or timestamp", () => {
+    expect(dateQueryParam(params("from=2026-07-24"), "from").value).toEqual(new Date("2026-07-24"));
+    expect(dateQueryParam(params("from=2026-07-24T10:00:00.000Z"), "from").value).toEqual(new Date("2026-07-24T10:00:00.000Z"));
+  });
+
+  it.each(["", "to=2026-01-01", "from="])("treats %j as no filter", (query) => {
+    expect(dateQueryParam(params(query), "from")).toEqual({ value: undefined, invalid: null });
+  });
+
+  it("refuses what does not parse with 422, naming the field and never echoing the value", async () => {
+    const { invalid } = dateQueryParam(params("from=yesterday-ish"), "from");
+    expect(invalid?.status).toBe(422);
+    expect(await invalid!.json()).toEqual({ error: "Invalid from", code: "invalid_parameter", field: "from" });
   });
 });
 

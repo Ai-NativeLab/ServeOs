@@ -6,14 +6,16 @@ import { inventoryItems, inventoryItemKindEnum } from "@/server/inventory/schema
 import { assertInventoryUom, assertSameDimension } from "@/server/inventory/uom";
 import { DimensionalUomError } from "@/server/inventory/errors";
 import { invalidFactor } from "./validation";
-import type { InventoryItem } from "@/server/inventory/schema";
+import { enumQueryParam } from "../../invalid-param";
 
 export async function GET(req: NextRequest) {
   const { ctx, denied } = await resolveInventoryContext("inventory:view");
   if (denied) return denied;
   const p = req.nextUrl.searchParams;
+  const kind = enumQueryParam(p, "kind", inventoryItemKindEnum.enumValues);
+  if (kind.invalid) return kind.invalid;
   const items = await listItems(ctx.tenantId, {
-    kind: (p.get("kind") as InventoryItem["kind"]) ?? undefined,
+    kind: kind.value,
     isActive: p.get("isActive") ? p.get("isActive") === "true" : undefined,
     limit: p.get("limit") ? Number(p.get("limit")) : undefined,
   });
