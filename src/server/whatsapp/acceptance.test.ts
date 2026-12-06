@@ -124,7 +124,7 @@ describe("#218 done-when", () => {
 
     expect(tick.sent).toBe(1);
     expect(meta.sent).toEqual([{
-      waId: "201012345678",
+      waId: "201012345678", from: account.phoneNumberId,
       msg: { kind: "template", name: "order_confirmed", language: "en", bodyParams: [String(order.orderNumber), "Roma"] },
     }]);
   });

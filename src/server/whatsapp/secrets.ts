@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { eq } from "drizzle-orm";
 import type { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
@@ -15,56 +15,108 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * credential. Two reference schemes resolve:
  *
  *   db://<accountId>   the token Embedded Signup issued, encrypted with
- *                      AES-256-GCM under WHATSAPP_TOKEN_ENCRYPTION_KEY and
- *                      stored in `whatsapp_account_secrets` (FORCE RLS). This
- *                      is what lets a merchant connect with no developer step.
+ *                      AES-256-GCM and stored in `whatsapp_account_secrets`
+ *                      (FORCE RLS). This is what lets a merchant connect with
+ *                      no developer step.
  *   env://<NAME>       an operator-set environment variable. The original
  *                      dev/sandbox path; still honoured for rows that use it.
  *
- * The ciphertext is bound to its tenant and account (additional authenticated
- * data), so a row copied onto another account does not decrypt. Rotating the
- * key invalidates stored tokens: merchants would have to reconnect.
+ * STORED FORM:  v1.<key id>.<iv>.<tag>.<ciphertext>   (base64url segments)
+ *   key id  first 8 hex chars of SHA-256(key) — names the key without
+ *           revealing it, so the right one is chosen instead of guessed.
+ *   iv      exactly 12 random bytes;  tag  exactly 16 bytes. Both lengths are
+ *           checked before decrypting: GCM would otherwise accept a truncated
+ *           tag, which is a weaker forgery target.
+ *   The ciphertext is bound to its tenant and account as additional
+ *   authenticated data, so a row copied onto another account does not open.
+ *
+ * KEY ROTATION, with no merchant having to reconnect:
+ *   1. set WHATSAPP_TOKEN_ENCRYPTION_KEY_PREVIOUS to the current key,
+ *   2. set WHATSAPP_TOKEN_ENCRYPTION_KEY to the new key, deploy.
+ *   Every token is re-sealed under the new key the next time it is used; once
+ *   none carries the old key id, the PREVIOUS variable can be removed.
+ *
+ * A token that cannot be opened raises `TokenUnavailableError`. Callers treat
+ * that as "this number needs reconnecting" (see account-health.ts), never as a
+ * send that merely failed.
  */
 const KEY_ENV = "WHATSAPP_TOKEN_ENCRYPTION_KEY";
+const PREVIOUS_KEY_ENV = "WHATSAPP_TOKEN_ENCRYPTION_KEY_PREVIOUS";
 const VERSION = "v1";
+const IV_BYTES = 12;
+const TAG_BYTES = 16;
 
-function encryptionKey(): Buffer | null {
-  const raw = process.env[KEY_ENV]?.trim();
+/** The stored token for an account cannot be produced: no stored row, no key
+ *  that opens it, or a ciphertext that fails authentication. Carries no secret. */
+export class TokenUnavailableError extends Error {
+  constructor(public readonly reason: "missing" | "unknown_key" | "malformed" | "authentication_failed") {
+    super(`WhatsApp token unavailable: ${reason}`);
+    this.name = "TokenUnavailableError";
+  }
+}
+
+type AccountRef = { id: string; tenantId: string };
+type Key = { id: string; bytes: Buffer };
+
+function parseKey(envName: string): Key | null {
+  const raw = process.env[envName]?.trim();
   if (!raw) return null;
-  const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
-  return key.length === 32 ? key : null;
+  const bytes = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, "hex") : Buffer.from(raw, "base64");
+  if (bytes.length !== 32) return null;
+  return { id: createHash("sha256").update(bytes).digest("hex").slice(0, 8), bytes };
 }
 
 /** True when the deployment holds a usable 32-byte key (base64 or hex). */
 export function tokenEncryptionConfigured(): boolean {
-  return encryptionKey() !== null;
+  return parseKey(KEY_ENV) !== null;
 }
 
-function requireKey(): Buffer {
-  const key = encryptionKey();
+function currentKey(): Key {
+  const key = parseKey(KEY_ENV);
   if (!key) throw new Error(`${KEY_ENV} is not set to a 32-byte key (base64 or hex)`);
   return key;
 }
 
-function aad(account: { id: string; tenantId: string }): Buffer {
+function aad(account: AccountRef): Buffer {
   return Buffer.from(`${account.tenantId}:${account.id}`);
 }
 
-function seal(token: string, account: { id: string; tenantId: string }): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", requireKey(), iv);
+/** Encrypts under the CURRENT key. Exported for tests and for re-sealing. */
+export function sealToken(token: string, account: AccountRef): string {
+  const key = currentKey();
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv("aes-256-gcm", key.bytes, iv, { authTagLength: TAG_BYTES });
   cipher.setAAD(aad(account));
   const body = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
-  return [VERSION, iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), body.toString("base64url")].join(".");
+  return [VERSION, key.id, iv.toString("base64url"), cipher.getAuthTag().toString("base64url"), body.toString("base64url")].join(".");
 }
 
-function open(sealed: string, account: { id: string; tenantId: string }): string {
-  const [version, iv, tag, body] = sealed.split(".");
-  if (version !== VERSION || !iv || !tag || !body) throw new Error("WhatsApp token is stored in an unknown format");
-  const decipher = createDecipheriv("aes-256-gcm", requireKey(), Buffer.from(iv, "base64url"));
-  decipher.setAAD(aad(account));
-  decipher.setAuthTag(Buffer.from(tag, "base64url"));
-  return Buffer.concat([decipher.update(Buffer.from(body, "base64url")), decipher.final()]).toString("utf8");
+function openWith(sealed: string, account: AccountRef): { token: string; keyId: string } {
+  const [version, keyId, ivPart, tagPart, bodyPart] = sealed.split(".");
+  if (version !== VERSION || !keyId || !ivPart || !tagPart || bodyPart === undefined) {
+    throw new TokenUnavailableError("malformed");
+  }
+  const iv = Buffer.from(ivPart, "base64url");
+  const tag = Buffer.from(tagPart, "base64url");
+  if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) throw new TokenUnavailableError("malformed");
+
+  const key = [parseKey(KEY_ENV), parseKey(PREVIOUS_KEY_ENV)].find((k) => k?.id === keyId);
+  if (!key) throw new TokenUnavailableError("unknown_key");
+
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key.bytes, iv, { authTagLength: TAG_BYTES });
+    decipher.setAAD(aad(account));
+    decipher.setAuthTag(tag);
+    const token = Buffer.concat([decipher.update(Buffer.from(bodyPart, "base64url")), decipher.final()]).toString("utf8");
+    return { token, keyId };
+  } catch {
+    throw new TokenUnavailableError("authentication_failed");
+  }
+}
+
+/** Decrypts with whichever configured key (current or previous) sealed it. */
+export function openToken(sealed: string, account: AccountRef): string {
+  return openWith(sealed, account).token;
 }
 
 /**
@@ -75,9 +127,11 @@ function open(sealed: string, account: { id: string; tenantId: string }): string
 export async function storeAccountToken(
   tx: Tx, account: { id: string; tenantId: string }, token: string,
 ): Promise<string> {
-  await tx.insert(whatsappAccountSecrets).values({
-    accountId: account.id, tenantId: account.tenantId, ciphertext: seal(token, account),
-  });
+  const ciphertext = sealToken(token, account);
+  // Upsert: reconnecting a number replaces its token in place.
+  await tx.insert(whatsappAccountSecrets)
+    .values({ accountId: account.id, tenantId: account.tenantId, ciphertext })
+    .onConflictDoUpdate({ target: whatsappAccountSecrets.accountId, set: { ciphertext, createdAt: new Date() } });
   return `db://${account.id}`;
 }
 
@@ -86,7 +140,11 @@ export async function deleteAccountToken(tx: Tx, accountId: string): Promise<voi
   await tx.delete(whatsappAccountSecrets).where(eq(whatsappAccountSecrets.accountId, accountId));
 }
 
-/** Resolves an account's token reference to the live Meta access token. */
+/**
+ * Resolves an account's token reference to the live Meta access token, or
+ * throws `TokenUnavailableError`. A token opened with the PREVIOUS key is
+ * re-sealed under the current one on the way out.
+ */
 export async function resolveToken(
   account: Pick<WhatsappAccount, "id" | "tenantId" | "tokenRef">,
 ): Promise<string> {
@@ -94,15 +152,23 @@ export async function resolveToken(
 
   if (tokenRef.startsWith("env://")) {
     const v = process.env[tokenRef.slice("env://".length)];
-    if (!v) throw new Error(`WhatsApp token ref unresolved: ${tokenRef}`);
+    if (!v) throw new TokenUnavailableError("missing");
     return v;
   }
 
   if (tokenRef.startsWith("db://")) {
     const [row] = await withTenant(account.tenantId, (tx) =>
       tx.select().from(whatsappAccountSecrets).where(eq(whatsappAccountSecrets.accountId, account.id)).limit(1));
-    if (!row) throw new Error("WhatsApp token ref unresolved: no stored token for this account");
-    return open(row.ciphertext, account);
+    if (!row) throw new TokenUnavailableError("missing");
+
+    const { token, keyId } = openWith(row.ciphertext, account);
+    const current = parseKey(KEY_ENV);
+    if (current && current.id !== keyId) {
+      await withTenant(account.tenantId, (tx) => tx.update(whatsappAccountSecrets)
+        .set({ ciphertext: sealToken(token, account) })
+        .where(eq(whatsappAccountSecrets.accountId, account.id)));
+    }
+    return token;
   }
 
   throw new Error(`Unsupported WhatsApp token ref scheme: ${tokenRef.split("://")[0]}`);

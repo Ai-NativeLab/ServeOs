@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { exchangeCode } from "./graph";
+import { exchangeCode, subscribeApp, listMessageTemplates } from "./graph";
 
 /**
  * No real call to Meta is ever made here: `fetch` is replaced with a stand-in
@@ -54,7 +54,7 @@ describe("exchangeCode (Embedded Signup, server side)", () => {
 
     expect(result).toEqual({
       wabaId: "waba-77", phoneNumberId: "pn-55", displayPhoneNumber: "+20 10 1234 5678",
-      accessToken: "BUSINESS-TOKEN",
+      alternatives: [], accessToken: "BUSINESS-TOKEN",
     });
     const exchange = new URL(calls[0].url);
     expect(exchange.pathname).toMatch(/\/oauth\/access_token$/);
@@ -62,18 +62,28 @@ describe("exchangeCode (Embedded Signup, server side)", () => {
     expect(exchange.searchParams.get("code")).toBe("signup-code");
   });
 
-  it("subscribes the app to the business account's webhooks with the customer's own token", async () => {
+  it("changes nothing on Meta's side: the exchange only reads", async () => {
     const calls = stubGraph();
-
     await exchangeCode("signup-code");
-
-    const sub = calls.find((c) => c.url.endsWith("/waba-77/subscribed_apps"));
-    expect(sub).toMatchObject({ method: "POST", auth: "Bearer BUSINESS-TOKEN" });
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
 
-  it("fails the link when the webhook subscription is refused — a number that cannot receive is not connected", async () => {
-    stubGraph({ "/waba-77/subscribed_apps": { status: 403, body: { error: { message: "nope" } } } });
-    await expect(exchangeCode("signup-code")).rejects.toThrow(/subscri/i);
+  it("links the number the merchant selected when the business account has several", async () => {
+    stubGraph({
+      "/waba-77/phone_numbers": { body: { data: [
+        { id: "pn-55", display_phone_number: "+20 10 1234 5678" },
+        { id: "pn-66", display_phone_number: "+20 11 1111 2222" },
+      ] } },
+    });
+
+    const result = await exchangeCode("signup-code", { wabaId: "waba-77", phoneNumberId: "pn-66" });
+
+    expect(result).toMatchObject({ wabaId: "waba-77", phoneNumberId: "pn-66", displayPhoneNumber: "+20 11 1111 2222" });
+  });
+
+  it("refuses a selected number the token does not cover, however the browser named it", async () => {
+    stubGraph();
+    await expect(exchangeCode("signup-code", { phoneNumberId: "pn-of-another-merchant" })).rejects.toThrow(/not covered/);
   });
 
   it("never puts the app secret or the token in an error message", async () => {
@@ -88,5 +98,38 @@ describe("exchangeCode (Embedded Signup, server side)", () => {
     stubGraph();
     delete process.env.WHATSAPP_APP_SECRET;
     await expect(exchangeCode("signup-code")).rejects.toThrow(/not configured/i);
+  });
+});
+
+describe("subscribeApp", () => {
+  it("subscribes the app to the business account's webhooks with the customer's own token", async () => {
+    const calls = stubGraph();
+    await subscribeApp("waba-77", "BUSINESS-TOKEN");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ method: "POST", auth: "Bearer BUSINESS-TOKEN" });
+    expect(calls[0].url).toMatch(/\/waba-77\/subscribed_apps$/);
+  });
+
+  it("throws when Meta refuses, naming only the status", async () => {
+    stubGraph({ "/waba-77/subscribed_apps": { status: 403, body: { error: { message: "nope" } } } });
+    await expect(subscribeApp("waba-77", "BUSINESS-TOKEN")).rejects.toThrow(/subscription failed: 403/);
+  });
+});
+
+describe("listMessageTemplates", () => {
+  it("returns each template's name, language and review status", async () => {
+    const calls = stubGraph({
+      "/waba-77/message_templates": { body: { data: [
+        { id: "1", name: "order_confirmed", language: "en_US", status: "APPROVED" },
+        { id: "2", name: "order_ready", language: "ar", status: "REJECTED" },
+        { name: "broken" },
+      ] } },
+    });
+
+    expect(await listMessageTemplates("waba-77", "BUSINESS-TOKEN")).toEqual([
+      { id: "1", name: "order_confirmed", language: "en_US", status: "APPROVED" },
+      { id: "2", name: "order_ready", language: "ar", status: "REJECTED" },
+    ]);
+    expect(calls[0].auth).toBe("Bearer BUSINESS-TOKEN");
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
@@ -7,8 +7,12 @@ import { checkQuota, requireFeature } from "@/server/entitlements";
 import { whatsappAccounts, type WhatsappAccount } from "./schema";
 import { CloudApiProvider } from "./cloud-api-provider";
 import { storeAccountToken, deleteAccountToken, tokenEncryptionConfigured } from "./secrets";
-import { WhatsappNumberAlreadyLinkedError, WhatsappNotConfiguredError } from "./errors";
-import type { WhatsAppProvider } from "./provider";
+import { WhatsappNumberAlreadyLinkedError, WhatsappNotConfiguredError, WhatsappNumberSelectionError } from "./errors";
+import { SignupSelectionError, type SignupSelection } from "./signup-selection";
+import { syncTemplates } from "./templates";
+import type { ExchangeResult, WhatsAppProvider } from "./provider";
+
+type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
 
 export { WhatsappNumberAlreadyLinkedError } from "./errors";
 
@@ -21,47 +25,116 @@ function isUniqueViolation(e: unknown): boolean {
   return code?.code === "23505" || code?.cause?.code === "23505";
 }
 
+async function activeCount(tx: Tx, tenantId: string): Promise<number> {
+  const rows = await tx.select({ id: whatsappAccounts.id }).from(whatsappAccounts)
+    .where(and(eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.status, "active")));
+  return rows.length;
+}
+
+/** Who actively holds each of these numbers right now (control-plane read). */
+async function holdersOf(phoneNumberIds: string[]): Promise<Map<string, WhatsappAccount>> {
+  const rows = await db.select().from(whatsappAccounts)
+    .where(and(inArray(whatsappAccounts.phoneNumberId, phoneNumberIds), eq(whatsappAccounts.status, "active")));
+  return new Map(rows.map((r) => [r.phoneNumberId, r]));
+}
+
 /**
  * Connects a WhatsApp number to a tenant from an Embedded Signup `code`.
  *
- * The plan is checked BEFORE the code is exchanged — the whatsapp feature, then
- * the number quota — so a tenant that may not connect never spends a signup.
- * The number's identifiers then come from the provider's server-to-server
- * exchange, never from the caller.
+ * In order, and the order is the point:
+ *   1. the plan — the whatsapp feature, then the number quota — BEFORE the code
+ *      is exchanged, so a tenant that may not connect never spends a signup;
+ *   2. the exchange, which only reads from Meta. `selection` (what the popup
+ *      told the browser) chooses among what the token covers, nothing more;
+ *   3. "is this number already connected?" BEFORE anything is changed on
+ *      Meta's side, so another store's number is refused untouched;
+ *   4. the webhook subscription;
+ *   5. the insert, under a per-tenant lock with the quota re-counted inside it
+ *      — two simultaneous links cannot both take the last slot.
+ *
+ * Linking a number this store ALREADY has is a reconnect: its token is
+ * replaced and "needs reconnecting" is cleared; no second row, no quota.
  */
 export async function linkAccount(
   tenantId: string,
-  input: { code: string },
+  input: { code: string; selection?: SignupSelection },
   audit: AuditActorInput,
-  provider: Pick<WhatsAppProvider, "exchangeCode"> = new CloudApiProvider(),
+  provider: Pick<WhatsAppProvider, "exchangeCode" | "subscribeApp" | "listTemplates"> = new CloudApiProvider(),
 ): Promise<WhatsappAccount> {
   await requireFeature(tenantId, "whatsapp");
 
-  const existing = await withTenant(tenantId, (tx) =>
-    tx.select().from(whatsappAccounts)
-      .where(and(eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.status, "active"))));
-  await checkQuota(tenantId, "whatsapp_numbers", existing.length);
+  // The early quota answer, so a store with no slot left does not spend a
+  // signup. It is skipped when one of the store's numbers needs reconnecting:
+  // that signup may be for a number it already holds, which takes no slot.
+  // (The binding check is step 5.)
+  const mine = await withTenant(tenantId, (tx) => tx.select().from(whatsappAccounts)
+    .where(and(eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.status, "active"))));
+  const mayBeReconnect = mine.some((a) => a.needsReconnectAt !== null);
+  if (!mayBeReconnect) await checkQuota(tenantId, "whatsapp_numbers", mine.length);
 
   // Identifiers come from Meta, never from the caller.
-  const meta = await provider.exchangeCode(input.code);
+  let meta: ExchangeResult;
+  try {
+    meta = await provider.exchangeCode(input.code, input.selection);
+  } catch (e) {
+    if (e instanceof SignupSelectionError) throw new WhatsappNumberSelectionError();
+    throw e;
+  }
+  const holders = await holdersOf([meta.phoneNumberId, ...(meta.alternatives ?? []).map((a) => a.phoneNumberId)]);
+
+  // The signup named the account but not the number: link the one that is not
+  // connected yet, and refuse to guess between several.
+  if (meta.alternatives && meta.alternatives.length > 0) {
+    const free = [meta, ...meta.alternatives].filter((c) => !holders.has(c.phoneNumberId));
+    if (free.length > 1) throw new WhatsappNumberSelectionError();
+    if (free.length === 1) meta = { ...meta, phoneNumberId: free[0].phoneNumberId, displayPhoneNumber: free[0].displayPhoneNumber };
+  }
 
   // A token we are handed must be encryptable, or it would have nowhere safe
   // to live. (The dashboard checks this before it ever starts a signup.)
   if (meta.accessToken && !tokenEncryptionConfigured()) throw new WhatsappNotConfiguredError();
   if (!meta.accessToken && !meta.tokenRef) throw new Error("WhatsApp exchange returned neither a token nor a token reference");
 
-  // Control-plane read: an active number belongs to exactly one tenant. The
-  // partial unique index is the real guard; this turns the common case into a
-  // message a merchant can act on instead of a constraint error.
-  const [taken] = await db.select({ tenantId: whatsappAccounts.tenantId }).from(whatsappAccounts)
-    .where(and(eq(whatsappAccounts.phoneNumberId, meta.phoneNumberId), eq(whatsappAccounts.status, "active")))
-    .limit(1);
-  if (taken) throw new WhatsappNumberAlreadyLinkedError(taken.tenantId === tenantId);
+  // An active number belongs to exactly one tenant. The partial unique index
+  // is the real guard; this turns the common case into a message a merchant
+  // can act on, and it runs before Meta is asked to change anything.
+  const holder = holders.get(meta.phoneNumberId);
+  if (holder && holder.tenantId !== tenantId) throw new WhatsappNumberAlreadyLinkedError(false);
+  if (holder && !meta.accessToken) throw new WhatsappNumberAlreadyLinkedError(true);
+  if (!holder) await checkQuota(tenantId, "whatsapp_numbers", mine.length);
 
-  const id = randomUUID();
+  if (meta.accessToken) await provider.subscribeApp(meta.wabaId, meta.accessToken);
+
+  const id = holder?.id ?? randomUUID();
+  let account: WhatsappAccount;
   try {
-    return await withTenant(tenantId, async (tx) => {
-      const [account] = await tx.insert(whatsappAccounts).values({
+    account = await withTenant(tenantId, async (tx) => {
+      // Serialises this tenant's links. Deliberately NOT hashtext(tenantId):
+      // the audit chain takes that one inside this transaction.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${tenantId}:whatsapp-link`})::bigint)`);
+
+      if (holder) {
+        const [row] = await tx.update(whatsappAccounts)
+          .set({ wabaId: meta.wabaId, displayPhoneNumber: meta.displayPhoneNumber, tokenRef: `db://${id}`, needsReconnectAt: null })
+          .where(and(eq(whatsappAccounts.id, id), eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.status, "active")))
+          .returning();
+        if (!row) throw new WhatsappNumberAlreadyLinkedError(false);
+        await storeAccountToken(tx, { id, tenantId }, meta.accessToken!);
+        await recordAuditEvent(auditCtx(tenantId, audit), {
+          action: "whatsapp.account_relinked",
+          entityType: "whatsapp_account",
+          entityId: id,
+          summary: `Reconnected WhatsApp number ${meta.displayPhoneNumber}`,
+          metadata: { wabaId: meta.wabaId, phoneNumberId: meta.phoneNumberId },
+        }, tx);
+        return row;
+      }
+
+      // The binding quota check: counted under the lock, so a concurrent link
+      // has either committed (and is counted) or is waiting behind this one.
+      await checkQuota(tenantId, "whatsapp_numbers", await activeCount(tx, tenantId));
+
+      const [row] = await tx.insert(whatsappAccounts).values({
         id,
         tenantId,
         wabaId: meta.wabaId,
@@ -78,18 +151,30 @@ export async function linkAccount(
       await recordAuditEvent(auditCtx(tenantId, audit), {
         action: "whatsapp.account_linked",
         entityType: "whatsapp_account",
-        entityId: account.id,
+        entityId: row.id,
         summary: `Linked WhatsApp number ${meta.displayPhoneNumber}`,
         metadata: { wabaId: meta.wabaId, phoneNumberId: meta.phoneNumberId },
       }, tx);
 
-      return account;
+      return row;
     });
   } catch (e) {
-    // Lost a race for the same number against another link.
+    // Lost a race for the same number against another tenant's link.
     if (isUniqueViolation(e)) throw new WhatsappNumberAlreadyLinkedError(false);
     throw e;
   }
+
+  // Templates Meta approved before this moment never produce a webhook for us.
+  // Best effort: the number is connected either way, and the settings page can
+  // refresh later. Only attempted when we hold a token to ask with.
+  if (meta.accessToken) {
+    try {
+      await syncTemplates(account, provider);
+    } catch (e) {
+      console.error("whatsapp: template sync after linking failed", e instanceof Error ? e.message : e);
+    }
+  }
+  return account;
 }
 
 /**

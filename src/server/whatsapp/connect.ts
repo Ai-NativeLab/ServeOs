@@ -10,6 +10,7 @@ import { listStatusTemplates } from "./templates";
 import { linkAccount } from "./linking";
 import { WhatsappNotConfiguredError, WhatsappSignupFailedError } from "./errors";
 import type { WhatsAppProvider } from "./provider";
+import type { SignupSelection } from "./signup-selection";
 
 export { WhatsappNotConfiguredError } from "./errors";
 
@@ -110,12 +111,13 @@ export async function connectAccount(
   tenantId: string,
   code: string,
   audit: AuditActorInput,
-  provider?: Pick<WhatsAppProvider, "exchangeCode">,
+  provider?: Pick<WhatsAppProvider, "exchangeCode" | "subscribeApp" | "listTemplates">,
+  selection?: SignupSelection,
 ): Promise<WhatsappAccount> {
   if (!whatsappConnectConfig().available) throw new WhatsappNotConfiguredError();
   if (!code.trim()) throw new WhatsappSignupFailedError();
   try {
-    return await linkAccount(tenantId, { code }, audit, provider);
+    return await linkAccount(tenantId, { code, selection }, audit, provider);
   } catch (e) {
     if (e instanceof DomainError) throw e;
     console.error("whatsapp: connect failed", e instanceof Error ? e.message : e);

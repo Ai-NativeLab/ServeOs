@@ -3,7 +3,8 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { whatsappAccounts, whatsappTemplates, type WhatsappTemplate } from "./schema";
+import { whatsappAccounts, whatsappTemplates, type WhatsappAccount, type WhatsappTemplate } from "./schema";
+import type { WhatsAppProvider } from "./provider";
 import type { AnnouncedStatus } from "./status-updates";
 
 /**
@@ -58,6 +59,10 @@ export type TemplateStatusUpdate = {
   event: string;
   templateId: string | null;
   reason: string | null;
+  /** When Meta says it happened (the webhook entry's own time). Absent means
+   *  "now". Meta redelivers and reorders webhooks; this is what makes both
+   *  harmless — see `applyStatus`. */
+  at?: Date | null;
 };
 
 /** Events that say nothing about whether the template can be sent — it stays
@@ -73,11 +78,60 @@ function nextStatus(event: string, current: WhatsappTemplate | undefined): strin
   return e;
 }
 
+type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
 /**
- * Applies one template status event from Meta to every ACTIVE account on that
- * WhatsApp business account. Returns how many accounts it touched — 0 for a
- * business account nobody here has connected, which is a normal thing to
- * receive and not an error.
+ * Writes one status observation for one account's template, on the caller's
+ * tenant tx. Returns whether anything changed.
+ *
+ * ORDER-SAFE AND IDEMPOTENT: an observation is applied only when it is NEWER
+ * than the one already stored (`statusAt`). So a webhook Meta delivers twice is
+ * a no-op the second time, and an old PAUSED that arrives after a newer
+ * APPROVED cannot switch the template back off. An unchanged status only
+ * advances the clock; it is not audited.
+ */
+async function applyStatus(
+  tx: Tx,
+  account: { id: string; tenantId: string },
+  obs: { name: string; language: string; status: string; at: Date; templateId: string | null; reason: string | null; source: string },
+  current: WhatsappTemplate | undefined,
+): Promise<boolean> {
+  if (current?.statusAt && obs.at.getTime() <= current.statusAt.getTime()) return false;
+
+  const changed = current?.status !== obs.status;
+  const previousStatus = changed ? (current?.status ?? null) : (current?.previousStatus ?? null);
+  const [row] = await tx.insert(whatsappTemplates).values({
+    tenantId: account.tenantId, accountId: account.id, name: obs.name, language: obs.language,
+    status: obs.status, previousStatus, metaTemplateId: obs.templateId, reason: obs.reason, statusAt: obs.at,
+  }).onConflictDoUpdate({
+    target: [whatsappTemplates.accountId, whatsappTemplates.name, whatsappTemplates.language],
+    set: {
+      status: obs.status, previousStatus, statusAt: obs.at, updatedAt: new Date(),
+      metaTemplateId: obs.templateId ?? current?.metaTemplateId ?? null, reason: obs.reason,
+    },
+  }).returning();
+  if (!changed) return false;
+
+  await recordAuditEvent(
+    { tenantId: account.tenantId, actorUserId: null, fingerprint: emptyFingerprint() },
+    {
+      action: "whatsapp.template_status_changed",
+      entityType: "whatsapp_template",
+      entityId: row.id,
+      summary: `WhatsApp template "${obs.name}" (${obs.language}) is now ${obs.status}`,
+      metadata: { before: current?.status ?? null, after: obs.status, source: obs.source, reason: obs.reason },
+      actorType: "system",
+    },
+    tx,
+  );
+  return true;
+}
+
+/**
+ * Applies one template status event from Meta's webhook to every ACTIVE
+ * account on that WhatsApp business account. Returns how many accounts it
+ * changed — 0 for a business account nobody here has connected (a normal thing
+ * to receive, not an error), and 0 for a redelivered or out-of-date event.
  */
 export async function recordTemplateStatus(wabaId: string, update: TemplateStatusUpdate): Promise<number> {
   // Control-plane read: the webhook names a WABA, and the tenant is what we are
@@ -85,6 +139,7 @@ export async function recordTemplateStatus(wabaId: string, update: TemplateStatu
   const accounts = await db.select().from(whatsappAccounts)
     .where(and(eq(whatsappAccounts.wabaId, wabaId), eq(whatsappAccounts.status, "active")));
   const language = canonicalLanguage(update.language);
+  const at = update.at ?? new Date();
   let touched = 0;
 
   for (const account of accounts) {
@@ -98,36 +153,56 @@ export async function recordTemplateStatus(wabaId: string, update: TemplateStatu
 
       const status = nextStatus(update.event, current);
       if (!status) return false;
-
-      const [row] = await tx.insert(whatsappTemplates).values({
-        tenantId: account.tenantId, accountId: account.id, name: update.name, language,
-        status, previousStatus: current?.status ?? null,
-        metaTemplateId: update.templateId, reason: update.reason,
-      }).onConflictDoUpdate({
-        target: [whatsappTemplates.accountId, whatsappTemplates.name, whatsappTemplates.language],
-        set: {
-          status, previousStatus: current?.status ?? null,
-          metaTemplateId: update.templateId, reason: update.reason, updatedAt: new Date(),
-        },
-      }).returning();
-
-      await recordAuditEvent(
-        { tenantId: account.tenantId, actorUserId: null, fingerprint: emptyFingerprint() },
-        {
-          action: "whatsapp.template_status_changed",
-          entityType: "whatsapp_template",
-          entityId: row.id,
-          summary: `WhatsApp template "${update.name}" (${language}) is now ${status}`,
-          metadata: { before: current?.status ?? null, after: status, event: update.event, reason: update.reason },
-          actorType: "system",
-        },
-        tx,
-      );
-      return true;
+      return applyStatus(tx, account, {
+        name: update.name, language, status, at,
+        templateId: update.templateId, reason: update.reason, source: `webhook:${update.event}`,
+      }, current);
     });
     if (changed) touched++;
   }
   return touched;
+}
+
+/**
+ * Reads the account's templates from Meta and makes the stored state match —
+ * the answer to "what if the webhook never came": a template approved before
+ * the number was connected, a reconnect, or a missed delivery. Run when a
+ * number is linked and on the settings page's "Refresh" button.
+ *
+ * Meta's list is a snapshot of NOW, so it is stamped with the current time and
+ * outranks any older webhook that straggles in afterwards. A stored template
+ * that Meta no longer lists is marked `deleted`. Returns how many changed.
+ */
+export async function syncTemplates(
+  account: WhatsappAccount, provider: Pick<WhatsAppProvider, "listTemplates">,
+): Promise<number> {
+  const remote = await provider.listTemplates(account);
+  const at = new Date();
+  const key = (name: string, language: string) => `${name}\u0000${language}`;
+  const listed = new Map(remote.map((t) => [key(t.name, canonicalLanguage(t.language)), t]));
+
+  return withTenant(account.tenantId, async (tx) => {
+    const stored = await tx.select().from(whatsappTemplates).where(eq(whatsappTemplates.accountId, account.id));
+    const byKey = new Map(stored.map((r) => [key(r.name, r.language), r]));
+    let changed = 0;
+
+    for (const [k, t] of listed) {
+      const ok = await applyStatus(tx, account, {
+        name: t.name, language: canonicalLanguage(t.language), status: t.status.trim().toLowerCase(), at,
+        templateId: t.id, reason: null, source: "sync",
+      }, byKey.get(k));
+      if (ok) changed++;
+    }
+    for (const r of stored) {
+      if (listed.has(key(r.name, r.language)) || r.status === "deleted") continue;
+      const ok = await applyStatus(tx, account, {
+        name: r.name, language: r.language, status: "deleted", at,
+        templateId: r.metaTemplateId, reason: null, source: "sync",
+      }, r);
+      if (ok) changed++;
+    }
+    return changed;
+  });
 }
 
 /**

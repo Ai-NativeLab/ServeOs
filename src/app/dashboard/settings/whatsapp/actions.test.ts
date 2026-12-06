@@ -39,6 +39,8 @@ vi.mock("@/server/whatsapp/cloud-api-provider", async () => {
   class CloudApiProvider {
     send = shared.send.bind(shared);
     exchangeCode = shared.exchangeCode.bind(shared);
+    subscribeApp = shared.subscribeApp.bind(shared);
+    listTemplates = shared.listTemplates.bind(shared);
   }
   return { CloudApiProvider, fakeMeta: shared };
 });

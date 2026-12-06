@@ -94,6 +94,8 @@ export type TemplateUpdate = {
   event: string;
   templateId: string | null;
   reason: string | null;
+  /** The webhook entry's own time (unix seconds), when Meta supplied one. */
+  at: number | null;
 };
 
 /**
@@ -112,6 +114,8 @@ export function parseTemplateUpdates(payload: unknown): TemplateUpdate[] {
   for (const entry of asArray(root.entry)) {
     const wabaId = (entry as { id?: unknown }).id;
     if (typeof wabaId !== "string" && typeof wabaId !== "number") continue;
+    const time = Number((entry as { time?: unknown }).time);
+    const at = Number.isFinite(time) && time > 0 ? time : null;
 
     for (const change of asArray((entry as { changes?: unknown }).changes)) {
       const { field, value } = change as { field?: string; value?: Record<string, unknown> };
@@ -127,6 +131,7 @@ export function parseTemplateUpdates(payload: unknown): TemplateUpdate[] {
         wabaId: String(wabaId), name, language, event,
         templateId: typeof id === "string" || typeof id === "number" ? String(id) : null,
         reason: typeof value.reason === "string" ? value.reason : null,
+        at,
       });
     }
   }

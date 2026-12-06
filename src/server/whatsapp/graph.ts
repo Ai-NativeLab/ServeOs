@@ -1,4 +1,5 @@
-import type { ExchangeResult } from "./provider";
+import type { ExchangeResult, RemoteTemplate } from "./provider";
+import { selectSignupNumber, type SignupAssets, type SignupNumber, type SignupSelection } from "./signup-selection";
 
 export type { ExchangeResult };
 
@@ -13,21 +14,35 @@ function graphFetch(url: string, init: RequestInit = {}): Promise<Response> {
   return fetch(url, { ...init, signal: AbortSignal.timeout(GRAPH_TIMEOUT_MS) });
 }
 
+/** How many business accounts one signup is inspected for. A real signup
+ *  covers one; the bound only stops a pathological token fanning out. */
+const MAX_WABAS = 10;
+
+async function phoneNumbersOf(wabaId: string, token: string): Promise<SignupNumber[]> {
+  const res = await graphFetch(`${GRAPH}/${encodeURIComponent(wabaId)}/phone_numbers`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`WhatsApp phone lookup failed: ${res.status}`);
+  const json = (await res.json()) as { data?: { id: string; display_phone_number: string }[] };
+  return (json.data ?? []).map((p) => ({ phoneNumberId: p.id, displayPhoneNumber: p.display_phone_number }));
+}
+
 /**
- * The server half of Embedded Signup, as Meta documents it for Tech Providers:
+ * The first half of Embedded Signup's server side, as Meta documents it for
+ * Tech Providers:
  *
  *   1. exchange the one-time code for the customer's business token,
- *   2. read back WHICH WhatsApp business account that token covers,
- *   3. read that account's phone number,
- *   4. subscribe this app to the account's webhooks.
+ *   2. read back WHICH WhatsApp business accounts that token covers,
+ *   3. read their phone numbers, and pick the one the merchant selected.
  *
- * Step 4 is what makes inbound messages arrive; without it a "connected"
- * number is deaf, so its failure fails the whole link.
+ * It changes nothing on Meta's side; `subscribeApp` is the step that does.
  *
- * The identifiers MUST come from here and never from the browser callback:
- * a client that could name its own phoneNumberId could squat or misroute
- * another tenant's number, and every RLS boundary downstream would then be
- * protecting the wrong tenant.
+ * `selection` is what Meta's popup told the BROWSER the merchant picked. It is
+ * used only to choose among the accounts and numbers the token covers
+ * (`selectSignupNumber`) — the identifiers returned always come from the Graph
+ * responses here. A client that could name its own phoneNumberId could squat or
+ * misroute another tenant's number, and every RLS boundary downstream would
+ * then be protecting the wrong tenant.
  *
  * Phone-number REGISTRATION is deliberately not performed: the signup is
  * launched in coexistence mode (design D2), where the number is already
@@ -38,7 +53,7 @@ function graphFetch(url: string, init: RequestInit = {}): Promise<Response> {
  * Errors carry an HTTP status and nothing else — never the app secret, the
  * token, or Meta's response body.
  */
-export async function exchangeCode(code: string): Promise<ExchangeResult> {
+export async function exchangeCode(code: string, selection: SignupSelection = {}): Promise<ExchangeResult> {
   const appId = process.env.WHATSAPP_APP_ID;
   const appSecret = process.env.WHATSAPP_APP_SECRET;
   if (!appId || !appSecret) throw new Error("WhatsApp app credentials are not configured");
@@ -57,23 +72,48 @@ export async function exchangeCode(code: string): Promise<ExchangeResult> {
   const debug = (await wabaRes.json()) as {
     data?: { granular_scopes?: { scope: string; target_ids?: string[] }[] };
   };
-  const wabaId = debug.data?.granular_scopes
-    ?.find((s) => s.scope === "whatsapp_business_management")?.target_ids?.[0];
-  if (!wabaId) throw new Error("WhatsApp token carries no WABA");
+  const covered = [...new Set(
+    (debug.data?.granular_scopes ?? [])
+      .filter((s) => s.scope === "whatsapp_business_management")
+      .flatMap((s) => s.target_ids ?? []),
+  )];
+  if (covered.length === 0) throw new Error("WhatsApp token carries no WABA");
 
-  const phoneRes = await graphFetch(`${GRAPH}/${wabaId}/phone_numbers`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!phoneRes.ok) throw new Error(`WhatsApp phone lookup failed: ${phoneRes.status}`);
-  const phones = (await phoneRes.json()) as { data?: { id: string; display_phone_number: string }[] };
-  const phone = phones.data?.[0];
-  if (!phone) throw new Error("WABA has no phone number");
-
-  const subRes = await graphFetch(`${GRAPH}/${wabaId}/subscribed_apps`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!subRes.ok) throw new Error(`WhatsApp webhook subscription failed: ${subRes.status}`);
+  // Only look inside the account the merchant selected when it is one the
+  // token covers; an unknown one is left for selectSignupNumber to refuse.
+  const toInspect = selection.wabaId && covered.includes(selection.wabaId)
+    ? [selection.wabaId]
+    : covered.slice(0, MAX_WABAS);
+  const assets: SignupAssets = [];
+  for (const wabaId of toInspect) assets.push({ wabaId, numbers: await phoneNumbersOf(wabaId, token) });
 
   // The token goes back to the linking service, which encrypts it and keeps
   // only a reference on the account row (see secrets.ts).
-  return { wabaId, phoneNumberId: phone.id, displayPhoneNumber: phone.display_phone_number, accessToken: token };
+  return { ...selectSignupNumber(assets, selection), accessToken: token };
+}
+
+/**
+ * Subscribes this app to a business account's webhooks. This is what makes
+ * inbound messages arrive — without it a "connected" number is deaf, so the
+ * linking service treats its failure as the link failing.
+ */
+export async function subscribeApp(wabaId: string, accessToken: string): Promise<void> {
+  const res = await graphFetch(`${GRAPH}/${encodeURIComponent(wabaId)}/subscribed_apps`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) throw new Error(`WhatsApp webhook subscription failed: ${res.status}`);
+}
+
+/** Lists a business account's message templates with their review status. */
+export async function listMessageTemplates(wabaId: string, accessToken: string): Promise<RemoteTemplate[]> {
+  const res = await graphFetch(
+    `${GRAPH}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,language,status&limit=200`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  if (!res.ok) throw new Error(`WhatsApp template list failed: ${res.status}`);
+  const json = (await res.json()) as { data?: { id?: string; name?: string; language?: string; status?: string }[] };
+  return (json.data ?? [])
+    .filter((t) => typeof t.name === "string" && typeof t.language === "string" && typeof t.status === "string")
+    .map((t) => ({ id: t.id ?? null, name: t.name!, language: t.language!, status: t.status! }));
 }

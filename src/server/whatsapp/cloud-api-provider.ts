@@ -1,6 +1,7 @@
-import { assertSendable, type ExchangeResult, type OutboundMessage, type WhatsAppProvider } from "./provider";
+import { assertSendable, type ExchangeResult, type OutboundMessage, type RemoteTemplate, type WhatsAppProvider } from "./provider";
 import { resolveToken } from "./secrets";
-import { exchangeCode, GRAPH, GRAPH_TIMEOUT_MS } from "./graph";
+import { exchangeCode, subscribeApp, listMessageTemplates, GRAPH, GRAPH_TIMEOUT_MS } from "./graph";
+import type { SignupSelection } from "./signup-selection";
 import type { WhatsappAccount } from "./schema";
 
 export function toBody(waId: string, msg: OutboundMessage): Record<string, unknown> {
@@ -59,7 +60,15 @@ export class CloudApiProvider implements WhatsAppProvider {
     return id;
   }
 
-  exchangeCode(code: string): Promise<ExchangeResult> {
-    return exchangeCode(code);
+  exchangeCode(code: string, selection?: SignupSelection): Promise<ExchangeResult> {
+    return exchangeCode(code, selection);
+  }
+
+  subscribeApp(wabaId: string, accessToken: string): Promise<void> {
+    return subscribeApp(wabaId, accessToken);
+  }
+
+  async listTemplates(account: WhatsappAccount): Promise<RemoteTemplate[]> {
+    return listMessageTemplates(account.wabaId, await resolveToken(account));
   }
 }

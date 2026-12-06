@@ -47,3 +47,14 @@ export class WhatsappSignupFailedError extends DomainError {
       : "We couldn't finish connecting with WhatsApp. Please try again.";
   }
 }
+
+/** The signup finished, but which number to link could not be established:
+ *  the popup's selection matched nothing the signup covers, or several numbers
+ *  are unconnected and none was picked. */
+export class WhatsappNumberSelectionError extends WhatsappSignupFailedError {
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "لم نتمكن من تحديد الرقم الذي اخترته. يرجى المحاولة مرة أخرى واختيار الرقم في نافذة واتساب."
+      : "We couldn't tell which number you chose. Please try again and pick the number in the WhatsApp window.";
+  }
+}

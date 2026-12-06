@@ -77,7 +77,7 @@ export async function ingestWebhook(
   // Template review outcomes (#98): Meta approving, pausing or disabling a
   // utility template is what turns the out-of-window status path on and off.
   for (const u of templateUpdates) {
-    await recordTemplateStatus(u.wabaId, u);
+    await recordTemplateStatus(u.wabaId, { ...u, at: u.at ? new Date(u.at * 1000) : null });
   }
 
   return { accepted, skipped };

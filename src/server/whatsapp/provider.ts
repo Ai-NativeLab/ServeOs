@@ -1,4 +1,5 @@
 import type { WhatsappAccount } from "./schema";
+import type { SignupNumber, SignupSelection } from "./signup-selection";
 
 export type ListRow = { id: string; title: string; description?: string };
 export type Button = { id: string; title: string };
@@ -66,16 +67,32 @@ export type ExchangeResult = {
   displayPhoneNumber: string;
   accessToken?: string;
   tokenRef?: string;
+  /** Other numbers on the same business account, present only when the signup
+   *  named the account but not the number. The linking service then links the
+   *  one that is not connected yet, or refuses to guess. */
+  alternatives?: SignupNumber[];
 };
+
+/** A message template as Meta lists it for a business account. */
+export type RemoteTemplate = { id: string | null; name: string; language: string; status: string };
 
 export interface WhatsAppProvider {
   /** Returns the provider message id (wamid) of the sent message. */
   send(account: WhatsappAccount, waId: string, msg: OutboundMessage): Promise<string>;
   /**
-   * Completes Embedded Signup: exchanges the one-time `code` the merchant's
-   * browser received for the business token, reads back which WhatsApp
-   * business account and phone number it covers, and subscribes this app to
-   * that account's webhooks so inbound messages start arriving.
+   * The first half of Embedded Signup: exchanges the one-time `code` the
+   * merchant's browser received for the business token and reads back, from
+   * Meta, which business accounts and numbers it covers. `selection` is what
+   * the popup told the browser the merchant picked — used only to choose AMONG
+   * what the token covers. Changes nothing on Meta's side.
    */
-  exchangeCode(code: string): Promise<ExchangeResult>;
+  exchangeCode(code: string, selection?: SignupSelection): Promise<ExchangeResult>;
+  /**
+   * The second half: subscribes this app to the business account's webhooks so
+   * inbound messages start arriving. Separate so the caller can refuse a number
+   * that is already connected elsewhere BEFORE touching the account.
+   */
+  subscribeApp(wabaId: string, accessToken: string): Promise<void>;
+  /** The business account's message templates and their review status. */
+  listTemplates(account: WhatsappAccount): Promise<RemoteTemplate[]>;
 }
