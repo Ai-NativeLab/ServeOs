@@ -79,3 +79,19 @@ describe("/api/orders prescriptionId (#187 review)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] ?? {}).prescriptionId).toBe(id);
   });
 });
+
+describe("/api/orders locale (R1)", () => {
+  it("hands the shopper's language to placeOrder so the order records it", async () => {
+    await POST(req({ locale: "ar" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).locale).toBe("ar");
+    await POST(req({ locale: "en" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).locale).toBe("en");
+  });
+
+  it("records nothing for a missing or unsupported locale", async () => {
+    await POST(req({}));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).locale).toBeUndefined();
+    await POST(req({ locale: "fr" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).locale).toBeUndefined();
+  });
+});

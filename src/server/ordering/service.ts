@@ -97,6 +97,8 @@ export type PlaceOrderInput = {
    */
   customerEmail?: string;
   notes?: string;
+  /** The storefront language the order was placed in; recorded on the order. */
+  locale?: "en" | "ar";
   areaId?: string;
   addressText?: string;
   /** ISO 8601. Absent/undefined = ASAP. */
@@ -608,6 +610,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // The canonical form the validator above checked (#187 review) — spacing,
       // bidi marks and Arabic-Indic digits are presentation, not the number.
       customerPhone: normalizePhone(input.customerPhone), customerEmail, notes: input.notes?.trim() || null,
+      locale: input.locale === "ar" || input.locale === "en" ? input.locale : null,
       deliveryAreaId, deliveryAreaNameSnapshot: deliveryAreaName, deliveryAddressText: deliveryAddress,
       subtotal: money(totals.subtotal),
       vatRateSnapshot: money(totals.vatRate),

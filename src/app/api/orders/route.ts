@@ -59,6 +59,9 @@ export async function POST(req: NextRequest) {
     // `placeOrder`, with the other order-shape rules.
     customerEmail: typeof body.customerEmail === "string" ? body.customerEmail : undefined,
     notes: typeof body.notes === "string" ? body.notes : undefined,
+    // Recorded on the order. Only a supported locale is passed on — the
+    // English fallback above is for error messages, not a fact about the order.
+    locale: body.locale === "ar" || body.locale === "en" ? body.locale : undefined,
     areaId: typeof body.areaId === "string" ? body.areaId : undefined,
     addressText: typeof body.addressText === "string" ? body.addressText : undefined,
     scheduledFor: typeof body.scheduledFor === "string" ? body.scheduledFor : undefined,
