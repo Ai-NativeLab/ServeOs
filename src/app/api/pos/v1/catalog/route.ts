@@ -5,6 +5,7 @@ import { getPublishedMenu } from "@/server/catalog/service";
 import { getCatalogVersion } from "@/server/catalog/version";
 import { getCheckoutPricing, getShiftPolicy } from "@/server/tenancy/settings";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
+import { zatcaTillState } from "@/server/fiscal/zatca/read-model";
 
 export async function GET(req: NextRequest) {
   let device;
@@ -26,14 +27,18 @@ export async function GET(req: NextRequest) {
   // `active` — the exact gate the sale path enqueues on), which decides whether
   // the payment screen offers the business-buyer section at all. Cached by the
   // till so it survives an outage.
-  const [menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled] = await Promise.all([
+  const [menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled, zatcaInvoicing] = await Promise.all([
     getPublishedMenu(device.tenantId, device.branchId),
     getCheckoutPricing(device.tenantId),
     getCatalogVersion(device.tenantId),
     getShiftPolicy(device.tenantId),
     isFiscalEnabled(device.tenantId),
+    // Saudi Arabia (ZATCA, #221): `off` for everyone else. `issuing` / `paused`
+    // tell the till whether a sale gets its tax invoice as it is rung, so the
+    // receipt can wait briefly for the QR or say the invoice is pending.
+    zatcaTillState(device.tenantId),
   ]);
   return NextResponse.json({
-    menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled, syncedAt: new Date().toISOString(),
+    menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled, zatcaInvoicing, syncedAt: new Date().toISOString(),
   });
 }

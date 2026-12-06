@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { ZatcaSaleFiscal } from "@/server/fiscal/zatca/read-model";
-import { orderZatcaView } from "./order-zatca";
+import { orderSummaryVat, orderZatcaView } from "./order-zatca";
 
 const SELLER = {
   nameAr: "مطعم الاختبار", nameEn: "Test Diner", vatNumber: "399999999900003",
@@ -16,7 +16,7 @@ const fiscal = (state: "issued" | "pending" | "not_issued", over: Partial<ZatcaS
     state, seller: SELLER,
     invoiceNumber: state === "issued" ? "1042" : null,
     issuedAt: state === "issued" ? "2026-12-06T21:30:15.000Z" : null,
-    totals: state === "issued" ? { totalExclVat: "117.39", vatTotal: "17.61", totalWithVat: "135.00" } : null,
+    totals: state === "issued" ? { totalExclVat: "117.39", vatTotal: "17.61", totalWithVat: "135.00", rounding: "0.00", payable: "135.00" } : null,
     ...over,
   },
 });
@@ -33,9 +33,14 @@ describe("orderZatcaView — the tax invoice block on the customer's order page"
       invoiceNumber: "1042",
       // 21:30:15 UTC on the 6th is 00:30:15 on the 7th in Riyadh.
       issuedAt: "2026-12-07 00:30:15",
-      totals: { totalExclVat: "117.39", vatTotal: "17.61", totalWithVat: "135.00" },
+      totals: { totalExclVat: "117.39", vatTotal: "17.61", totalWithVat: "135.00", rounding: null, payable: "135.00" },
       qrImageDataUrl: QR,
     });
+  });
+
+  it("keeps the rounding amount when the invoice total and the amount paid differ by it", () => {
+    const view = orderZatcaView(fiscal("issued", { totals: { totalExclVat: "1.50", vatTotal: "0.23", totalWithVat: "1.73", rounding: "-0.01", payable: "1.72" } }));
+    expect(view?.kind === "issued" && view.totals).toEqual({ totalExclVat: "1.50", vatTotal: "0.23", totalWithVat: "1.73", rounding: "-0.01", payable: "1.72" });
   });
 
   it("says pending, with the seller identity and nothing else", () => {
@@ -56,5 +61,33 @@ describe("orderZatcaView — the tax invoice block on the customer's order page"
   it("includes an additional street line in the address when there is one", () => {
     const view = orderZatcaView(fiscal("pending", { seller: { ...SELLER, address: { ...SELLER.address, additionalStreet: "طريق الملك" } } }));
     expect(view?.seller.addressLine).toBe("2322 الأمير سلطان، طريق الملك، المربع، الرياض 23333");
+  });
+});
+
+describe("orderSummaryVat — one VAT figure on the page, never two that disagree", () => {
+  const issued = (vatTotal: string, over: Record<string, string> = {}) => orderZatcaView(fiscal("issued", {
+    totals: { totalExclVat: "100.00", vatTotal, totalWithVat: "115.00", rounding: "0.00", payable: "115.00", ...over },
+  }));
+
+  it("shows the order's own VAT line when no tax invoice figures are on the page", () => {
+    expect(orderSummaryVat(null, "15.00")).toBe("order");
+    expect(orderSummaryVat(orderZatcaView(fiscal("pending")), "15.00")).toBe("order");
+    expect(orderSummaryVat(orderZatcaView(fiscal("not_issued")), "15.00")).toBe("order");
+    expect(orderSummaryVat(orderZatcaView(fiscal("issued", { totals: null })), "15.00")).toBe("order");
+  });
+
+  it("keeps it when the invoice states the same VAT — the usual sale", () => {
+    expect(orderSummaryVat(issued("15.00"), "15.00")).toBe("order");
+    // Postgres hands `numeric` back unpadded.
+    expect(orderSummaryVat(issued("15.00"), "15")).toBe("order");
+  });
+
+  it("points at the invoice instead when the invoice states more VAT — a delivery fee with VAT inside it", () => {
+    // 100.00 + 15% + a 10.00 fee: the order records 15.00 of VAT, the invoice 16.30.
+    expect(orderSummaryVat(issued("16.30", { totalExclVat: "108.70", totalWithVat: "125.00", payable: "125.00" }), "15.00")).toBe("invoice");
+  });
+
+  it("points at the invoice when they differ by a rounding cent", () => {
+    expect(orderSummaryVat(issued("0.23", { totalExclVat: "1.50", totalWithVat: "1.73", rounding: "-0.01", payable: "1.72" }), "0.22")).toBe("invoice");
   });
 });

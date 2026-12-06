@@ -202,6 +202,25 @@ export function useFiscalEnabled(): boolean {
 }
 
 /**
+ * Saudi Arabia (ZATCA): whether this till's sales are being issued tax
+ * invoices — `issuing`, `paused`, or `off` for every other tenant — as cached
+ * by the last catalog sync. `off` until main answers and whenever the read
+ * fails (including a till build whose main process predates the bridge).
+ */
+export function useZatcaInvoicing(): "off" | "issuing" | "paused" {
+  const [state, setState] = useState<"off" | "issuing" | "paused">("off");
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => window.pos.zatcaInvoicing()).then(
+      (v) => { if (live && (v === "issuing" || v === "paused")) setState(v); },
+      () => { /* stays off */ },
+    );
+    return () => { live = false; };
+  }, []);
+  return state;
+}
+
+/**
  * A one-shot fiscal read (the reprint slip's) KEYED by the order it was asked
  * for, so a slow answer for sale A can never land on sale B's slip — the race
  * an unkeyed `useState<SaleFiscalStatus | null>` had when the cashier closed

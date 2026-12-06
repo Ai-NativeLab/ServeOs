@@ -14,7 +14,7 @@ import { getSaleFiscalStatusByToken } from "@/server/fiscal/read-model";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
 import { getZatcaSaleFiscal } from "@/server/fiscal/zatca/read-model";
-import { orderZatcaView } from "./order-zatca";
+import { orderSummaryVat, orderZatcaView } from "./order-zatca";
 import { ZatcaInvoiceSection } from "./ZatcaInvoiceSection";
 import { StatusPoller } from "./StatusPoller";
 
@@ -134,7 +134,16 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           </div>
           <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm text-muted-foreground">
             <div className="flex justify-between"><span>Subtotal</span><span className="font-mono">{formatMoney(Number(order.subtotal), currency)}</span></div>
-            <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span className="font-mono">{formatMoney(Number(order.vatAmount), currency)}</span></div>
+            {/* ONE VAT FIGURE PER PAGE. When a Saudi tax invoice states a VAT
+                that differs from `orders.vat_amount` (which leaves out the VAT
+                inside a delivery fee), the invoice's is the customer's figure:
+                the summary points at it rather than printing a second,
+                different "VAT" amount. See `orderSummaryVat`. */}
+            {orderSummaryVat(zatcaView, order.vatAmount) === "order" ? (
+              <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span className="font-mono">{formatMoney(Number(order.vatAmount), currency)}</span></div>
+            ) : (
+              <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span>see the tax invoice below</span></div>
+            )}
             {order.serviceChargeAmount != null && Number(order.serviceChargeAmount) > 0 && (
               <div className="flex justify-between"><span>Service charge</span><span className="font-mono">{formatMoney(Number(order.serviceChargeAmount), currency)}</span></div>
             )}

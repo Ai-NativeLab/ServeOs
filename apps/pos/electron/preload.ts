@@ -79,6 +79,9 @@ export interface PosBridge {
    *  as of the last catalog sync. `false` until the first sync. Gates every
    *  fiscal affordance in the renderer. */
   fiscalEnabled(): Promise<boolean>;
+  /** Saudi Arabia (ZATCA): `issuing` / `paused` / `off`, as of the last catalog
+   *  sync. Tells the receipt whether a tax invoice is coming. */
+  zatcaInvoicing(): Promise<"off" | "issuing" | "paused">;
   refundSale(input: RefundSaleInput): Promise<RefundSaleResult>;
   signInCashier(email: string, password: string): Promise<CashierInfo>;
   cashier(): Promise<CashierInfo | null>;
@@ -122,6 +125,7 @@ contextBridge.exposeInMainWorld("pos", {
   reprintReceipt: (orderId: string) => ipcRenderer.invoke("pos:reprintReceipt", orderId),
   saleFiscalStatus: (orderId: string) => ipcRenderer.invoke("pos:saleFiscalStatus", orderId),
   fiscalEnabled: () => ipcRenderer.invoke("pos:fiscalEnabled"),
+  zatcaInvoicing: () => ipcRenderer.invoke("pos:zatcaInvoicing"),
   refundSale: (input: RefundSaleInput) => ipcRenderer.invoke("pos:refundSale", input),
   signInCashier: (email: string, password: string) => ipcRenderer.invoke("pos:signInCashier", email, password),
   cashier: () => ipcRenderer.invoke("pos:cashier"),

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { openDb } from "./db";
 import { Store, type AuthUser } from "./store";
-import { FISCAL_ENABLED_KEY, SyncEngine, type PosApiClient, type SyncEvent, type SyncResult, type SyncStatus } from "./sync";
+import { FISCAL_ENABLED_KEY, ZATCA_INVOICING_KEY, SyncEngine, type PosApiClient, type SyncEvent, type SyncResult, type SyncStatus } from "./sync";
 
 function makeStore(): Store {
   return new Store(openDb(":memory:"));
@@ -38,6 +38,7 @@ class FakeApi implements PosApiClient {
   reachable = true;
   /** What the catalog says about ETA; `undefined` = an older server that never sends it. */
   fiscalEnabled: boolean | undefined = true;
+  zatcaInvoicing: "off" | "issuing" | "paused" | undefined = undefined;
   respond: (events: SyncEvent[]) => Promise<SyncResult[]> = async (events) => events.map(applied);
 
   async ping(): Promise<void> {
@@ -53,6 +54,7 @@ class FakeApi implements PosApiClient {
       pricing: { vatEnabled: true, vatRate: 14 },
       shiftPolicy: { blindClose: false, payoutThreshold: 500, varianceThreshold: 0 },
       ...(this.fiscalEnabled === undefined ? {} : { fiscalEnabled: this.fiscalEnabled }),
+      ...(this.zatcaInvoicing === undefined ? {} : { zatcaInvoicing: this.zatcaInvoicing }),
       catalogVersion: 7,
       syncedAt: "2026-08-14T00:00:00.000Z",
     };
@@ -304,6 +306,31 @@ describe("SyncEngine.pull — the ETA gate", () => {
     api.fiscalEnabled = undefined;
     await new SyncEngine(store, api).pull();
     expect(store.getState(FISCAL_ENABLED_KEY)).toBe(false);
+  });
+});
+
+describe("SyncEngine.pull — the Saudi tax-invoice state", () => {
+  it("caches what the server says: issuing, paused, or off", async () => {
+    const store = makeStore();
+    const api = new FakeApi();
+    for (const state of ["issuing", "paused", "off"] as const) {
+      api.zatcaInvoicing = state;
+      await new SyncEngine(store, api).pull();
+      expect(store.getState(ZATCA_INVOICING_KEY)).toBe(state);
+    }
+  });
+
+  it("reads an older server that omits the field — or sends anything unknown — as off", async () => {
+    const store = makeStore();
+    const api = new FakeApi();
+    api.zatcaInvoicing = "issuing";
+    await new SyncEngine(store, api).pull();
+    api.zatcaInvoicing = undefined;
+    await new SyncEngine(store, api).pull();
+    expect(store.getState(ZATCA_INVOICING_KEY)).toBe("off");
+    api.zatcaInvoicing = "something-new" as never;
+    await new SyncEngine(store, api).pull();
+    expect(store.getState(ZATCA_INVOICING_KEY)).toBe("off");
   });
 });
 

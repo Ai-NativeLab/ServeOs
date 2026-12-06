@@ -15,7 +15,7 @@ import {
   removeLine,
   type CartLine,
 } from "../order/cart";
-import { useFiscalEnabled, useSaleFiscal } from "../fiscal/sale-fiscal";
+import { useFiscalEnabled, useSaleFiscal, useZatcaInvoicing } from "../fiscal/sale-fiscal";
 import { Receipt, type ReceiptData } from "./Receipt";
 import { PaymentScreen, changeFor, type TenderDraft } from "./PaymentScreen";
 import type { PosSaleBuyer } from "../fiscal/buyer";
@@ -68,6 +68,7 @@ export function OrderScreen({
   const [fiscalOrderId, setFiscalOrderId] = useState<string | null>(null);
   const { fiscal, fetching: fiscalFetching } = useSaleFiscal(fiscalOrderId);
   const fiscalEnabled = useFiscalEnabled();
+  const zatcaInvoicing = useZatcaInvoicing();
 
   const [view, setView] = useState<"cart" | "payment">("cart");
   const [saleId, setSaleId] = useState<string | null>(null);
@@ -300,6 +301,7 @@ export function OrderScreen({
         data={receipt}
         fiscal={fiscal}
         fiscalFetching={fiscalEnabled && fiscalFetching}
+        taxInvoice={zatcaInvoicing}
         onPrint={() => window.print()}
         onNewOrder={() => { setReceipt(null); setFiscalOrderId(null); setCartError(null); }}
       />

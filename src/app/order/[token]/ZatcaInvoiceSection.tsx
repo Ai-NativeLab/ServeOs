@@ -42,10 +42,22 @@ export function ZatcaInvoiceSection({ view, currency }: { view: OrderZatcaView; 
                   <dt><span dir="rtl" lang="ar">ضريبة القيمة المضافة</span> / VAT</dt>
                   <dd className="font-mono text-ink">{formatMoney(Number(view.totals.vatTotal), currency)}</dd>
                 </div>
-                <div className="flex justify-between gap-3 font-bold text-ink">
+                <div className={`flex justify-between gap-3 ${view.totals.rounding ? "" : "font-bold text-ink"}`}>
                   <dt><span dir="rtl" lang="ar">الإجمالي شامل الضريبة</span> / Total incl. VAT</dt>
-                  <dd className="font-mono">{formatMoney(Number(view.totals.totalWithVat), currency)}</dd>
+                  <dd className="font-mono text-ink">{formatMoney(Number(view.totals.totalWithVat), currency)}</dd>
                 </div>
+                {view.totals.rounding && (
+                  <>
+                    <div className="flex justify-between gap-3">
+                      <dt><span dir="rtl" lang="ar">التقريب</span> / Rounding</dt>
+                      <dd className="font-mono text-ink">{formatMoney(Number(view.totals.rounding), currency)}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3 font-bold text-ink">
+                      <dt><span dir="rtl" lang="ar">المبلغ المستحق</span> / Amount due</dt>
+                      <dd className="font-mono">{formatMoney(Number(view.totals.payable), currency)}</dd>
+                    </div>
+                  </>
+                )}
               </>
             )}
           </dl>

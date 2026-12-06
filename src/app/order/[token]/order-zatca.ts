@@ -18,7 +18,11 @@ export type OrderZatcaView =
       invoiceNumber: string;
       /** `YYYY-MM-DD hh:mm:ss`, Saudi time. */
       issuedAt: string;
-      totals: { totalExclVat: string; vatTotal: string; totalWithVat: string } | null;
+      /**
+       * The invoice's own figures as ONE consistent set: excl. VAT + VAT = total
+       * with VAT; plus `rounding` (null when zero) = `payable`, what was paid.
+       */
+      totals: { totalExclVat: string; vatTotal: string; totalWithVat: string; rounding: string | null; payable: string } | null;
       qrImageDataUrl: string;
     }
   | { kind: "pending"; seller: SellerView }
@@ -44,8 +48,30 @@ export function orderZatcaView(fiscal: ZatcaSaleFiscal | null): OrderZatcaView |
   if (zatca.state === "issued" && zatca.invoiceNumber && zatca.issuedAt && isPngDataUrl(fiscal.qrImageDataUrl)) {
     return {
       kind: "issued", seller, invoiceNumber: zatca.invoiceNumber, issuedAt: saudiDateTime(zatca.issuedAt),
-      totals: zatca.totals, qrImageDataUrl: fiscal.qrImageDataUrl,
+      totals: zatca.totals && { ...zatca.totals, rounding: Number(zatca.totals.rounding) === 0 ? null : zatca.totals.rounding },
+      qrImageDataUrl: fiscal.qrImageDataUrl,
     };
   }
   return { kind: "pending", seller };
+}
+
+/**
+ * Which VAT the order SUMMARY shows, so the page never carries two VAT figures
+ * that disagree.
+ *
+ * `orders.vat_amount` and the tax invoice's VAT are two different things by
+ * design (spec §4.6): the order's figure is ServeOS's own VAT base and leaves
+ * out the VAT inside a delivery fee; the invoice's is what was declared to
+ * ZATCA and is the customer's tax figure. They are equal for an ordinary sale
+ * and differ for a delivery order, or by a cent where a rounding amount is used.
+ *
+ *   order    no invoice figures on the page, or they agree — the summary shows
+ *            its own VAT line as it always has (and still adds up);
+ *   invoice  they differ — the summary shows no amount and points at the tax
+ *            invoice below, which is the one that counts.
+ */
+export function orderSummaryVat(view: OrderZatcaView | null, orderVatAmount: string): "order" | "invoice" {
+  if (view?.kind !== "issued" || !view.totals) return "order";
+  const cents = (value: string) => Math.round(Number(value) * 100);
+  return cents(view.totals.vatTotal) === cents(orderVatAmount) ? "order" : "invoice";
 }

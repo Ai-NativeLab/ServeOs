@@ -52,9 +52,18 @@ export type CatalogSnapshot = {
    *  an outage. Absent on an older server, which reads as `false` (the B2B
    *  section stays hidden), never as "on". */
   fiscalEnabled?: boolean;
+  /** Saudi Arabia (ZATCA): whether a sale gets its tax invoice as it is rung —
+   *  `issuing`, `paused` (the tenant is live but nothing can be signed right
+   *  now), or `off` for every tenant that does not issue ZATCA invoices. Absent
+   *  on an older server, which reads as `off`. */
+  zatcaInvoicing?: ZatcaInvoicing;
   catalogVersion: number;
   syncedAt: string;
 };
+
+export type ZatcaInvoicing = "off" | "issuing" | "paused";
+/** `local_state` key holding the last-synced `CatalogSnapshot.zatcaInvoicing`. */
+export const ZATCA_INVOICING_KEY = "zatca_invoicing";
 
 /** `local_state` key holding the last-synced `CatalogSnapshot.fiscalEnabled`. */
 export const FISCAL_ENABLED_KEY = "fiscal_enabled";
@@ -261,6 +270,9 @@ export class SyncEngine {
     );
     // Strictly `true`: an older server that omits the field turns fiscal UI off.
     this.store.setState(FISCAL_ENABLED_KEY, c.fiscalEnabled === true);
+    // Only the two known "on" values count; anything else — absent, or a value
+    // a newer server invented — leaves the till exactly as it has always been.
+    this.store.setState(ZATCA_INVOICING_KEY, c.zatcaInvoicing === "issuing" || c.zatcaInvoicing === "paused" ? c.zatcaInvoicing : "off");
     await this.pullRoster();
   }
 

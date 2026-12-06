@@ -6,9 +6,10 @@ import {
   settleKeyedFiscalRead,
   startKeyedFiscalRead,
   useFiscalEnabled,
+  useZatcaInvoicing,
   type KeyedFiscalRead,
 } from "../fiscal/sale-fiscal";
-import { ReceiptFiscalFooter, ZatcaInvoiceHeader } from "./Receipt";
+import { ReceiptFiscalFooter, ReprintTotals, ZatcaInvoiceHeader } from "./Receipt";
 import { ManagerAuthModal } from "./ManagerAuthModal";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
@@ -86,6 +87,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
   // than painted onto the next one (see `KeyedFiscalRead`).
   const [reprintFiscal, setReprintFiscal] = useState<KeyedFiscalRead | null>(null);
   const fiscalEnabled = useFiscalEnabled();
+  const zatcaInvoicing = useZatcaInvoicing();
   const [busySale, setBusySale] = useState<string | null>(null);
 
   const searchRef = useRef(search);
@@ -584,10 +586,10 @@ export function SalesHistory({ offline }: { offline: boolean }) {
                 ))}
               </div>
               <div className="my-3 border-t border-dashed border-border" />
-              <div className="flex justify-between font-bold">
-                <span>TOTAL</span>
-                <span>{Number(reprint.sale.total).toFixed(2)}</span>
-              </div>
+              {/* Saudi Arabia: the reprint payload carries no VAT, but a simplified
+                  tax invoice must show its VAT total — printed from the signed
+                  invoice's own figures, in place of the bare TOTAL line. */}
+              <ReprintTotals total={reprint.sale.total} zatcaTotals={reprintSlip.fiscal?.zatca?.totals} />
               {reprint.refundSlips.length > 0 && (
                 <>
                   <div className="my-3 border-t border-dashed border-border" />
@@ -613,7 +615,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
               )}
               <div className="mt-4 text-center text-xs text-muted-foreground">{reprint.sale.customerName}</div>
               <div className="mt-1 text-center text-xs text-muted-foreground">Thank you!</div>
-              <ReceiptFiscalFooter fiscal={reprintSlip.fiscal} fetching={fiscalEnabled && reprintSlip.fetching} />
+              <ReceiptFiscalFooter fiscal={reprintSlip.fiscal} fetching={fiscalEnabled && reprintSlip.fetching} taxInvoice={zatcaInvoicing} />
             </div>
 
             <div className="no-print mt-4 flex gap-2">
