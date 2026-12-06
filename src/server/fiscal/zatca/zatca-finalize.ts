@@ -22,6 +22,7 @@ import { nextChainLink } from "./chain";
 import { stampInvoice } from "./stamp";
 import { QrEncodingError } from "./qr";
 import { openSecret } from "./secrets";
+import { assertArchiveConfigured } from "./config";
 import { enqueueZatcaDocument } from "./zatca-enqueue";
 import { settleZatcaProblem, unsignedGuard } from "./zatca-outcomes";
 import type { ZatcaParty } from "./ubl";
@@ -99,6 +100,10 @@ export async function finalizeZatcaSubmission(
     }
 
     const config = await loadTenantConfig(tx, tenantId);
+    // The production gate, BEFORE anything is signed: a production invoice must
+    // never be issued — and handed to a customer — when it could not then be
+    // reported and archived. Refused here, the row waits unsigned.
+    assertArchiveConfigured(config.environment);
     const mapping = { deliveryFeeVat: config.deliveryFeeVat };
     const parts = row.kind === "simplified_invoice"
       ? await saleParts(tx, tenantId, row, mapping)
@@ -217,18 +222,24 @@ function sellerParty(config: ZatcaTenantConfig): ZatcaParty {
   };
 }
 
-/** The till's own sequence, else the branch's, else the tenant default. */
+/** The till's own sequence, else the branch's, else the tenant default. A
+ *  till- or branch-scoped unit is used only while it is ACTIVE: a retired or
+ *  not-yet-onboarded one falls through to the next, so its sales are signed by
+ *  a unit that can sign rather than left waiting on one that cannot. */
 async function resolveUnitId(tx: Tx, tenantId: string, order: Order, config: ZatcaTenantConfig): Promise<string> {
   const [receipt] = await tx.select({ deviceId: posOrderReceipts.deviceId })
     .from(posOrderReceipts).where(eq(posOrderReceipts.orderId, order.id)).limit(1);
   if (receipt) {
     const [deviceUnit] = await tx.select({ id: zatcaEgsUnits.id }).from(zatcaEgsUnits)
-      .where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.posDeviceId, receipt.deviceId))).limit(1);
+      .where(and(
+        eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.posDeviceId, receipt.deviceId), eq(zatcaEgsUnits.status, "active"),
+      )).limit(1);
     if (deviceUnit) return deviceUnit.id;
   }
   const [branchUnit] = await tx.select({ id: zatcaEgsUnits.id }).from(zatcaEgsUnits)
     .where(and(
       eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.branchId, order.branchId), isNull(zatcaEgsUnits.posDeviceId),
+      eq(zatcaEgsUnits.status, "active"),
     )).limit(1);
   if (branchUnit) return branchUnit.id;
   if (config.defaultEgsUnitId) return config.defaultEgsUnitId;

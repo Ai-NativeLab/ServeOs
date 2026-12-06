@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
-import { zatcaEgsUnits, zatcaSubmissions, zatcaTenantConfig } from "./schema";
+import { zatcaEgsUnits, zatcaOwnerAlerts, zatcaSubmissions, zatcaTenantConfig } from "./schema";
 import { seedPosContext, openShiftForCtx } from "@/server/pos/test-helpers";
 import { recordSale } from "@/server/pos/record-sale";
 
@@ -29,6 +29,7 @@ async function seedZatcaRows() {
       defaultEgsUnitId: unit.id,
     });
     await tx.insert(zatcaSubmissions).values({ tenantId, kind: "simplified_invoice", orderId: sale.orderId });
+    await tx.insert(zatcaOwnerAlerts).values({ tenantId, cause: "zatca-rejected", day: "2026-12-06" });
     return unit.id;
   });
   return { tenantId, unitId, orderId: sale.orderId };
@@ -44,6 +45,7 @@ describe("ZATCA tables RLS", () => {
     ["zatca_tenant_config", zatcaTenantConfig as never],
     ["zatca_egs_units", zatcaEgsUnits as never],
     ["zatca_submissions", zatcaSubmissions as never],
+    ["zatca_owner_alerts", zatcaOwnerAlerts as never],
   ])("%s isolates per tenant and fails closed outside withTenant", async (_name, table) => {
     const a = await seedZatcaRows();
     const other = await bareTenant();
@@ -60,6 +62,26 @@ describe("ZATCA tables RLS", () => {
     const other = await bareTenant();
     await expect(withTenant(other, (tx) =>
       tx.insert(zatcaEgsUnits).values({ tenantId: a.tenantId, name: "x", egsSerial: "1-a|2-b|3-c" }),
+    )).rejects.toThrow();
+  });
+});
+
+describe("zatca_owner_alerts", () => {
+  it("refuses an alert row written under another tenant's id", async () => {
+    const a = await seedZatcaRows();
+    const other = await bareTenant();
+    await expect(withTenant(other, (tx) =>
+      tx.insert(zatcaOwnerAlerts).values({ tenantId: a.tenantId, cause: "zatca-late", day: "2026-12-06" }),
+    )).rejects.toThrow();
+  });
+
+  it("keeps one row per tenant, cause and day — and each tenant has its own", async () => {
+    const a = await seedZatcaRows();
+    const other = await bareTenant();
+    // Same cause and day as tenant A's seeded row: fine for another tenant, refused twice for one.
+    await withTenant(other, (tx) => tx.insert(zatcaOwnerAlerts).values({ tenantId: other, cause: "zatca-rejected", day: "2026-12-06" }));
+    await expect(withTenant(a.tenantId, (tx) =>
+      tx.insert(zatcaOwnerAlerts).values({ tenantId: a.tenantId, cause: "zatca-rejected", day: "2026-12-06" }),
     )).rejects.toThrow();
   });
 });

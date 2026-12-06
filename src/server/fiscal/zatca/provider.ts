@@ -20,6 +20,9 @@ export type ZatcaConfig = {
   /** e.g. `https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal`. */
   apiBase: string;
   credentials: () => ZatcaCredentials;
+  /** The unit is retired: it only reports what it already signed, and there is
+   *  no renewing its certificate. Changes what a refusal of that certificate means. */
+  unitRetired?: boolean;
 };
 
 /** The `wire` of a finalized ZATCA document: the signed XML and its hash. */
@@ -91,21 +94,31 @@ export class ZatcaFiscalProvider implements FiscalProvider<ZatcaConfig> {
       const cleared = await this.transport.clearInvoice(cfg.apiBase, credentials, request);
       // 303: "Clearance is deactiviated. Please use the /invoices/reporting/single
       // endpoint instead." — the same document goes to reporting.
-      if (cleared.status !== 303) return this.interpret(cleared, [200, 202, 208], wire.invoiceHash);
+      if (cleared.status !== 303) return this.interpret(cleared, [200, 202, 208], wire.invoiceHash, cfg);
     }
     const reported = await this.transport.reportInvoice(cfg.apiBase, credentials, request);
     // 409: "Invoice was already Reported successfully earlier." That is what a
     // retry after a lost response looks like, so it settles as accepted.
-    return this.interpret(reported, [200, 202, 409], wire.invoiceHash);
+    return this.interpret(reported, [200, 202, 409], wire.invoiceHash, cfg);
   }
 
-  private interpret(response: ZatcaApiResponse, accepted: number[], invoiceHash: string): FiscalSubmitResult {
+  private interpret(response: ZatcaApiResponse, accepted: number[], invoiceHash: string, cfg: ZatcaConfig): FiscalSubmitResult {
     const responseJson = { httpStatus: response.status, ...asRecord(response.body) };
     if (accepted.includes(response.status)) return { status: "accepted", hashOrSignature: invoiceHash, responseJson };
     // 400 is ZATCA refusing THIS DOCUMENT (validation errors, hash mismatch).
     // Retrying the same bytes cannot change the answer.
     if (response.status === 400) return { status: "rejected", hashOrSignature: invoiceHash, responseJson };
     if (response.status === 401 || response.status === 403) {
+      // A retired unit's certificate cannot be renewed, so "renew it" would be
+      // advice nobody can follow: what it signed can no longer be sent with it
+      // (revoked in the portal, most likely), and that is the owner's to know.
+      if (cfg.unitRetired) {
+        throw new ZatcaConfigError(
+          "zatca-retired-certificate-refused",
+          `fiscal: ZATCA refused a RETIRED EGS unit's certificate (HTTP ${response.status}) — it was probably revoked ` +
+            "before the documents it signed were reported; they can no longer be sent with it.",
+        );
+      }
       throw new ZatcaConfigError(
         "zatca-credentials-refused",
         `fiscal: ZATCA refused this EGS unit's certificate (HTTP ${response.status}). It may be expired, revoked, ` +

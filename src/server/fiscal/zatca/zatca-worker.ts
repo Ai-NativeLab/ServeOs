@@ -72,6 +72,8 @@ export type ZatcaDrainResult = {
   failed: number;
   /** Transport failures: same document, later. */
   retrying: number;
+  /** Errors nobody classified: retried, and surfaced after a few attempts. */
+  unexpected: number;
   /** Waiting on the tenant's setup; recover by themselves. */
   blocked: number;
   /** Credit notes waiting (boundedly) for their invoice. */
@@ -110,7 +112,7 @@ export async function drainZatcaSubmissions(opts: ZatcaDrainOptions = {}): Promi
   const deadline = clockMs() + (opts.budgetMs ?? ZATCA_DRAIN_BUDGET_MS);
   const outOfTime = () => clockMs() >= deadline;
   const result: ZatcaDrainResult = {
-    processed: 0, accepted: 0, rejected: 0, failed: 0, retrying: 0, blocked: 0, deferred: 0, reconciled: 0,
+    processed: 0, accepted: 0, rejected: 0, failed: 0, retrying: 0, unexpected: 0, blocked: 0, deferred: 0, reconciled: 0,
     released: 0, unvisitedTenants: 0,
   };
 
@@ -204,7 +206,7 @@ async function processZatcaRow(
   try {
     const finalized = await finalizeZatcaSubmission(tenantId, row.id, { now });
     if (finalized.status === "deferred") return settled(await deferZatcaRow(tenantId, row, finalized.reason, now, guard));
-    const cfg = await resolveZatcaConfig(tenantId, finalized.egsUnitId);
+    const cfg = await resolveZatcaConfig(tenantId, finalized.egsUnitId, now);
     if (cfg === null) {
       return settled(await blockZatcaRow(
         tenantId, row, "zatca-unit-not-active", "zatca-unit-not-active: the tenant or its EGS unit is not active", now, guard,

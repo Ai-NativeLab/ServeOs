@@ -39,6 +39,14 @@ const OWNER_MESSAGES: Readonly<Record<string, OwnerMessage>> = {
     title: "The ZATCA device is not active",
     body: "Tax invoices cannot be issued until the ZATCA device finishes onboarding or is renewed. Sales continue; their invoices are issued automatically once the device is active.",
   },
+  "zatca-retired-certificate-expired": {
+    title: "Tax invoices from a retired device were never reported",
+    body: "A retired device issued tax invoices that did not reach ZATCA before its certificate expired, so they cannot be sent with it any more. They are listed on the Fiscal page. Speak to your tax adviser about reporting them; ServeOS support can help.",
+  },
+  "zatca-retired-certificate-refused": {
+    title: "ZATCA no longer accepts a retired device's certificate",
+    body: "A retired device issued tax invoices that have not reached ZATCA, and ZATCA no longer accepts that device's certificate — it may have been revoked in the Fatoora portal — so they cannot be sent with it. They are listed on the Fiscal page. Speak to your tax adviser about reporting them; ServeOS support can help.",
+  },
   "zatca-no-unit": {
     title: "No ZATCA device is set up",
     body: "Tax invoices cannot be issued because no ZATCA device has been onboarded. Complete onboarding on the Fiscal page; waiting invoices are issued automatically afterwards.",
@@ -58,6 +66,10 @@ const OWNER_MESSAGES: Readonly<Record<string, OwnerMessage>> = {
   "zatca-original-invoice-not-issued": {
     title: "A refund's credit note is waiting on its invoice",
     body: "A credit note could not be issued because the tax invoice it refers to was never issued. Resolve the invoice first (it is listed on the Fiscal page), then retry the credit note.",
+  },
+  "zatca-unexpected": {
+    title: "Tax invoices hit an unexpected problem",
+    body: "One or more tax invoices could not be issued or sent because of an unexpected error in ServeOS, not because of anything you did. ServeOS keeps retrying. They are listed on the Fiscal page — please contact ServeOS support so it can be fixed.",
   },
   "zatca-server-setup": {
     title: "ZATCA cannot be reached with the current server setup",

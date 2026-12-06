@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
@@ -8,7 +8,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { zatcaEgsUnits, zatcaSubmissions, zatcaTenantConfig } from "./schema";
 import {
   createEgsUnit, getZatcaRegistration, listEgsUnits, onboardEgsUnit, renewEgsUnit, requestComplianceCsid, retireEgsUnit,
-  runComplianceChecks, saveZatcaRegistration, ZatcaInputError, type ZatcaRegistrationInput,
+  csrTemplateName, runComplianceChecks, saveZatcaRegistration, setDefaultEgsUnit, ZatcaInputError, type ZatcaRegistrationInput,
 } from "./zatca-onboarding";
 import { drainZatcaSubmissions } from "./zatca-worker";
 import { ZatcaFiscalProvider } from "./provider";
@@ -84,11 +84,46 @@ describe("saveZatcaRegistration", () => {
 
   it("refuses production until the deployment has an invoice archive, without naming server settings", async () => {
     const pos = await freshTenant();
+    const log = vi.spyOn(console, "warn").mockImplementation(() => {});
     const error = await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "production" }).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(ZatcaInputError);
     expect((error as Error).message).not.toMatch(/ZATCA_[A-Z]|process\.env|env key/);
+    // The setting's name is for whoever fixes the deployment: it is in the log.
+    expect(log.mock.calls.flat().join(" ")).toMatch(/ZATCA_ARCHIVE_TARGET/);
+    log.mockRestore();
     process.env.ZATCA_ARCHIVE_TARGET = "s3://ksa-archive";
     expect((await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "production" })).environment).toBe("production");
+  });
+
+  it("refuses to change environment while any non-retired device holds a certificate from the current one", async () => {
+    const { pos, unit } = await registered();
+    // Only a compliance certificate so far — not active, but it is a sandbox certificate.
+    await onboardEgsUnit(pos.tenantId, unit.id, { otp: "123345" }, { transport: fakeZatcaOnboarding({ failComplianceDocument: 1 }).transport });
+    await expect(saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "simulation" })).rejects.toThrow(/environment/);
+    // Retiring the device releases it.
+    await retireEgsUnit(pos.tenantId, unit.id);
+    expect((await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "simulation" })).environment).toBe("simulation");
+  });
+
+  it("does not onboard a production device while the production gate is closed, and calls ZATCA for nothing", async () => {
+    const pos = await freshTenant();
+    process.env.ZATCA_ARCHIVE_TARGET = "s3://ksa-archive";
+    process.env.ZATCA_API_BASE_PRODUCTION = "https://zatca.test/core";
+    try {
+      await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "production" });
+      const unit = await createEgsUnit(pos.tenantId, UNIT);
+      delete process.env.ZATCA_ARCHIVE_TARGET;
+      const zatca = fakeZatcaOnboarding();
+      const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const result = await onboardEgsUnit(pos.tenantId, unit.id, { otp: "123345" }, { transport: zatca.transport });
+      expect(result).toMatchObject({ ok: false, code: "not-ready", unit: { status: "draft" } });
+      expect(result.ok === false && result.message).not.toMatch(/ZATCA_[A-Z]/);
+      expect(zatca.calls).toHaveLength(0);
+      expect(log.mock.calls.flat().join(" ")).toMatch(/ZATCA_ARCHIVE_TARGET/);
+      log.mockRestore();
+    } finally {
+      delete process.env.ZATCA_API_BASE_PRODUCTION;
+    }
   });
 
   it("refuses to move an active device's tenant to another environment", async () => {
@@ -291,6 +326,65 @@ describe("renewEgsUnit", () => {
   });
 });
 
+describe("the default device", () => {
+  it("moves to the first device that actually activates when the original default never did", async () => {
+    const { pos, unit: first } = await registered();
+    // The first device fails its compliance checks and is abandoned.
+    await onboardEgsUnit(pos.tenantId, first.id, { otp: "123345" }, { transport: fakeZatcaOnboarding({ failComplianceDocument: 1 }).transport });
+    expect((await getZatcaRegistration(pos.tenantId))?.defaultEgsUnitId).toBe(first.id);
+
+    const second = await createEgsUnit(pos.tenantId, { ...UNIT, name: "Replacement" });
+    await onboardEgsUnit(pos.tenantId, second.id, { otp: "123345" }, { transport: fakeZatcaOnboarding().transport });
+    expect(await getZatcaRegistration(pos.tenantId)).toMatchObject({ activationStatus: "active", defaultEgsUnitId: second.id });
+
+    // …and sales are invoiced from it instead of waiting on the dead one.
+    await ringSale(pos);
+    const [row] = await withTenant(pos.tenantId, (tx) => tx.select().from(zatcaSubmissions));
+    expect(row).toMatchObject({ egsUnitId: second.id, problemCode: null });
+    expect(row.uuid).toBeTruthy();
+  });
+
+  it("lets a device that failed its checks be retired and replaced", async () => {
+    const { pos, unit: first } = await registered();
+    await onboardEgsUnit(pos.tenantId, first.id, { otp: "123345" }, { transport: fakeZatcaOnboarding({ failComplianceDocument: 1 }).transport });
+    expect(await retireEgsUnit(pos.tenantId, first.id)).toMatchObject({ status: "retired" });
+    // Nothing is the default until a device is active.
+    expect((await getZatcaRegistration(pos.tenantId))?.defaultEgsUnitId).toBeNull();
+    const second = await createEgsUnit(pos.tenantId, { ...UNIT, name: "Replacement" });
+    await onboardEgsUnit(pos.tenantId, second.id, { otp: "123345" }, { transport: fakeZatcaOnboarding().transport });
+    expect((await getZatcaRegistration(pos.tenantId))?.defaultEgsUnitId).toBe(second.id);
+  });
+
+  it("is handed to another active device when the default is retired", async () => {
+    const { pos, unit: first } = await registered();
+    const zatca = fakeZatcaOnboarding();
+    await onboardEgsUnit(pos.tenantId, first.id, { otp: "123345" }, { transport: zatca.transport });
+    const second = await createEgsUnit(pos.tenantId, { ...UNIT, name: "Second" });
+    await onboardEgsUnit(pos.tenantId, second.id, { otp: "123345" }, { transport: zatca.transport });
+    expect((await getZatcaRegistration(pos.tenantId))?.defaultEgsUnitId).toBe(first.id);
+
+    await retireEgsUnit(pos.tenantId, first.id);
+    expect((await getZatcaRegistration(pos.tenantId))?.defaultEgsUnitId).toBe(second.id);
+    await ringSale(pos);
+    const [row] = await withTenant(pos.tenantId, (tx) => tx.select().from(zatcaSubmissions));
+    expect(row.egsUnitId).toBe(second.id);
+  });
+
+  it("can be chosen by the owner among active devices, and only among those", async () => {
+    const { pos, unit: first } = await registered();
+    const zatca = fakeZatcaOnboarding();
+    await onboardEgsUnit(pos.tenantId, first.id, { otp: "123345" }, { transport: zatca.transport });
+    const second = await createEgsUnit(pos.tenantId, { ...UNIT, name: "Second" });
+    await expect(setDefaultEgsUnit(pos.tenantId, second.id)).rejects.toThrow(/active/);
+    await onboardEgsUnit(pos.tenantId, second.id, { otp: "123345" }, { transport: zatca.transport });
+
+    await setDefaultEgsUnit(pos.tenantId, second.id, actor(pos));
+    expect((await getZatcaRegistration(pos.tenantId))?.defaultEgsUnitId).toBe(second.id);
+    expect((await listEgsUnits(pos.tenantId)).map((unit) => [unit.id, unit.isDefault])).toEqual([[first.id, false], [second.id, true]]);
+    expect(await auditActions(pos.tenantId)).toContain("zatca.unit.default_changed");
+  });
+});
+
 describe("retireEgsUnit", () => {
   it("refuses to retire the only active device of a live tenant, and retires it once there is another", async () => {
     const { pos, unit } = await registered();
@@ -303,5 +397,19 @@ describe("retireEgsUnit", () => {
     const [event] = await withTenant(pos.tenantId, (tx) => tx.select().from(auditEvents)
       .where(and(eq(auditEvents.action, "zatca.unit.retired"), eq(auditEvents.entityId, unit.id))));
     expect(event.actorUserId).toBe(pos.managerId);
+  });
+});
+
+describe("csrTemplateName", () => {
+  it("follows the selected environment, and can be overridden per environment", () => {
+    expect(csrTemplateName("production")).toBe("ZATCA-Code-Signing");
+    expect(csrTemplateName("simulation")).toBe("PREZATCA-Code-Signing");
+    expect(csrTemplateName("sandbox")).toBe("TSTZATCA-Code-Signing");
+    process.env.ZATCA_CSR_TEMPLATE_SANDBOX = "ZATCA-Code-Signing";
+    try {
+      expect(csrTemplateName("sandbox")).toBe("ZATCA-Code-Signing");
+    } finally {
+      delete process.env.ZATCA_CSR_TEMPLATE_SANDBOX;
+    }
   });
 });

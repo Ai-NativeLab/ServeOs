@@ -26,6 +26,9 @@ import { notifyZatcaOnce } from "./alerts";
  *             whose invoice will never exist). Retrying changes nothing; a
  *             person must act, and can then re-queue it. Only ever an UNSIGNED
  *             row, so no counter is stranded.
+ *   UNEXPECTED (`pending` + `zatca-unexpected`) — none of the above: an error
+ *             nobody classified. Retried, never mislabelled as transport, and
+ *             surfaced to the owner after a few attempts.
  *   REJECTED  — ZATCA refused the document. Terminal. Its counter and hash stay
  *             in the chain; the answer is a NEW document.
  *
@@ -39,6 +42,7 @@ export const ZATCA_AUDIT_ACTIONS = {
   cleared: "zatca.submission.cleared",
   rejected: "zatca.submission.rejected",
   failed: "zatca.submission.failed",
+  unexpected: "zatca.submission.unexpected",
 } as const;
 
 /** How long a WAITING row sleeps before its cause is looked at again. */
@@ -56,7 +60,10 @@ export const MAX_DEFERRALS = 12;
 const WAITING_DOCUMENT_CODES: ReadonlySet<string> = new Set(["zatca-delivery-fee-undecided"]);
 
 export type SubmissionRef = { id: string; kind: ZatcaDocumentKind; attempts: number; deferrals: number };
-export type ProblemOutcome = "failed" | "blocked" | "retrying" | "deferred" | "lost";
+export type ProblemOutcome = "failed" | "blocked" | "retrying" | "unexpected" | "deferred" | "lost";
+
+/** An unexpected error is surfaced to the owner from this attempt on. */
+export const UNEXPECTED_SURFACE_AFTER = 3;
 
 const systemActor = (tenantId: string): AuditContext => ({ tenantId, actorUserId: null, fingerprint: emptyFingerprint() });
 
@@ -87,6 +94,9 @@ export async function blockZatcaRow(
       .set({ problemCode: code, lastError: detail, nextAttemptAt: new Date(now().getTime() + WAITING_RECHECK_MS) })
       .where(guard).returning({ id: zatcaSubmissions.id });
     if (written.length === 0) return "lost" as const;
+    // The technical detail — which may name a deployment setting — goes to the
+    // LOG, where whoever fixes the deployment looks; the owner gets owner words.
+    console.warn(`[fiscal] ZATCA submission ${row.id} (tenant ${tenantId}) is waiting: ${detail}`);
     await notifyZatcaOnce(tx, tenantId, code, now(), { submissionId: row.id });
     return "blocked" as const;
   });
@@ -157,6 +167,50 @@ export async function deferZatcaRow(
   return written.length === 0 ? "lost" : "deferred";
 }
 
+/**
+ * An error nobody classified — a bug, or data this code did not anticipate (a
+ * bare `Error` from the decimal helpers, a row that vanished). It is NOT called
+ * a transport failure: that label would hide it for ever behind "ZATCA is
+ * unreachable, retrying". It keeps its own cause, is retried on the same capped
+ * backoff (the fix may be a deploy away, and the document must still go), and
+ * from the third attempt is the owner's to see — alerted, and on the attention
+ * list, and recorded once in the audit trail. The error itself goes to the log;
+ * the row keeps only its class.
+ */
+async function unexpectedZatcaRow(
+  tenantId: string, row: SubmissionRef, err: unknown, now: () => Date, guard: SQL,
+): Promise<ProblemOutcome> {
+  const attempts = row.attempts + 1;
+  const backoffMs = Math.min(2 ** Math.min(attempts, 16) * BACKOFF_BASE_MS, BACKOFF_CEILING_MS);
+  console.error(`[fiscal] unexpected error on ZATCA submission ${row.id} (tenant ${tenantId}), attempt ${attempts}`, err);
+  return withTenant(tenantId, async (tx) => {
+    const written = await tx.update(zatcaSubmissions)
+      .set({
+        attempts, problemCode: "zatca-unexpected", lastError: redactedErrorSummary(err),
+        nextAttemptAt: new Date(now().getTime() + backoffMs),
+      })
+      .where(guard).returning({ id: zatcaSubmissions.id });
+    if (written.length === 0) return "lost" as const;
+    // Audited ONCE, at the attempt that surfaces it: an unexplained failure of
+    // a tax document belongs in the trail, a line per retry does not. The code
+    // only — the error text may name deployment settings (it is in the log).
+    if (attempts === UNEXPECTED_SURFACE_AFTER) {
+      await recordAuditEvent(systemActor(tenantId), {
+        action: ZATCA_AUDIT_ACTIONS.unexpected,
+        entityType: "zatca_submission",
+        entityId: row.id,
+        summary: `ZATCA ${row.kind.replace(/_/g, " ")} keeps failing with an unexpected error; still being retried`,
+        metadata: { kind: row.kind, problemCode: "zatca-unexpected", attempts },
+        actorType: "system",
+      }, tx);
+    }
+    if (attempts >= UNEXPECTED_SURFACE_AFTER) {
+      await notifyZatcaOnce(tx, tenantId, "zatca-unexpected", now(), { submissionId: row.id });
+    }
+    return "unexpected" as const;
+  });
+}
+
 /** Routes a thrown error to its outcome — see the module comment. */
 export async function settleZatcaProblem(
   tenantId: string, row: SubmissionRef, err: unknown, now: () => Date, guard: SQL,
@@ -167,7 +221,10 @@ export async function settleZatcaProblem(
       : failZatcaRow(tenantId, row, err.code, technicalDetail(err), now, guard);
   }
   if (err instanceof ZatcaConfigError) return blockZatcaRow(tenantId, row, err.code, technicalDetail(err), now, guard);
-  return retryZatcaRow(tenantId, row, err, now, guard);
+  // TRANSPORT IS WHAT WE POSITIVELY RECOGNISE: the transport raises exactly one
+  // class for "the call did not land". Everything else is unexpected.
+  if (err instanceof ZatcaTransportError) return retryZatcaRow(tenantId, row, err, now, guard);
+  return unexpectedZatcaRow(tenantId, row, err, now, guard);
 }
 
 /** Clears a claim lease the worker will not use (out of time): due again at once. */

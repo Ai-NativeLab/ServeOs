@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db/client";
 import { withTenant, type Tx } from "@/db/with-tenant";
@@ -60,6 +60,7 @@ const AUDIT = {
   activated: "zatca.unit.activated",
   renewed: "zatca.unit.renewed",
   retired: "zatca.unit.retired",
+  defaultChanged: "zatca.unit.default_changed",
 } as const;
 
 export class ZatcaInputError extends Error {
@@ -132,6 +133,8 @@ export type ZatcaEgsUnitView = {
   certificateNotAfter: Date | null;
   /** Documents issued in this unit's sequence so far. */
   lastIcv: number;
+  /** The unit that signs when neither the till nor the branch has its own. */
+  isDefault: boolean;
   complianceReport: ComplianceCheckResult[] | null;
 };
 
@@ -164,7 +167,8 @@ const registrationView = (row: ZatcaTenantConfig): ZatcaRegistrationView => ({
   activatedAt: row.activatedAt, address: row.addressJson,
 });
 
-const unitView = (row: ZatcaEgsUnit): ZatcaEgsUnitView => ({
+const unitView = (row: ZatcaEgsUnit, defaultUnitId: string | null = null): ZatcaEgsUnitView => ({
+  isDefault: row.id === defaultUnitId,
   id: row.id, name: row.name, branchId: row.branchId, status: row.status, egsSerial: row.egsSerial,
   invoiceTypes: row.invoiceTypes, location: row.location, industry: row.industry,
   certificateNotAfter: row.certificateNotAfter, lastIcv: row.lastIcv,
@@ -178,9 +182,12 @@ export async function getZatcaRegistration(tenantId: string): Promise<ZatcaRegis
 }
 
 export async function listEgsUnits(tenantId: string): Promise<ZatcaEgsUnitView[]> {
-  const rows = await withTenant(tenantId, (tx) =>
-    tx.select().from(zatcaEgsUnits).where(eq(zatcaEgsUnits.tenantId, tenantId)).orderBy(zatcaEgsUnits.createdAt));
-  return rows.map(unitView);
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx.select().from(zatcaEgsUnits).where(eq(zatcaEgsUnits.tenantId, tenantId)).orderBy(zatcaEgsUnits.createdAt);
+    const [config] = await tx.select({ defaultEgsUnitId: zatcaTenantConfig.defaultEgsUnitId })
+      .from(zatcaTenantConfig).where(eq(zatcaTenantConfig.tenantId, tenantId)).limit(1);
+    return rows.map((row) => unitView(row, config?.defaultEgsUnitId ?? null));
+  });
 }
 
 /**
@@ -201,21 +208,21 @@ export async function saveZatcaRegistration(
   if (tenant?.currency !== ZATCA_CURRENCY) {
     fail("", `this business is set up to price in ${tenant?.currency ?? "another currency"}; ZATCA tax invoices are issued in SAR — contact support to change the currency first`);
   }
-  if (parsed.environment === "production") {
-    try {
-      assertArchiveConfigured("production");
-    } catch {
-      // Owner-facing, so no deployment detail: the gate itself names the setting in logs.
-      fail("environment", "production cannot be selected yet — this ServeOS deployment has no invoice archive configured; contact support");
-    }
+  if (parsed.environment === "production" && productionGateRefusal("production", `tenant ${tenantId} selecting production`)) {
+    fail("environment", "production cannot be selected yet — this ServeOS deployment has no invoice archive configured; contact support");
   }
   return withTenant(tenantId, async (tx) => {
     const [existing] = await tx.select().from(zatcaTenantConfig).where(eq(zatcaTenantConfig.tenantId, tenantId)).limit(1);
     if (existing && existing.environment !== parsed.environment) {
-      const [onboarded] = await tx.select({ id: zatcaEgsUnits.id }).from(zatcaEgsUnits)
-        .where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.status, "active"))).limit(1);
-      // A certificate belongs to the environment that issued it.
-      if (onboarded) fail("environment", "cannot be changed while a device is active — its certificate is only valid in the environment that issued it; retire the device first");
+      // A certificate belongs to the environment that issued it — a compliance
+      // certificate as much as a production one. Any device that is not retired
+      // and holds either would be used against the wrong ZATCA.
+      const [holder] = await tx.select({ name: zatcaEgsUnits.name }).from(zatcaEgsUnits)
+        .where(and(
+          eq(zatcaEgsUnits.tenantId, tenantId), ne(zatcaEgsUnits.status, "retired"),
+          sql`(${zatcaEgsUnits.complianceCertificate} is not null or ${zatcaEgsUnits.productionCertificate} is not null)`,
+        )).limit(1);
+      if (holder) fail("environment", `cannot be changed while the device “${holder.name}” holds a certificate from the ${existing.environment} environment — retire it first, then add a device in the new environment`);
     }
     const values = {
       vatNumber: parsed.vatNumber, sellerNameAr: parsed.sellerNameAr, sellerNameEn: parsed.sellerNameEn || null,
@@ -268,7 +275,7 @@ export async function createEgsUnit(
       action: AUDIT.unitCreated, entityType: "zatca_egs_unit", entityId: id,
       summary: `ZATCA device "${row.name}" added`, metadata: { egsSerial: row.egsSerial, branchId: row.branchId },
     }, tx);
-    return unitView(row);
+    return unitView(row, config!.defaultEgsUnitId ?? id);
   });
 }
 
@@ -284,13 +291,54 @@ async function load(tx: Tx, tenantId: string, unitId: string, lock = false): Pro
   return { config, unit };
 }
 
-const refresh = async (tenantId: string, unitId: string) =>
-  unitView((await withTenant(tenantId, (tx) => load(tx, tenantId, unitId))).unit);
+const refresh = async (tenantId: string, unitId: string) => {
+  const { config, unit } = await withTenant(tenantId, (tx) => load(tx, tenantId, unitId));
+  return unitView(unit, config.defaultEgsUnitId);
+};
 
-/** `ZATCA-Code-Signing` is what ZATCA's sample CSR carries. Other names per
- *  environment are UNVERIFIED (spec §14 U5), hence configuration. */
-function csrTemplateName(environment: ZatcaEnvironment): string {
-  return process.env[`ZATCA_CSR_TEMPLATE_${environment.toUpperCase()}`] || "ZATCA-Code-Signing";
+/**
+ * The CSR's certificate-template name for an environment (spec §7.2, §14 U5).
+ *
+ *   production  `ZATCA-Code-Signing`     PRIMARY SOURCE: ZATCA's "FATOORA Portal
+ *   simulation  `PREZATCA-Code-Signing`  User Manual", version 3 (May 2023), p. 31
+ *                                        — the note on CSR configuration for the
+ *                                        FATOORA Portal and the Simulation Portal.
+ *   sandbox     `TSTZATCA-Code-Signing`  VENDOR DOCUMENTATION ONLY — UNVERIFIED.
+ *
+ * The sandbox (developer portal) value is the weak one. No ZATCA document read
+ * states it: the Developer Portal Manual (v3, Nov 2022) names no template at
+ * all, and ZATCA's own sample CSR — which comes from the developer-portal API
+ * document — carries `ZATCA-Code-Signing`, not `TSTZATCA-…`. Vendors disagree
+ * too (one integrator reports `PREZATCA-…` accepted there). Hence the override:
+ * `ZATCA_CSR_TEMPLATE_<ENVIRONMENT>` replaces the default for one environment
+ * without a deploy of code. If the sandbox refuses a CSR as invalid, try
+ * `ZATCA_CSR_TEMPLATE_SANDBOX=ZATCA-Code-Signing` first.
+ */
+const CSR_TEMPLATE: Readonly<Record<ZatcaEnvironment, string>> = {
+  sandbox: "TSTZATCA-Code-Signing",
+  simulation: "PREZATCA-Code-Signing",
+  production: "ZATCA-Code-Signing",
+};
+
+export function csrTemplateName(environment: ZatcaEnvironment): string {
+  return process.env[`ZATCA_CSR_TEMPLATE_${environment.toUpperCase()}`] || CSR_TEMPLATE[environment];
+}
+
+/**
+ * Owner wording for a closed production gate, or null when it is open.
+ *
+ * The owner is told WHAT is wrong in terms they can pass on; the setting's name
+ * — which only whoever runs the deployment can act on — goes to the server log
+ * with `what` was being attempted, and nowhere the owner reads.
+ */
+function productionGateRefusal(environment: ZatcaEnvironment, what: string): string | null {
+  try {
+    assertArchiveConfigured(environment);
+    return null;
+  } catch (err) {
+    console.warn(`[fiscal] ZATCA production gate closed (${what}): ${err instanceof Error ? err.message : String(err)}`);
+    return "Production is not open on this ServeOS deployment yet — it has no invoice archive configured. Contact ServeOS support; nothing has been sent to ZATCA.";
+  }
 }
 
 /** ZATCA's messages from a refusal body, whichever of its shapes it used. */
@@ -365,6 +413,8 @@ export async function requestComplianceCsid(
   const otp = input.otp.trim();
   if (!/^\d{4,10}$/.test(otp)) fail("otp", "enter the one-time password from the Fatoora portal (digits only)");
   const transport = deps.transport ?? new HttpZatcaTransport();
+  const gate = await gateRefusal(tenantId, unitId);
+  if (gate) return gate;
   const prepared = await withTenant(tenantId, async (tx) => {
     const { config, unit } = await load(tx, tenantId, unitId, true);
     if (unit.status === "active") fail("", "this device is already active — use renewal to replace its certificate");
@@ -410,6 +460,15 @@ export async function requestComplianceCsid(
 
 async function failure(tenantId: string, unitId: string, code: OnboardingFailureCode, message: string): Promise<OnboardingResult> {
   return { ok: false, code, message, unit: await refresh(tenantId, unitId) };
+}
+
+/** The production gate for an onboarding step: a refusal result when the
+ *  tenant is in production and the gate is closed — BEFORE any key is
+ *  generated or ZATCA is called. */
+async function gateRefusal(tenantId: string, unitId: string): Promise<OnboardingResult | null> {
+  const { config } = await withTenant(tenantId, (tx) => load(tx, tenantId, unitId));
+  const refusal = productionGateRefusal(config.environment, `tenant ${tenantId} onboarding EGS unit ${unitId}`);
+  return refusal ? failure(tenantId, unitId, "not-ready", refusal) : null;
 }
 
 const COMPLIANCE_DOCUMENTS = [
@@ -459,6 +518,8 @@ export async function runComplianceChecks(
 ): Promise<OnboardingResult> {
   const transport = deps.transport ?? new HttpZatcaTransport();
   const now = deps.now ?? (() => new Date());
+  const gate = await gateRefusal(tenantId, unitId);
+  if (gate) return gate;
   const results: ComplianceCheckResult[] = [];
   let reference: string | null = null;
   let unreachable = false;
@@ -547,6 +608,8 @@ export async function requestProductionCsid(
 ): Promise<OnboardingResult> {
   const transport = deps.transport ?? new HttpZatcaTransport();
   const now = deps.now ?? (() => new Date());
+  const gate = await gateRefusal(tenantId, unitId);
+  if (gate) return gate;
   const prepared = await withTenant(tenantId, async (tx) => {
     const { config, unit } = await load(tx, tenantId, unitId);
     if (unit.status !== "compliance_passed" || !unit.complianceCertificate || !unit.complianceSecretRef || !unit.complianceRequestId) {
@@ -587,10 +650,22 @@ async function activate(
     certificateNotAfter: notAfter, updatedAt: at,
   }).where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.id, unitId)));
   const [config] = await tx.select().from(zatcaTenantConfig).where(eq(zatcaTenantConfig.tenantId, tenantId)).limit(1);
-  if (config && config.activationStatus !== "active") {
-    await tx.update(zatcaTenantConfig).set({
-      activationStatus: "active", activatedAt: at, defaultEgsUnitId: config.defaultEgsUnitId ?? unitId,
-    }).where(eq(zatcaTenantConfig.id, config.id));
+  if (config) {
+    // THE DEFAULT MUST BE A UNIT THAT CAN SIGN. It was set when the first device
+    // was merely added; if that device never activated (failed checks,
+    // abandoned) or has been retired, every sale would wait on it forever. So a
+    // unit that activates while the default cannot sign BECOMES the default.
+    const [currentDefault] = config.defaultEgsUnitId
+      ? await tx.select({ status: zatcaEgsUnits.status }).from(zatcaEgsUnits).where(eq(zatcaEgsUnits.id, config.defaultEgsUnitId)).limit(1)
+      : [];
+    const defaultCanSign = config.defaultEgsUnitId === unitId || currentDefault?.status === "active";
+    const changes = {
+      ...(config.activationStatus !== "active" ? { activationStatus: "active" as const, activatedAt: at } : {}),
+      ...(defaultCanSign ? {} : { defaultEgsUnitId: unitId }),
+    };
+    if (Object.keys(changes).length > 0) {
+      await tx.update(zatcaTenantConfig).set(changes).where(eq(zatcaTenantConfig.id, config.id));
+    }
   }
   await recordAuditEvent(auditContext(tenantId, audit), {
     action, entityType: "zatca_egs_unit", entityId: unitId,
@@ -645,6 +720,8 @@ export async function renewEgsUnit(
   if (!/^\d{4,10}$/.test(otp)) fail("otp", "enter the one-time password from the Fatoora portal (digits only)");
   const transport = deps.transport ?? new HttpZatcaTransport();
   const now = deps.now ?? (() => new Date());
+  const gate = await gateRefusal(tenantId, unitId);
+  if (gate) return gate;
   const prepared = await withTenant(tenantId, async (tx) => {
     const { config, unit } = await load(tx, tenantId, unitId);
     if ((unit.status !== "active" && unit.status !== "suspended") || !unit.productionCertificate || !unit.productionSecretRef) return null;
@@ -697,25 +774,67 @@ export async function renewEgsUnit(
 }
 
 /**
- * Stops a unit signing. Its certificate is NOT revoked by this — revocation is
- * something the taxpayer does in the Fatoora portal (Technical Guidelines
- * §3.3.7); there is no API for it. Documents already signed by the unit are
- * still reported.
+ * Stops a unit signing. Three things follow, and each matters:
+ *
+ *   - WHAT IT ALREADY SIGNED IS STILL REPORTED. Its documents are in customers'
+ *     hands; `resolveZatcaConfig` keeps submitting them with the retired unit's
+ *     certificate. So the certificate must NOT be revoked in the Fatoora portal
+ *     until those are through — the dashboard says so.
+ *   - THE DEFAULT MOVES. If this was the tenant's default unit, the default is
+ *     handed to another active unit, or cleared when there is none (the next
+ *     unit to activate takes it).
+ *   - A unit that never worked (draft, failed compliance checks) can always be
+ *     retired: that is the way out of a dead end. The only refusal is retiring
+ *     the LAST ACTIVE unit of a live tenant, which would stop invoices being
+ *     issued — onboard its replacement first.
+ *
+ * Revocation itself is the taxpayer's act in the portal (Technical Guidelines
+ * §3.3.7); there is no API for it.
  */
 export async function retireEgsUnit(tenantId: string, unitId: string, audit?: AuditActorInput): Promise<ZatcaEgsUnitView> {
   return withTenant(tenantId, async (tx) => {
     const { config, unit } = await load(tx, tenantId, unitId, true);
-    if (config.defaultEgsUnitId === unit.id && config.activationStatus === "active") {
-      const [other] = await tx.select({ id: zatcaEgsUnits.id }).from(zatcaEgsUnits)
-        .where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.status, "active"), ne(zatcaEgsUnits.id, unit.id))).limit(1);
-      if (!other) fail("", "this is the only active device — onboard a replacement before retiring it, or invoices will stop being issued");
+    if (unit.status === "retired") return unitView(unit, config.defaultEgsUnitId);
+    const [successor] = await tx.select({ id: zatcaEgsUnits.id }).from(zatcaEgsUnits)
+      .where(and(eq(zatcaEgsUnits.tenantId, tenantId), eq(zatcaEgsUnits.status, "active"), ne(zatcaEgsUnits.id, unit.id)))
+      .orderBy(zatcaEgsUnits.createdAt).limit(1);
+    if (unit.status === "active" && config.activationStatus === "active" && !successor) {
+      fail("", "this is the only active device — onboard a replacement before retiring it, or invoices will stop being issued");
     }
     const [row] = await tx.update(zatcaEgsUnits).set({ status: "retired", updatedAt: new Date() })
       .where(eq(zatcaEgsUnits.id, unit.id)).returning();
+    const wasDefault = config.defaultEgsUnitId === unit.id;
+    const defaultUnitId = wasDefault ? successor?.id ?? null : config.defaultEgsUnitId;
+    if (wasDefault) {
+      await tx.update(zatcaTenantConfig).set({ defaultEgsUnitId: defaultUnitId }).where(eq(zatcaTenantConfig.id, config.id));
+    }
     await recordAuditEvent(auditContext(tenantId, audit), {
       action: AUDIT.retired, entityType: "zatca_egs_unit", entityId: unit.id,
-      summary: `ZATCA device "${unit.name}" retired`, metadata: { lastIcv: unit.lastIcv },
+      summary: `ZATCA device "${unit.name}" retired`,
+      metadata: { lastIcv: unit.lastIcv, previousStatus: unit.status, wasDefault, newDefaultUnitId: wasDefault ? defaultUnitId : undefined },
     }, tx);
-    return unitView(row);
+    return unitView(row, defaultUnitId);
+  });
+}
+
+/**
+ * The owner's choice of which ACTIVE unit signs when neither the till nor the
+ * branch has its own — every web and WhatsApp order, and every till without a
+ * unit of its own.
+ */
+export async function setDefaultEgsUnit(tenantId: string, unitId: string, audit?: AuditActorInput): Promise<ZatcaEgsUnitView> {
+  return withTenant(tenantId, async (tx) => {
+    const { config, unit } = await load(tx, tenantId, unitId, true);
+    if (unit.status !== "active") fail("", "only an active device can be the default — connect it to ZATCA first");
+    if (config.defaultEgsUnitId !== unit.id) {
+      await tx.update(zatcaTenantConfig).set({ defaultEgsUnitId: unit.id }).where(eq(zatcaTenantConfig.id, config.id));
+      await recordAuditEvent(auditContext(tenantId, audit), {
+        action: AUDIT.defaultChanged, entityType: "zatca_egs_unit", entityId: unit.id,
+        summary: `ZATCA default device changed to "${unit.name}"`,
+        metadata: { previousDefaultUnitId: config.defaultEgsUnitId },
+      }, tx);
+      await wakeWaitingZatcaSubmissions({ tenantId }, tx);
+    }
+    return unitView(unit, unit.id);
   });
 }

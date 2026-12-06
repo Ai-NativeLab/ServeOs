@@ -17,6 +17,8 @@ import {
 import { MAX_DEFERRALS } from "./zatca-outcomes";
 import { orders } from "@/server/ordering/schema";
 import { ksaDateTime } from "./map-order";
+import { getZatcaSaleInvoice, listZatcaAttention, zatcaTillState } from "./read-model";
+import { updateProduct } from "@/server/catalog/service";
 import { finalizeZatcaSubmission } from "./zatca-finalize";
 import { drainZatcaSubmissions } from "./zatca-worker";
 import { ZatcaFiscalProvider } from "./provider";
@@ -469,6 +471,216 @@ describe("drainZatcaSubmissions", () => {
     });
     expect(later.requests[0].uuid).toBe(third.uuid);
     expect((await rowsOf(pos.tenantId)).find((row) => row.id === third.id)?.status).toBe("reported");
+  });
+
+  it("still reports what a retired device signed, while the device signs nothing new", async () => {
+    const pos = await seedSaudiPos();
+    await ringSale(pos);
+    const [signed] = await rowsOf(pos.tenantId);
+    await withTenant(pos.tenantId, (tx) => tx.update(zatcaEgsUnits).set({ status: "retired" }));
+
+    const zatca = scriptedZatca(REPORTED);
+    expect(await drain(zatca.provider)).toMatchObject({ processed: 1, accepted: 1 });
+    expect(zatca.requests[0].uuid).toBe(signed.uuid);
+    expect((await rowsOf(pos.tenantId))[0]).toMatchObject({ status: "reported", icv: 1 });
+
+    // A sale after retirement is not signed by the retired device.
+    await ringSale(pos);
+    const later = (await rowsOf(pos.tenantId))[1];
+    expect(later).toMatchObject({ status: "pending", uuid: null, icv: null });
+    expect(later.problemCode).toMatch(/zatca-(unit-not-active|no-unit)/);
+    expect((await unitOf(pos)).lastIcv).toBe(1);
+  });
+
+  it("surfaces documents a retired device signed once its certificate can no longer be used", async () => {
+    const pos = await seedSaudiPos();
+    await ringSale(pos);
+    await withTenant(pos.tenantId, (tx) => tx.update(zatcaEgsUnits)
+      .set({ status: "retired", certificateNotAfter: new Date(Date.now() - 24 * 60 * 60 * 1000) }));
+    const zatca = scriptedZatca();
+    expect(await drain(zatca.provider)).toMatchObject({ blocked: 1 });
+    expect(zatca.requests).toHaveLength(0);
+    expect((await rowsOf(pos.tenantId))[0]).toMatchObject({ status: "pending", problemCode: "zatca-retired-certificate-expired", icv: 1 });
+    expect((await alertsOf(pos.tenantId))[0].body).toMatch(/retired device/i);
+    expect((await listZatcaAttention(pos.tenantId)).map((entry) => entry.problemCode)).toEqual(["zatca-retired-certificate-expired"]);
+  });
+
+  it("says so when ZATCA refuses a retired device's certificate — there is nothing left to renew", async () => {
+    const pos = await seedSaudiPos();
+    await ringSale(pos);
+    await withTenant(pos.tenantId, (tx) => tx.update(zatcaEgsUnits).set({ status: "retired" }));
+    // Revoked in the Fatoora portal before its invoices were through, say.
+    expect(await drain(scriptedZatca({ status: 401, body: {} }).provider)).toMatchObject({ blocked: 1 });
+    expect((await rowsOf(pos.tenantId))[0]).toMatchObject({ status: "pending", problemCode: "zatca-retired-certificate-refused", icv: 1 });
+    const [alert] = await alertsOf(pos.tenantId);
+    expect(alert.body).toMatch(/retired device/i);
+    expect(alert.body).not.toMatch(/renew/i);
+    const [entry] = await listZatcaAttention(pos.tenantId);
+    expect(entry).toMatchObject({ problemCode: "zatca-retired-certificate-refused", issued: true });
+    expect(entry.ownerMessage).toMatch(/retired device/i);
+  });
+
+  it("issues an invoice whose amount payable is what an older till rang, with the cent stated as rounding", async () => {
+    const pos = await seedSaudiPos();
+    await updateProduct(pos.tenantId, pos.productId, { basePrice: "1.5" });
+    // An older till, offline: 15% of 1.50 rounded the old way is 0.22, total 1.72.
+    await recordSale(pos.ctx, {
+      clientOrderId: "older-till", lines: [{ productId: pos.productId, quantity: 1, selectedOptionIds: [] }],
+      expectedTotal: 1.72, payments: [{ clientPaymentId: "older-till-p", method: "cash", amount: 1.72, tenderedAmount: 1.72 }],
+      replay: { occurredAt: new Date(Date.now() - 60_000), lineSnapshots: [{ productId: pos.productId, productNameEn: "Margherita", productNameAr: "مارجريتا", unitPrice: 1.5, quantity: 1, lineTotal: 1.5 }] },
+    });
+    const [row] = await rowsOf(pos.tenantId);
+    expect(row.uuid).toBeTruthy();
+    // ZATCA's own arithmetic on the document (1.50 + 0.23), and what was actually paid.
+    expect(row.signedXml).toContain('<cbc:TaxInclusiveAmount currencyID="SAR">1.73</cbc:TaxInclusiveAmount>');
+    expect(row.signedXml).toContain('<cbc:PayableRoundingAmount currencyID="SAR">-0.01</cbc:PayableRoundingAmount>');
+    expect(row.signedXml).toContain('<cbc:PayableAmount currencyID="SAR">1.72</cbc:PayableAmount>');
+  });
+
+  it("credits such a sale for what was paid, and the credit note is issued, not refused", async () => {
+    const pos = await seedSaudiPos();
+    await updateProduct(pos.tenantId, pos.productId, { basePrice: "1.5" });
+    const sale = await recordSale(pos.ctx, {
+      clientOrderId: "older-till-refunded", lines: [{ productId: pos.productId, quantity: 1, selectedOptionIds: [] }],
+      expectedTotal: 1.72, payments: [{ clientPaymentId: "older-till-refunded-p", method: "cash", amount: 1.72, tenderedAmount: 1.72 }],
+      replay: { occurredAt: new Date(Date.now() - 60_000), lineSnapshots: [{ productId: pos.productId, productNameEn: "Margherita", productNameAr: "مارجريتا", unitPrice: 1.5, quantity: 1, lineTotal: 1.5 }] },
+    });
+    await fullRefund(pos, sale.orderId, 1.72);
+    expect(await drain(scriptedZatca(REPORTED, REPORTED).provider)).toMatchObject({ processed: 2, accepted: 2 });
+    const note = (await rowsOf(pos.tenantId)).find((row) => row.kind === "simplified_credit_note")!;
+    expect(note).toMatchObject({ status: "reported", problemCode: null });
+    expect(note.signedXml).toContain('<cbc:PayableAmount currencyID="SAR">1.72</cbc:PayableAmount>');
+    // The same split as the invoice it reverses: 1.50 + 0.23, less the cent.
+    expect(note.signedXml).toContain('<cbc:TaxInclusiveAmount currencyID="SAR">1.73</cbc:TaxInclusiveAmount>');
+    expect(note.signedXml).toContain('<cbc:PayableRoundingAmount currencyID="SAR">-0.01</cbc:PayableRoundingAmount>');
+  });
+
+  it("does not mistake an unexpected error for a transport failure, and surfaces it after a few attempts", async () => {
+    const pos = await seedSaudiPos();
+    await ringSale(pos);
+    // Not a ZatcaTransportError: a bug or bad data somewhere in the path.
+    const broken = () => scriptedZatca(new Error("cannot read properties of undefined"));
+    expect(await drain(broken().provider)).toMatchObject({ processed: 1, unexpected: 1, retrying: 0 });
+    let [row] = await rowsOf(pos.tenantId);
+    expect(row).toMatchObject({ status: "pending", problemCode: "zatca-unexpected", attempts: 1, icv: 1 });
+    // Quiet at first: one odd failure is not worth waking the owner for…
+    expect(await alertsOf(pos.tenantId)).toHaveLength(0);
+    expect(await listZatcaAttention(pos.tenantId)).toHaveLength(0);
+
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      await withTenant(pos.tenantId, (tx) => tx.update(zatcaSubmissions).set({ nextAttemptAt: new Date(0) }));
+      await drain(broken().provider);
+    }
+    // …but it does not loop in silence: after three it is the owner's to see.
+    [row] = await rowsOf(pos.tenantId);
+    expect(row).toMatchObject({ status: "pending", problemCode: "zatca-unexpected", attempts: 3 });
+    expect((await alertsOf(pos.tenantId)).map((alert) => alert.title)).toEqual(["Tax invoices hit an unexpected problem"]);
+    expect((await listZatcaAttention(pos.tenantId)).map((entry) => entry.problemCode)).toEqual(["zatca-unexpected"]);
+    // Still retried — and it goes through once whatever was wrong is fixed.
+    await withTenant(pos.tenantId, (tx) => tx.update(zatcaSubmissions).set({ nextAttemptAt: new Date(0) }));
+    expect(await drain(scriptedZatca(REPORTED).provider)).toMatchObject({ accepted: 1 });
+  });
+
+  it("puts the unexpected failure in the audit trail once, when it is surfaced — by its code, never the error text", async () => {
+    const pos = await seedSaudiPos();
+    await ringSale(pos);
+    const broken = () => scriptedZatca(new Error("cannot read ZATCA_KEK_TEST of undefined"));
+    const unexpectedEvents = () => withTenant(pos.tenantId, (tx) => tx.select().from(auditEvents)
+      .where(eq(auditEvents.action, "zatca.submission.unexpected")));
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      await withTenant(pos.tenantId, (tx) => tx.update(zatcaSubmissions).set({ nextAttemptAt: new Date(0) }));
+      await drain(broken().provider);
+      // Nothing while it is still quiet; one event from the third attempt, and no more after it.
+      expect(await unexpectedEvents()).toHaveLength(attempt < 3 ? 0 : 1);
+    }
+    const [row] = await rowsOf(pos.tenantId);
+    const [event] = await unexpectedEvents();
+    expect(event).toMatchObject({ entityType: "zatca_submission", entityId: row.id, actorType: "system" });
+    expect(event.metadata).toEqual({ kind: "simplified_invoice", problemCode: "zatca-unexpected", attempts: 3 });
+    expect(JSON.stringify(event)).not.toMatch(/ZATCA_KEK|cannot read/);
+  });
+
+  it("flags an unexpectedly failing document against the 24-hour window like any other", async () => {
+    const pos = await seedSaudiPos();
+    await ringSale(pos);
+    await drain(scriptedZatca(new Error("boom")).provider, () => new Date(Date.now() + 21 * 60 * 60 * 1000));
+    expect((await rowsOf(pos.tenantId))[0].lateNotifiedAt).toBeInstanceOf(Date);
+  });
+
+  describe("the production gate", () => {
+    const useProduction = (tenantId: string) =>
+      withTenant(tenantId, (tx) => tx.update(zatcaTenantConfig).set({ environment: "production" }));
+    const env = (values: Record<string, string | undefined>) => {
+      for (const [key, value] of Object.entries(values)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    };
+    const OPEN = { ZATCA_ARCHIVE_TARGET: "s3://ksa-archive/invoices", ZATCA_API_BASE_PRODUCTION: "https://zatca.test/core" };
+    const CLOSED = { ZATCA_ARCHIVE_TARGET: undefined, ZATCA_API_BASE_PRODUCTION: "https://zatca.test/core" };
+
+    it("never signs a production invoice that could not be reported and archived, and issues it once the gate opens", async () => {
+      const pos = await seedSaudiPos();
+      await useProduction(pos.tenantId);
+      env(CLOSED);
+      try {
+        const sale = await ringSale(pos);
+        // Not signed: no invoice exists to hand the customer, and no counter was spent.
+        let [row] = await rowsOf(pos.tenantId);
+        expect(row).toMatchObject({ status: "pending", uuid: null, icv: null, problemCode: "zatca-archive-not-configured" });
+        expect((await unitOf(pos)).lastIcv).toBe(0);
+        expect(await getZatcaSaleInvoice(pos.tenantId, sale.orderId)).toMatchObject({ state: "pending", qrPayload: null });
+        // The owner is told, in owner terms.
+        const alerts = await alertsOf(pos.tenantId);
+        expect(alerts).toHaveLength(1);
+        expect(`${alerts[0].title} ${alerts[0].body}`).not.toMatch(/ZATCA_[A-Z]|ARCHIVE_TARGET/);
+        // The worker does not sign it either.
+        expect(await drain(scriptedZatca().provider, () => new Date(Date.now() + 31 * 60 * 1000))).toMatchObject({ blocked: 1 });
+        expect((await rowsOf(pos.tenantId))[0].uuid).toBeNull();
+
+        env(OPEN);
+        await wakeWaitingZatcaSubmissions({ tenantId: pos.tenantId });
+        expect(await drain(scriptedZatca(REPORTED).provider)).toMatchObject({ accepted: 1 });
+        [row] = await rowsOf(pos.tenantId);
+        expect(row).toMatchObject({ status: "reported", icv: 1 });
+      } finally {
+        env({ ZATCA_ARCHIVE_TARGET: undefined, ZATCA_API_BASE_PRODUCTION: undefined });
+      }
+    });
+
+    it("is not opened by a value that is not an archive location", async () => {
+      const pos = await seedSaudiPos();
+      await useProduction(pos.tenantId);
+      env({ ...CLOSED, ZATCA_ARCHIVE_TARGET: "true" });
+      try {
+        await ringSale(pos);
+        expect((await rowsOf(pos.tenantId))[0]).toMatchObject({ uuid: null, problemCode: "zatca-archive-not-configured" });
+      } finally {
+        env({ ZATCA_ARCHIVE_TARGET: undefined, ZATCA_API_BASE_PRODUCTION: undefined });
+      }
+    });
+
+    it("when it closes after go-live: stops issuing, holds what is signed, and tells the till", async () => {
+      const pos = await seedSaudiPos();
+      await useProduction(pos.tenantId);
+      env(OPEN);
+      try {
+        await ringSale(pos); // issued while open
+        expect(await zatcaTillState(pos.tenantId)).toBe("issuing");
+        env(CLOSED);
+        expect(await zatcaTillState(pos.tenantId)).toBe("paused");
+        await ringSale(pos); // not issued
+        const zatca = scriptedZatca();
+        expect(await drain(zatca.provider)).toMatchObject({ blocked: 1 });
+        expect(zatca.requests).toHaveLength(0);
+        expect((await rowsOf(pos.tenantId)).map((row) => [row.icv, row.problemCode])).toEqual([
+          [1, "zatca-archive-not-configured"], [null, "zatca-archive-not-configured"],
+        ]);
+        expect(await alertsOf(pos.tenantId)).toHaveLength(1);
+      } finally {
+        env({ ZATCA_ARCHIVE_TARGET: undefined, ZATCA_API_BASE_PRODUCTION: undefined });
+      }
+    });
   });
 
   it("alerts the owner once per cause per day, however many documents are affected", async () => {
