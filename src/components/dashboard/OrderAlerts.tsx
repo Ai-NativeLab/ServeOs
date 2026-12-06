@@ -16,7 +16,7 @@ import {
   type AlertFeed, type AlertNotification, type AlertOrder, type AlertState,
 } from "@/lib/order-alerts";
 import {
-  setOrderAlertsEnabledAction, subscribePushAction, unsubscribePushAction,
+  pushStatusAction, setOrderAlertsEnabledAction, subscribePushAction, unsubscribePushAction,
 } from "@/app/dashboard/order-alerts-actions";
 
 const ORDER_EVENTS: TenantEventType[] = ["orders.changed"];
@@ -57,9 +57,13 @@ async function showBrowserNotification(n: AlertNotification): Promise<void> {
  *
  * Nothing here asks for a browser permission on load. The permission prompt
  * and the push subscription both start from a click in the menu.
+ *
+ * The switch is one switch: off stops the sound, the notification and web
+ * push to this user's devices (the server skips them at send time).
  */
 export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
-  /** The signed-in user's own switch (users.order_alerts_enabled). */
+  /** The signed-in user's own switch (users.order_alerts_enabled).
+   *  Off silences everything for this user: sound, notification AND push. */
   enabled: boolean;
   realtime: TenantRealtimeConfig | null;
   /** VAPID public key, or null when web push is not configured. */
@@ -84,13 +88,25 @@ export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
       setPush("unsupported");
       return;
     }
+    if (!pushPublicKey) return; // push not configured: nothing to reconcile
     let cancelled = false;
-    void navigator.serviceWorker.getRegistration()
-      .then((r) => r?.pushManager.getSubscription())
-      .then((sub) => { if (!cancelled) setPush(sub ? "on" : "off"); })
-      .catch(() => {});
+    // "On" needs BOTH halves to agree. The browser keeps its PushSubscription
+    // across sign-outs and across tenants (every tenant's dashboard shares
+    // this origin), so its word alone would show push as on for a user who
+    // never enabled it. The server confirms the row is this user's in this
+    // tenant — and releases a row someone else left on this device.
+    void (async () => {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        const subscription = await registration?.pushManager.getSubscription();
+        const mine = subscription ? await pushStatusAction(subscription.endpoint) : false;
+        if (!cancelled) setPush(mine ? "on" : "off");
+      } catch {
+        if (!cancelled) setPush("off");
+      }
+    })();
     return () => { cancelled = true; };
-  }, []);
+  }, [pushPublicKey]);
 
   // Audio stays locked until the user touches the page; the first touch of
   // anything unlocks it, so the chime works without a dedicated button.
@@ -207,7 +223,7 @@ export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
         return;
       }
       setPush("on");
-      toast.success("This device will be notified of new orders, even with the dashboard closed.");
+      toast.success("This device will be notified of new orders, even with the dashboard closed, until you sign out of it.");
     } catch {
       toast.error("Could not enable push notifications on this device.");
     } finally {
@@ -256,12 +272,14 @@ export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
         <DropdownMenuLabel className="font-normal">
           <div className="text-sm font-medium">New-order alerts</div>
           <div className="text-xs text-muted-foreground">
-            {on ? "A sound and a notification on every new online order." : "Off — new orders arrive silently."}
+            {on
+              ? "A sound and a notification on every new online order."
+              : "Off — no sound, no notification and no push to your devices."}
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={onToggle}>
-          {on ? "Turn alerts off" : "Turn alerts on"}
+          {on ? "Turn all my alerts off" : "Turn my alerts on"}
         </DropdownMenuItem>
         {on && <DropdownMenuItem onSelect={onTestSound}>Play test sound</DropdownMenuItem>}
         {on && permission === "default" && (
@@ -272,7 +290,7 @@ export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
             Browser notifications are blocked for this site. Allow them in your browser&apos;s site settings.
           </DropdownMenuLabel>
         )}
-        {pushPublicKey && push !== "unsupported" && permission !== "denied" && (
+        {on && pushPublicKey && push !== "unsupported" && permission !== "denied" && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem disabled={busy} onSelect={onPush}>

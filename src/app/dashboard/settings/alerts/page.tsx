@@ -22,9 +22,11 @@ export default async function AlertsSettingsPage() {
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" name="orderEmailAlerts" value="true" defaultChecked={emailOn} className="mt-0.5 size-4 accent-(--color-primary)" />
             <span>
-              Email the owner and managers about every new online order
+              Also email the owner and managers about every new online order
               <span className="block text-xs text-muted-foreground">
-                Emails go out in batches and can arrive well after the order. For an immediate alert, use the
+                Off by default. Emails are not instant: they are sent once a day with the daily batch, so an
+                order email can arrive many hours after the order — and on a busy day they can delay other
+                emails in that batch, such as purchase orders to suppliers. For an immediate alert, use the
                 bell in the top bar: it plays a sound and shows a notification on any dashboard page, and can
                 notify a device even when the dashboard is closed. Each person sets that up for themselves.
               </span>
