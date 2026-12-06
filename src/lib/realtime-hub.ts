@@ -31,6 +31,17 @@ type Topic = { connection: HubConnection; subscribers: Set<Subscriber>; token: s
 export function createRealtimeHub(connect: HubConnect) {
   const topics = new Map<string, Topic>();
 
+  // Subscribers are unrelated components sharing one socket. One of them
+  // throwing must cost only itself: without this, a bug in a page's refresh
+  // handler would silence the shell's new-order alert on the same event.
+  function isolated(what: string, run: () => void): void {
+    try {
+      run();
+    } catch (e) {
+      console.error(`[realtime] a subscriber threw while handling ${what}`, e);
+    }
+  }
+
   function join(
     config: TenantRealtimeConfig,
     types: readonly TenantEventType[],
@@ -46,11 +57,13 @@ export function createRealtimeHub(connect: HubConnect) {
         config,
         () => created.token,
         (event) => {
-          for (const s of [...created.subscribers]) if (s.types.has(event.type)) s.onEvent(event);
+          for (const s of [...created.subscribers]) {
+            if (s.types.has(event.type)) isolated(event.type, () => s.onEvent(event));
+          }
         },
         (live) => {
           created.live = live;
-          for (const s of [...created.subscribers]) s.onStatus(live);
+          for (const s of [...created.subscribers]) isolated("a status change", () => s.onStatus(live));
         },
       );
       topic = created;
@@ -58,7 +71,7 @@ export function createRealtimeHub(connect: HubConnect) {
       // A later mount carries a later-minted token; hand it to the transport
       // so a re-join after the old one expires can succeed.
       topic.token = config.token;
-      if (topic.live) onStatus(true);
+      if (topic.live) isolated("a status change", () => onStatus(true));
     }
     topic.subscribers.add(subscriber);
 
