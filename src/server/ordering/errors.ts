@@ -1,13 +1,51 @@
 import { DomainError, type Locale } from "@/shared/errors";
+import type { OrderLimitedField } from "@/lib/order-limits";
 
 export class OrderValidationError extends DomainError {
-  readonly code = "order_validation";
+  // `string`, not the literal: OrderFieldTooLongError below narrows it to its own code.
+  readonly code: string = "order_validation";
   constructor(public readonly detail: string) {
     super(`Order validation failed: ${detail}`);
     this.name = "OrderValidationError";
   }
   messageFor(locale: Locale): string {
     return locale === "ar" ? "تعذّر إتمام الطلب، يرجى مراجعة عناصر السلة" : "We couldn't place the order — please review your cart";
+  }
+}
+
+const FIELD_LABELS: Record<OrderLimitedField, { en: string; ar: string }> = {
+  customerName: { en: "Name", ar: "الاسم" },
+  customerPhone: { en: "Phone number", ar: "رقم الهاتف" },
+  customerEmail: { en: "Email", ar: "البريد الإلكتروني" },
+  notes: { en: "Notes", ar: "الملاحظات" },
+  addressText: { en: "Address", ar: "العنوان" },
+  paymentReference: { en: "Payment reference", ar: "مرجع الدفع" },
+  paymentProofUrl: { en: "Payment proof link", ar: "رابط إثبات الدفع" },
+};
+
+/**
+ * #177: a free-text order field is longer than `ORDER_FIELD_LIMITS` allows.
+ * Refused, never truncated. Its own `code` so a client can tell "shorten this
+ * field" from the generic "review your cart", and the message names the field
+ * and the maximum for the same reason.
+ *
+ * A SUBCLASS of OrderValidationError deliberately: every existing handler —
+ * the POS sales route (400), the offline-sync dispatcher (`order_invalid`) and
+ * `/api/orders` (422 + code) — already treats that class as "the order was
+ * refused for its content", which is exactly what this is. A sibling class
+ * would have reached the POS route's `throw e` and answered 500.
+ */
+export class OrderFieldTooLongError extends OrderValidationError {
+  override readonly code = "field_too_long";
+  constructor(public readonly field: OrderLimitedField, public readonly max: number) {
+    super(`${field} exceeds ${max} characters`);
+    this.name = "OrderFieldTooLongError";
+  }
+  override messageFor(locale: Locale): string {
+    const label = FIELD_LABELS[this.field];
+    return locale === "ar"
+      ? `النص طويل جدًا في حقل «${label.ar}» — الحد الأقصى ${this.max} حرفًا`
+      : `${label.en} is too long — please keep it to ${this.max} characters or fewer`;
   }
 }
 

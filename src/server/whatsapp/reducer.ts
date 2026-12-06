@@ -3,6 +3,7 @@ import { renderRows, truncateTitle } from "./render";
 import type { OutboundMessage } from "./provider";
 import type { InboundEvent } from "./payload";
 import type { CartLine, ConversationState } from "./schema";
+import { ORDER_FIELD_LIMITS } from "@/lib/order-limits";
 
 export type CatalogSlice = {
   categories: { id: string; name: string }[];
@@ -296,13 +297,17 @@ export function reduce(input: ReducerInput): ReducerOutput {
     case "contact": {
       // The ONE bounded free-text field: stored verbatim, never parsed.
       if (inbound.kind === "text") {
-        const name = inbound.text.trim().slice(0, 120);
+        const name = inbound.text.trim().slice(0, ORDER_FIELD_LIMITS.customerName);
         if (!name) return reprompt(input, "Please send a name for the order.");
         return keep(input, [confirmSummary(input, name)], { nextState: "confirm", nextCustomerName: name });
       }
       if (tap?.action === "name" && tap.payload === "profile" && input.profileName) {
-        return keep(input, [confirmSummary(input, input.profileName)], {
-          nextState: "confirm", nextCustomerName: input.profileName,
+        // Cut to the same limit as a typed name (#177): placeOrder refuses a
+        // longer one, and refusing here would dead-letter a confirmed order.
+        // The customer sees exactly this name in the summary they confirm.
+        const name = input.profileName.trim().slice(0, ORDER_FIELD_LIMITS.customerName);
+        return keep(input, [confirmSummary(input, name)], {
+          nextState: "confirm", nextCustomerName: name,
         });
       }
       if (tap?.action === "name" && tap.payload === "type") {

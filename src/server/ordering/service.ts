@@ -27,6 +27,7 @@ import { canTransition } from "./state-machine";
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
+import { assertOrderFieldLengths } from "./field-limits";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -198,6 +199,9 @@ function isEmailShaped(email: string): boolean {
 export async function placeOrder(tenantId: string, input: PlaceOrderInput): Promise<PlaceOrderResult> {
   if (!input.lines || input.lines.length === 0) throw new OrderValidationError("empty cart");
   if (!input.customerName.trim() || !input.customerPhone.trim()) throw new OrderValidationError("missing customer details");
+  // #177: bounded before anything is queried or stored. All three channels
+  // (storefront, POS, WhatsApp) place orders through here.
+  assertOrderFieldLengths(input);
 
   const tenant = await getTenantById(tenantId);
   const country = tenant?.country ?? "EG";

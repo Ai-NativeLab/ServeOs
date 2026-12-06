@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { reduce, type ReducerInput, type CatalogSlice } from "./reducer";
+import { ORDER_FIELD_LIMITS } from "@/lib/order-limits";
 
 const catalog: CatalogSlice = {
   categories: [{ id: "c1", name: "Pizza" }],
@@ -54,6 +55,18 @@ describe("checkout flow", () => {
   it("caps an absurdly long typed name instead of storing it whole", () => {
     const out = reduce(base({ state: "contact", inbound: { kind: "text", text: "x".repeat(500) } }));
     expect(out.nextCustomerName!.length).toBeLessThanOrEqual(120);
+  });
+
+  // #177: placeOrder refuses a customerName over the order limit. A typed name
+  // was already cut to it; the tapped profile name was not, so an over-long
+  // one would have dead-lettered an order the customer had just confirmed.
+  it("bounds the tapped profile name to the same limit as a typed one", () => {
+    const out = reduce(base({
+      state: "contact", profileName: "P".repeat(500),
+      inbound: { kind: "interactive", replyId: "name:5:profile" },
+    }));
+    expect(out.nextState).toBe("confirm");
+    expect(out.nextCustomerName).toBe("P".repeat(ORDER_FIELD_LIMITS.customerName));
   });
 
   it("emits the placeOrder effect on confirm", () => {
