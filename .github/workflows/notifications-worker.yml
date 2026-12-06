@@ -1,0 +1,72 @@
+# Drives the notifications drain (GET /api/notifications/worker) every 5 minutes.
+# One tick drains two outboxes: transactional email and WhatsApp order-status
+# messages.
+#
+# WHY THIS IS A GITHUB SCHEDULE AND NOT A VERCEL CRON. The route used to ride a
+# single daily Vercel cron (03:00), so an "order confirmed" WhatsApp message
+# could leave up to a day late — and, being late, land outside Meta's 24-hour
+# window and never leave at all. The Vercel Hobby plan REJECTS any sub-daily
+# cron at deploy time (it failed a whole deployment once: commit ab3b8f2), so
+# the cadence lives here, exactly as it does for fiscal-worker.yml. There is NO
+# Vercel cron entry for this route any more: this workflow is its only trigger.
+#
+# Configuration (repo settings, BOTH required):
+#   - variable NOTIFICATIONS_WORKER_URL: the production route, e.g.
+#     https://<prod host>/api/notifications/worker
+#   - secret   CRON_SECRET: the same value as the production Vercel env var;
+#     the route only accepts `Authorization: Bearer ${CRON_SECRET}`.
+# A missing one FAILS the run with a message naming it. That is deliberate and
+# differs from fiscal-worker.yml (which warns and passes): this workflow is the
+# route's only trigger, so "not configured" means no email and no WhatsApp
+# status message is being sent at all, and that must not look green.
+#
+# GitHub runs schedules on a best-effort basis: 5 minutes is the shortest
+# interval it accepts, and under load a run can start several minutes late or
+# be dropped. The drain is idempotent (lease-based claim, see
+# src/server/whatsapp/status-worker.ts and src/server/notifications/worker.ts),
+# so a late, doubled or manually dispatched run is always safe.
+name: notifications-worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never let two drains overlap; a late run waits for the current one instead of
+# cancelling it mid-send.
+concurrency:
+  group: notifications-worker
+  cancel-in-progress: false
+
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Call the notifications worker
+        env:
+          NOTIFICATIONS_WORKER_URL: ${{ vars.NOTIFICATIONS_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NOTIFICATIONS_WORKER_URL:-}" ]; then
+            echo "::error::repo variable NOTIFICATIONS_WORKER_URL is not set. Nothing is draining the email outbox or the WhatsApp status queue. Set it to https://<prod host>/api/notifications/worker under Settings > Secrets and variables > Actions > Variables."
+            exit 1
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::error::repo secret CRON_SECRET is not set. Nothing is draining the email outbox or the WhatsApp status queue. Set it to the production CRON_SECRET value under Settings > Secrets and variables > Actions > Secrets."
+            exit 1
+          fi
+          # The header is passed via a file descriptor so the secret never
+          # appears in the process list or the log (GitHub also masks it).
+          # No --retry: a timed-out drain may still be running server-side, and
+          # the next scheduled run (5 min) is the retry.
+          # --fail-with-body: a 401 (wrong secret) or a 500 (a drain threw)
+          # fails the run and prints the route's JSON, which names the outbox.
+          curl --silent --show-error --fail-with-body --max-time 280 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$NOTIFICATIONS_WORKER_URL"
+          echo
