@@ -15,6 +15,7 @@ import {
 import { qty, roundQty, toBase, withWaste, scaleForYield, assertInventoryUom, type Uom } from "./uom";
 import type { UnitOfMeasure } from "@/server/catalog/uom-values";
 import { OutOfStockError, InventoryConfigError, StockCountInputError } from "./errors";
+import { isUuid } from "@/lib/uuid";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -444,6 +445,20 @@ export async function addCountLines(
 export type CountEntry = { itemId: string; countedQty: number | null };
 
 /**
+ * Narrows what a server action was actually sent into count entries. The
+ * action's TypeScript signature is a promise the network does not keep: a
+ * hand-built POST can put anything there, and a non-uuid id or a string
+ * quantity would otherwise surface as a driver error.
+ */
+export function readCountEntries(raw: unknown): CountEntry[] {
+  const ok = Array.isArray(raw) && raw.every((e) =>
+    e !== null && typeof e === "object" && isUuid((e as CountEntry).itemId) &&
+    ((e as CountEntry).countedQty === null || typeof (e as CountEntry).countedQty === "number"));
+  if (!ok) throw new StockCountInputError("unreadable_sheet");
+  return (raw as CountEntry[]).map((e) => ({ itemId: e.itemId, countedQty: e.countedQty }));
+}
+
+/**
  * Saves the count sheet as the dashboard posts it: the whole sheet, every time.
  *
  * That is why this is not a plain `addCountLines` call. `addCountLines`
@@ -466,10 +481,20 @@ export async function saveCountEntries(
   // InventoryConfigError, whose operator message ("isn't fully configured")
   // would be the wrong thing to toast at someone who double-clicked Complete —
   // and addCountLines skips the check altogether when no line has changed.
+  if (!isUuid(countId)) throw new StockCountInputError("not_found");
   const [count] = await tx.select({ status: stockCounts.status }).from(stockCounts)
     .where(eq(stockCounts.id, countId)).limit(1);
   if (!count) throw new StockCountInputError("not_found");
   if (count.status !== "open") throw new StockCountInputError("not_open");
+
+  // The line's foreign key is satisfied by ANY tenant's item (constraint checks
+  // bypass RLS), and a line pointing at one would leave a count that can never
+  // be completed. This select is RLS-scoped, so it sees only this tenant's.
+  const itemIds = [...new Set(entries.map((e) => e.itemId))];
+  if (itemIds.length > 0) {
+    const known = await tx.select({ id: inventoryItems.id }).from(inventoryItems).where(inArray(inventoryItems.id, itemIds));
+    if (known.length !== itemIds.length) throw new StockCountInputError("unknown_item");
+  }
 
   const saved = await tx.select().from(stockCountLines).where(eq(stockCountLines.countId, countId));
   const savedQty = new Map(saved.map((l) => [l.itemId, Number(l.countedQty)]));
@@ -543,6 +568,7 @@ export async function openCount(
 export async function startCount(
   tx: Tx, a: { tenantId: string; locationId: string; startedByUserId: string | null },
 ): Promise<StockCount> {
+  if (!isUuid(a.locationId)) throw new StockCountInputError("location_not_found");
   // RLS hides another tenant's location, so a foreign id reads as missing.
   const [loc] = await tx.select().from(storageLocations)
     .where(eq(storageLocations.id, a.locationId)).limit(1);

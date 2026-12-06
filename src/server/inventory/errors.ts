@@ -42,7 +42,7 @@ export class InventoryConfigError extends DomainError {
  */
 export class StockCountInputError extends DomainError {
   readonly code = "stock_count_input";
-  constructor(readonly reason: "invalid_quantity" | "nothing_counted" | "not_open" | "not_found" | "location_not_found") {
+  constructor(readonly reason: "invalid_quantity" | "nothing_counted" | "not_open" | "not_found" | "location_not_found" | "unknown_item" | "unreadable_sheet") {
     super(`Stock count rejected: ${reason}`);
     this.name = "StockCountInputError";
   }
@@ -55,6 +55,10 @@ export class StockCountInputError extends DomainError {
         return ar ? "تم إنهاء هذا الجرد بالفعل" : "This count has already been completed";
       case "location_not_found":
         return ar ? "اختر مكان التخزين المراد جرده" : "Choose the storage location to count";
+      case "unknown_item":
+        return ar ? "أحد الأصناف في الجرد غير موجود" : "One of the items on this count no longer exists";
+      case "unreadable_sheet":
+        return ar ? "تعذّرت قراءة ورقة الجرد. أعد تحميل الصفحة وحاول مرة أخرى." : "That count sheet could not be read. Reload the page and try again.";
       case "not_found":
         return ar ? "الجرد غير موجود" : "Stock count not found";
       case "invalid_quantity":

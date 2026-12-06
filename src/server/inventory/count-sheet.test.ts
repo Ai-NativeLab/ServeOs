@@ -238,4 +238,15 @@ describe("stock count sheet", () => {
     expect(events).toHaveLength(2);
     expect(events.map((e) => e.metadata)).toContainEqual(expect.objectContaining({ recorded: 0, cleared: 1 }));
   });
+
+  it("refuses a sheet naming an item this tenant does not have", async () => {
+    const mine = await openKitchenCount();
+    const theirs = await openKitchenCount();
+
+    // The line's foreign key alone would accept it, leaving a count that can never be completed.
+    await expect(withTenant(mine.tenantId, (tx) => saveCountEntries(tx, mine.tenantId, mine.countId, [
+      { itemId: theirs.flour, countedQty: 3 },
+    ]))).rejects.toMatchObject({ code: "stock_count_input", reason: "unknown_item" });
+    expect((await getCountSheet(mine.tenantId, mine.countId))!.rows.every((r) => r.countedQty === null)).toBe(true);
+  });
 });
