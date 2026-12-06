@@ -69,6 +69,8 @@ themselves — that is an `orders:assign` permission and a one-line check.
 orders
   + assigned_user_id  uuid null  → users(id) ON DELETE SET NULL
   + assigned_at       timestamptz null
+  + is_open           boolean GENERATED ALWAYS AS
+                      (status IN ('pending','confirmed','preparing','ready','out_for_delivery')) STORED
 
 order_notes            (RLS, tenant-isolated)
   id, tenant_id → tenants, order_id → orders ON DELETE CASCADE,
@@ -104,42 +106,64 @@ order_edit_events      (RLS, tenant-isolated)
 
 ### Indexes and why
 
+**The constraint that shapes all of this: under RLS, only a leakproof operator
+can be an index condition.** Every query on `orders` runs behind the tenant
+policy. Postgres will use a condition from the *query* as an index condition —
+or to prove a partial index's predicate — only if its operator is marked
+leakproof, because an index condition is evaluated before the policy has
+filtered the row. `uuid =`, `integer =` and timestamp comparisons are
+leakproof. **Enum equality, `LIKE` and `ILIKE` are not.** Checked in
+`pg_proc.proleakproof` on Postgres 16 and confirmed in query plans: an index on
+`(tenant_id, status, …)` is never used for `WHERE status = 'pending'`; the
+plan walks every order the tenant has.
+
 | Index | Serves |
 |---|---|
-| `orders_tenant_placed (tenant_id, placed_at DESC, id DESC)` | The list order and its keyset cursor; date-range filters; the bounded newest-first walk every text search and low-cardinality filter rides on. |
-| `orders_tenant_status_placed (tenant_id, status, placed_at DESC, id DESC)` | The status tabs and status filter — the pending queue is the hottest read on the dashboard and must not walk completed history to find five rows. |
-| `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at DESC) WHERE assigned_user_id IS NOT NULL` | "My orders". Partial: almost every historical row is unassigned. |
+| `orders_tenant_placed (tenant_id, placed_at, id)` | The list order (`placed_at DESC, id DESC`, read as a backward scan) and its keyset cursor; date-range filters; the bounded newest-first walk every text search and low-cardinality filter rides on. |
+| `orders_tenant_open_placed (tenant_id, placed_at, id) WHERE is_open` | The live queue — the pending / preparing / ready tabs and the sidebar's pending count. `is_open` is a generated boolean column; a bare boolean *is* leakproof, so this partial index is reachable where a status index is not. It holds only orders still in play: tens of rows, however long the history grows. |
+| `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at, id) WHERE assigned_user_id IS NOT NULL` | "My orders". Partial: almost every historical row is unassigned. |
 | `order_notes_order (order_id, created_at)` | Notes on a detail page; per-order note counts for one list page. |
 | `order_edit_events_order (order_id, created_at)` | Edit history on a detail page. |
-| existing `orders_order_number (tenant_id, order_number)` | A numeric search term resolves the order number by equality. |
-| existing `orders_customer_phone (tenant_id, customer_phone)` | A full phone number resolves by equality (both stored forms). |
+| existing `orders_order_number (tenant_id, order_number)` | `#123` resolves an order number by equality. |
 
-**No dedicated index for channel, payment status, payment method, fulfilment
-type or branch.** Each has 2–6 values; an index per column on the hottest write
-table buys little, and combined filters could not all be served anyway. They
-filter rows on the `(tenant_id, placed_at)` walk, which stops at the page size.
+Ascending on purpose: `.desc()` in Drizzle emits `DESC NULLS LAST`, which does
+not match `ORDER BY placed_at DESC` (NULLS FIRST by default) and would be
+ignored for ordering. A backward scan of an ascending index matches exactly.
 
-**Customer-name search is `ILIKE '%term%'` with no trigram index — decided, with
-a stated limit.** A contains-match cannot use a btree. The right index is a
-`pg_trgm` GIN, which needs `CREATE EXTENSION` inside a migration, and on this
-platform a deploy *is* a migration: an extension the production role cannot
-create fails the build. That is not a risk to take inside a feature package
-that cannot be tested against Supabase from a worktree. The query is instead
-bounded three ways — tenant, every other filter, and a newest-first walk that
-stops at the page size — and measured (section 10). *Would change it:* a tenant
-past roughly half a million orders, or a p95 search above 300 ms; the follow-up
-is "enable `pg_trgm` on prod and QA by hand, then add
-`orders_customer_name_trgm`" as its own migration.
+`pendingOrderCount` (run by the dashboard layout on every page) gains
+`is_open = true` beside its status condition for the same reason.
+
+**No dedicated index for status as such, channel, payment status, payment
+method, fulfilment type or branch.** The enum ones could not be used (above);
+all of them have 2–8 values and filter rows on the `(tenant_id, placed_at)`
+walk, which stops at the page size.
+
+**Customer-name and phone search are `ILIKE` / `LIKE '%term%'` filters on that
+walk, with no trigram index — and a trigram index would not help.** `ILIKE` is
+not leakproof, so a `pg_trgm` GIN index on `customer_name` would be ignored
+under RLS exactly as the status index was (and would need `CREATE EXTENSION`
+inside a deploy-blocking migration). The search is instead bounded three ways:
+tenant, every other filter, and a newest-first walk that stops at the page
+size. Measured in section 10: a common term returns in under a millisecond; a
+term matching nothing reads the whole tenant slice, 100–180 ms at 300,000
+orders. *Would change it:* a tenant past roughly a million orders, or a p95
+search above 300 ms. The fix then is not an index but a search path that does
+not sit behind the policy — a `SECURITY DEFINER` function taking the tenant id
+explicitly, with a trigram index behind it — which is a security-reviewed
+change of its own.
 
 ## 5. Search, filters, pagination
 
 `searchOrders(tenantId, filters, { cursor, limit })` in
 `src/server/ordering/search.ts`.
 
-- **Free text `q`:** digits only → order number equals **or** phone contains
-  the digits; a full phone (10+ digits) also matches its normalised form by
-  equality. Anything else → customer name contains (case-insensitive), with
-  `%`, `_` and `\` escaped.
+- **Free text `q`:** digits (any script, with the separators a pasted phone
+  carries) → order number equals **or** phone contains the digits; `#123` is
+  an order number only. Anything else → customer name contains
+  (case-insensitive), with `%`, `_` and `\` escaped.
+- **The status select is single-valued; the quick tabs are named status sets**
+  (`preparing` = confirmed + preparing, `ready` = ready + out for delivery).
+  The service accepts any set of statuses.
 - **Filters:** status (multi), placed-date range (calendar days in the tenant's
   timezone, inclusive), channel, payment status, payment method, fulfilment
   type, branch, assignee (a user id, or `unassigned`). Unknown enum values are
@@ -313,12 +337,26 @@ message names the store and the order number, in the tenant's default locale.
 
 ## 10. Performance evidence
 
-Recorded in the plan's verification section once measured against the
-dedicated test database with a synthetic tenant.
+Measured 2026-12-07 on local Postgres 16.14 as the non-superuser application
+role (so RLS applies), against a synthetic tenant of 300,000 orders beside a
+second tenant of 100,000, inside a transaction that was rolled back. `EXPLAIN
+ANALYZE` execution times:
+
+| Query | Plan | Time |
+|---|---|---|
+| First page, no filters | backward scan of `orders_tenant_placed` | 0.03 ms |
+| Keyset page 150,000 rows deep | index-only backward scan, row-comparison bound | 0.09 ms |
+| Channel + payment status + 20-day range | `orders_tenant_placed` range, filter | 0.24 ms |
+| Name search, common term | `orders_tenant_placed`, stops at 51 matches | 0.29 ms |
+| Name search, one match (oldest row) / no match | reads the tenant slice | 178 ms / 106 ms |
+| Bare number (order number or phone fragment) | reads the tenant slice | 67 ms |
+| Pending tab, **before** `is_open` (status index present) | walks all 300,000 rows | 57–920 ms |
+| Pending tab, **with** `is_open` | `orders_tenant_open_placed`, 90 rows | 0.02 ms |
+| Pending count, before / with `is_open` | seq scan / partial index | 48 ms / 0.02 ms |
 
 ## 11. Out of scope
 
-- Trigram index for name search (section 4).
+- A non-RLS search path / trigram index for name search (section 4).
 - Editing after confirmation, substitutions with customer approval, partial
   fulfilment, splitting or merging orders.
 - Editing a POS sale; changing the customer's name or phone; changing the

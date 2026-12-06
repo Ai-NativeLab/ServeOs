@@ -920,7 +920,10 @@ export function toOrderRow(o: Order): OrderRow {
 
 export async function pendingOrderCount(tenantId: string): Promise<number> {
   const [row] = await withTenant(tenantId, (tx) =>
-    tx.select({ c: sql<number>`COUNT(*)` }).from(orders).where(eq(orders.status, "pending")),
+    // `is_open` first: it is what lets this reach `orders_tenant_open_placed`.
+    // A status condition alone cannot use an index under RLS (see
+    // `orders.isOpen`), and this count runs on every dashboard page.
+    tx.select({ c: sql<number>`COUNT(*)` }).from(orders).where(and(eq(orders.isOpen, true), eq(orders.status, "pending"))),
   );
   return Number(row.c);
 }

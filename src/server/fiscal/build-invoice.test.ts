@@ -79,6 +79,9 @@ const order: Order = {
   statusToken: "tok",
   scheduledFor: null,
   cancelReason: null,
+  isOpen: false,
+  assignedUserId: null,
+  assignedAt: null,
   placedAt: PLACED_AT,
   updatedAt: PLACED_AT,
 };
