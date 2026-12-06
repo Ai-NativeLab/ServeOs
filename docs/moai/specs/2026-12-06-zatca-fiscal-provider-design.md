@@ -521,9 +521,9 @@ district, city, postal code, country — Arabic and optional English),
 genesis)**, timestamps.
 
 `zatca_submissions` — one per document: `egs_unit_id`, `kind`
-(`simplified_invoice|simplified_credit_note|simplified_debit_note|standard_invoice|standard_credit_note|standard_debit_note`),
+(`simplified_invoice|simplified_credit_note|standard_invoice|standard_credit_note` — debit notes are built by the library for the compliance checks but have no ServeOS trigger, so they are not a storable kind),
 `order_id` xor `refund_id` (RESTRICT, same CHECK idea as ETA),
-`status` (`pending|reported|cleared|rejected|failed`), `has_warnings`,
+`status` (`pending|reported|cleared|rejected|failed` — a transport failure is not a status: the row stays `pending` with a later `next_attempt_at`), `has_warnings`,
 `invoice_number`, `uuid`, `icv`, `previous_invoice_hash`, `invoice_hash`,
 `signed_xml` (text), `qr_payload`, `cleared_xml`, `supersedes_id` (the
 rejected row a correction replaces), `buyer_json`, `response_json`,
