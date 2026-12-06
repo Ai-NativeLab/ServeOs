@@ -44,7 +44,8 @@ test("staff counts a shelf from the dashboard and the ledger takes the adjustmen
   await page.getByRole("link", { name: "Stock counts" }).click();
   await expect(page.getByRole("heading", { name: "Stock counts", exact: true })).toBeVisible();
 
-  await page.getByLabel("Storage location").selectOption({ label: "Kitchen · kitchen" });
+  // The option names its branch: every branch has a "Kitchen".
+  await page.getByLabel("Storage location").selectOption({ label: "Main Branch — Kitchen · kitchen" });
   await page.getByRole("button", { name: "Start count" }).click();
   await expect(page).toHaveURL(/\/dashboard\/inventory\/counts\/[0-9a-f-]{36}$/);
   const countUrl = page.url();
@@ -58,19 +59,25 @@ test("staff counts a shelf from the dashboard and the ledger takes the adjustmen
 
   const row = page.getByRole("row", { name: new RegExp(item) });
   const counted = page.getByLabel(`Counted quantity for ${item}`);
-  // System figure 10; nothing counted yet, so no variance to show.
-  await expect(row.getByRole("cell").nth(2)).toHaveText("10");
-  await expect(row.getByRole("cell").nth(4)).toHaveText("—");
+  // Columns: item, unit, system, moved since, counted, variance.
+  // System figure 10, recorded when the count started; nothing has moved and
+  // nothing is counted yet, so there is no variance to show.
+  await expect(row.getByRole("cell").nth(2)).toHaveText(/^10\s*as of/);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+  await expect(row.getByRole("cell").nth(5)).toHaveText("—");
 
   // An unreadable figure is refused by name, and nothing is saved.
   await counted.fill("7,5");
-  await expect(row.getByRole("cell").nth(4)).toHaveText("Not a number");
+  await expect(row.getByRole("cell").nth(5)).toHaveText("Not a number");
   await page.getByRole("button", { name: "Save progress" }).click();
   await expect(page.getByText(`${item}: enter a number of zero or more, or leave it empty`)).toBeVisible();
+  // So is a figure finer than the ledger keeps: refused, not rounded.
+  await counted.fill("7.5555");
+  await expect(row.getByRole("cell").nth(5)).toHaveText("Max 3 decimals");
 
   // A decimal typed as text shows its variance as it is typed.
   await counted.fill("7.5");
-  await expect(row.getByRole("cell").nth(4)).toHaveText("−2.5");
+  await expect(row.getByRole("cell").nth(5)).toHaveText("−2.5");
   await page.getByRole("button", { name: "Save progress" }).click();
   await expect(page.getByText("Progress saved")).toBeVisible();
 
@@ -82,8 +89,12 @@ test("staff counts a shelf from the dashboard and the ledger takes the adjustmen
   await expect(page).toHaveURL(countUrl);
   await expect(page.getByLabel(`Counted quantity for ${item}`)).toHaveValue("7.5");
 
+  // Completing first shows what will be posted, over the whole count.
   await page.getByRole("button", { name: "Complete count" }).click();
-  await page.getByRole("button", { name: "Complete and post adjustments" }).click();
+  const summary = page.getByRole("alertdialog");
+  await expect(summary.getByText(/^1 of \d+ items counted/)).toBeVisible();
+  await expect(summary.getByText("Under (less on the shelf than the system held)")).toBeVisible();
+  await summary.getByRole("button", { name: "Complete and post adjustments" }).click();
   await expect(page.getByText("Count completed — adjustments posted")).toBeVisible();
 
   // The count is now a fixed record…
@@ -100,4 +111,57 @@ test("staff counts a shelf from the dashboard and the ledger takes the adjustmen
   // …and stock on hand now reads what was actually on the shelf.
   await page.goto("/dashboard/inventory");
   await expect(page.getByRole("row", { name: new RegExp(item) }).getByRole("cell").nth(4)).toHaveText("7.5");
+});
+
+test("stock that moves during a count is flagged until the line is recounted, and a count can be cancelled", async ({ page, browser }) => {
+  const item = `Count Sugar ${Date.now()}`;
+  await ownerStocksAnItem(browser, item, "10");
+
+  await signIn(page, "staff@roma.com", "staff1234");
+  await page.goto("/dashboard/inventory/counts");
+  await page.getByLabel("Storage location").selectOption({ label: "Main Branch — Kitchen · kitchen" });
+  await page.getByRole("button", { name: "Start count" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/inventory\/counts\/[0-9a-f-]{36}$/);
+
+  const row = page.getByRole("row", { name: new RegExp(item) });
+  await page.getByLabel(`Counted quantity for ${item}`).fill("10");
+  await page.getByRole("button", { name: "Save progress" }).click();
+  await expect(page.getByText("Progress saved")).toBeVisible();
+
+  // A delivery lands after the shelf was counted: the owner receives 5 more.
+  const context = await browser.newContext();
+  const owner = await context.newPage();
+  await signIn(owner, "owner@roma.com", "owner1234");
+  await owner.goto("/dashboard/inventory");
+  const stockRow = owner.getByRole("row", { name: new RegExp(item) });
+  await stockRow.getByRole("button", { name: "Receive" }).click();
+  await owner.getByRole("dialog").getByLabel("Quantity").fill("5");
+  await owner.getByRole("dialog").getByRole("button", { name: "Receive" }).click();
+  await expect(owner.getByText("Stock received")).toBeVisible();
+  await context.close();
+
+  // The sheet still shows the figure the count started against, with the movement beside it…
+  await page.reload();
+  await expect(row.getByRole("cell").nth(2)).toHaveText(/^10\s*as of/);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("+5");
+  await expect(page.getByText("1 counted item has stock movement to review")).toBeVisible();
+  // …and completing is held back until it is dealt with.
+  await page.getByRole("button", { name: "Complete count" }).click();
+  await expect(page.getByRole("alertdialog").getByText(/stock movement to review/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Complete and post adjustments" })).toHaveCount(0);
+  await page.getByRole("alertdialog").getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // Recounting takes the system figure again, now, and clears the count.
+  await page.getByRole("button", { name: `Recount ${item}` }).click();
+  await expect(row.getByRole("cell").nth(2)).toHaveText(/^15\s*as of/);
+  await expect(row.getByRole("cell").nth(3)).toHaveText("—");
+  await expect(page.getByLabel(`Counted quantity for ${item}`)).toHaveValue("");
+
+  // Cancelling closes the count without touching stock, and frees the location.
+  await page.getByRole("button", { name: "Cancel count" }).click();
+  await page.getByRole("button", { name: "Cancel the count" }).click();
+  await expect(page.getByText("Count cancelled — nothing was posted")).toBeVisible();
+  await expect(page.getByText(/^Cancelled /)).toBeVisible();
+  await page.goto("/dashboard/inventory");
+  await expect(page.getByRole("row", { name: new RegExp(item) }).getByRole("cell").nth(4)).toHaveText("15");
 });

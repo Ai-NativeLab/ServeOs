@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireInventoryPermission } from "../../inventory-permission";
-import { listLocations, listCountSummaries } from "@/server/inventory/read";
+import { listCountLocations, listCountSummaries } from "@/server/inventory/read";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -11,8 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
 import { startCountAction } from "./actions";
-
-const selectCls = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
+import { LocationPicker } from "./LocationPicker";
 
 const STATUS_LABEL = { open: "In progress", committed: "Completed", cancelled: "Cancelled" } as const;
 
@@ -20,11 +19,10 @@ export default async function StockCountsPage() {
   // inventory:count, not inventory:manage — staff count shelves without being
   // able to re-cost or reconfigure stock.
   const ctx = await requireInventoryPermission("inventory:count");
-  const [locations, counts] = await Promise.all([
-    listLocations(ctx.tenantId),
+  const [countable, counts] = await Promise.all([
+    listCountLocations(ctx.tenantId),
     listCountSummaries(ctx.tenantId, { limit: 100 }),
   ]);
-  const countable = locations.filter((l) => l.isActive);
 
   const back = (
     <Button asChild variant="outline" size="sm">
@@ -53,16 +51,13 @@ export default async function StockCountsPage() {
           <ToastForm action={startCountAction} successMessage="Count started" className="flex flex-wrap items-end gap-3">
             <div className="min-w-48 flex-1 space-y-1.5">
               <Label htmlFor="locationId">Storage location</Label>
-              <select id="locationId" name="locationId" className={selectCls} defaultValue={countable[0].id}>
-                {countable.map((l) => (
-                  <option key={l.id} value={l.id}>{l.name} · {l.kind.replace(/_/g, " ")}</option>
-                ))}
-              </select>
+              <LocationPicker locations={countable} />
             </div>
             <SubmitButton>Start count</SubmitButton>
           </ToastForm>
           <p className="mt-3 text-xs text-muted-foreground">
-            A location with a count already in progress reopens that count rather than starting a second.
+            Starting a count records what the system holds for every item at that location. A location with a
+            count already in progress reopens that count rather than starting a second.
           </p>
         </Card>
       )}
@@ -84,7 +79,10 @@ export default async function StockCountsPage() {
               {counts.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="text-muted-foreground">{c.startedAt.toLocaleString()}</TableCell>
-                  <TableCell className="font-medium">{c.locationName}</TableCell>
+                  <TableCell className="font-medium">
+                    {c.locationName}
+                    <span className="block text-xs font-normal text-muted-foreground">{c.branchName}</span>
+                  </TableCell>
                   <TableCell>
                     <Badge variant={c.status === "open" ? "default" : "secondary"}>{STATUS_LABEL[c.status]}</Badge>
                   </TableCell>

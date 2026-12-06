@@ -36,6 +36,25 @@ export async function listLocations(tenantId: string, branchId?: string): Promis
     .orderBy(storageLocations.name));
 }
 
+export type CountLocation = {
+  id: string; name: string; kind: StorageLocation["kind"]; branchId: string; branchName: string;
+};
+
+/**
+ * The locations a count can be started on, each with its branch. Every branch's
+ * default location is called "Kitchen" (or "Front Shelf"), so in a multi-branch
+ * tenant the location's own name does not say which one it is — the branch does.
+ */
+export async function listCountLocations(tenantId: string): Promise<CountLocation[]> {
+  return withTenant(tenantId, (tx) => tx.select({
+    id: storageLocations.id, name: storageLocations.name, kind: storageLocations.kind,
+    branchId: storageLocations.branchId, branchName: branches.name,
+  }).from(storageLocations)
+    .innerJoin(branches, eq(branches.id, storageLocations.branchId))
+    .where(eq(storageLocations.isActive, true))
+    .orderBy(branches.name, storageLocations.name, storageLocations.id));
+}
+
 export type OnHandRow = {
   itemId: string; nameEn: string; nameAr: string; baseUom: string;
   locationId: string; locationName: string; onHand: number;
