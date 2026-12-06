@@ -53,6 +53,9 @@ const TERMINAL_STATUSES: readonly SaleFiscalStatus["status"][] = ["accepted", "r
  */
 export function isFiscalPollDone(fiscal: SaleFiscalStatus | null): boolean {
   if (fiscal === null) return false;
+  // Saudi Arabia: the invoice is signed on the server as the sale is recorded,
+  // so it is either issued, known not to be, or still coming.
+  if (fiscal.zatca) return fiscal.zatca.state !== "pending";
   if (!TERMINAL_STATUSES.includes(fiscal.status)) return false;
   return fiscal.docType === "e_invoice" || fiscal.qrImageDataUrl !== null;
 }
@@ -65,7 +68,8 @@ export function isFiscalPollDone(fiscal: SaleFiscalStatus | null): boolean {
 export function sameFiscal(a: SaleFiscalStatus | null, b: SaleFiscalStatus | null): boolean {
   if (a === null || b === null) return a === b;
   return a.docType === b.docType && a.status === b.status && a.etaUuid === b.etaUuid
-    && a.etaLongId === b.etaLongId && a.qrImageDataUrl === b.qrImageDataUrl;
+    && a.etaLongId === b.etaLongId && a.qrImageDataUrl === b.qrImageDataUrl
+    && a.zatca?.state === b.zatca?.state && a.zatca?.invoiceNumber === b.zatca?.invoiceNumber;
 }
 
 /**

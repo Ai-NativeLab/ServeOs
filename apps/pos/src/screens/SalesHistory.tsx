@@ -8,7 +8,7 @@ import {
   useFiscalEnabled,
   type KeyedFiscalRead,
 } from "../fiscal/sale-fiscal";
-import { ReceiptFiscalFooter } from "./Receipt";
+import { ReceiptFiscalFooter, ZatcaInvoiceHeader } from "./Receipt";
 import { ManagerAuthModal } from "./ManagerAuthModal";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
@@ -556,6 +556,9 @@ export function SalesHistory({ offline }: { offline: boolean }) {
               <div className="text-center">
                 <h1 className="text-base font-bold tracking-wider">SERVEOS POS</h1>
                 <p className="mt-1 text-xs text-muted-foreground">Sales receipt · reprint</p>
+                {/* Saudi Arabia: a reprint is still a simplified tax invoice and
+                    carries the same identity block as the original. */}
+                {reprintSlip.fiscal?.zatca && <ZatcaInvoiceHeader zatca={reprintSlip.fiscal.zatca} />}
               </div>
               <div className="my-3 border-t border-dashed border-border" />
               <div className="flex justify-between text-xs text-muted-foreground">

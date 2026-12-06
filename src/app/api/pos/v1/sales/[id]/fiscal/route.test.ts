@@ -6,6 +6,8 @@ import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { etaSecretKeyPrefix } from "@/server/fiscal/config";
 import { seedPosContext, openShiftForCtx } from "@/server/pos/test-helpers";
+import { ringSale, seedSaudiPos } from "@/server/fiscal/zatca/test-support/saudi-tenant";
+import { setVatEnabled } from "@/server/tenancy/settings";
 import { recordSale } from "@/server/pos/record-sale";
 import { PosAuthError, PosCashierError } from "@/server/pos/errors";
 import { etaTenantConfig, etaPosCredentials, productTaxCodes, type EtaWireContextConfig } from "@/server/fiscal/schema";
@@ -181,5 +183,54 @@ describe("GET /api/pos/v1/sales/[id]/fiscal", () => {
     const res = await GET(req(), params(theirs.receipt.orderId));
     expect(res.status).toBe(200);
     expect(await res.json()).toBeNull();
+  });
+
+  /**
+   * Saudi Arabia (ZATCA, #221). A tenant that issues ZATCA invoices answers with
+   * its tax-invoice block; everyone else — every case above — is untouched.
+   */
+  describe("for a Saudi tenant", () => {
+    it("returns the simplified tax invoice block with a rendered QR, in a shape an older till still prints", async () => {
+      const pos = await seedSaudiPos();
+      const sale = await ringSale(pos);
+      signedIn(pos.ctx, ["pos:sell"]);
+
+      const res = await GET(req(), params(sale.orderId));
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      // What a till that predates ZATCA reads: a receipt-family record with a QR image.
+      expect(body).toMatchObject({ docType: "e_receipt", status: "accepted", etaUuid: null, etaLongId: null });
+      expect(body.qrImageDataUrl).toMatch(/^data:image\/png;base64,/);
+      // What a ZATCA-aware till reads.
+      expect(body.zatca).toMatchObject({
+        state: "issued", invoiceNumber: String(sale.orderNumber),
+        seller: { nameAr: "مطعم الاختبار", vatNumber: "399999999900003" },
+        totals: { totalExclVat: "100.00", vatTotal: "15.00", totalWithVat: "115.00" },
+      });
+      expect(new Date(body.zatca.issuedAt).getTime()).not.toBeNaN();
+    });
+
+    it("carries no cause, error text or ZATCA response to the till", async () => {
+      const pos = await seedSaudiPos();
+      await setVatEnabled(pos.tenantId, false);
+      const sale = await ringSale(pos); // cannot be invoiced: VAT is off
+      signedIn(pos.ctx, ["pos:sell"]);
+
+      const body = await (await GET(req(), params(sale.orderId))).json();
+      expect(body.zatca.state).toBe("not_issued");
+      expect(body.qrImageDataUrl).toBeNull();
+      expect(JSON.stringify(body)).not.toMatch(/zatca-vat|problem|lastError|VAT is/i);
+    });
+
+    it("is tenant-scoped — another tenant's order id reads as null, not as data", async () => {
+      const mine = await seedSaudiPos();
+      const theirs = await seedSaudiPos();
+      const sale = await ringSale(theirs);
+      signedIn(mine.ctx, ["pos:sell"]);
+
+      const res = await GET(req(), params(sale.orderId));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toBeNull();
+    });
   });
 });

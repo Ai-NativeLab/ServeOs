@@ -4,8 +4,73 @@ import type { CartLine } from "../order/cart";
 /** What the footer renders of a sale's ETA document — the server's payload minus
  *  `qrPayload`, which is the QR's INPUT and never printed itself. */
 export type ReceiptFiscal = Pick<
-  SaleFiscalStatus, "docType" | "status" | "etaUuid" | "etaLongId" | "qrImageDataUrl"
+  SaleFiscalStatus, "docType" | "status" | "etaUuid" | "etaLongId" | "qrImageDataUrl" | "zatca"
 >;
+
+type ZatcaBlock = NonNullable<ReceiptFiscal["zatca"]>;
+
+/** Saudi Arabia is UTC+3 all year. A tax invoice states its issue time in Saudi
+ *  time whatever zone the till's clock is set to. */
+function saudiDateTime(iso: string): string {
+  const at = new Date(new Date(iso).getTime() + 3 * 60 * 60 * 1000).toISOString();
+  return `${at.slice(0, 10)} ${at.slice(11, 19)}`;
+}
+
+/**
+ * The head of a Saudi SIMPLIFIED TAX INVOICE: the bilingual title and the
+ * seller's tax identity, which a simplified tax invoice must show (seller name,
+ * VAT registration number, address), then the invoice number and issue time
+ * once the invoice exists. Rendered only for a sale whose fiscal record carries
+ * a `zatca` block.
+ */
+export function ZatcaInvoiceHeader({ zatca }: { zatca: ZatcaBlock }) {
+  const { seller } = zatca;
+  const address = seller.address;
+  return (
+    <div className="mt-2 text-center text-xs">
+      <p className="font-bold" dir="rtl">فاتورة ضريبية مبسطة</p>
+      <p className="font-bold">Simplified Tax Invoice</p>
+      <p className="mt-1" dir="rtl">{seller.nameAr}</p>
+      {seller.nameEn && <p>{seller.nameEn}</p>}
+      <p className="mt-1">الرقم الضريبي / VAT No.: {seller.vatNumber}</p>
+      <p dir="rtl">
+        {address.buildingNumber} {address.street}{address.additionalStreet ? `، ${address.additionalStreet}` : ""}، {address.district}، {address.city} {address.postalCode}
+      </p>
+      {zatca.state === "issued" && zatca.invoiceNumber && (
+        <p className="mt-1">رقم الفاتورة / Invoice No.: {zatca.invoiceNumber}</p>
+      )}
+      {zatca.state === "issued" && zatca.issuedAt && (
+        <p>تاريخ الإصدار / Issued: {saudiDateTime(zatca.issuedAt)}</p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The foot of a Saudi receipt: the QR once the tax invoice is issued, or one
+ * plain bilingual line saying where it stands. NEVER the reason — why an
+ * invoice is waiting or was not issued is the owner's business, not the
+ * customer's, and the till is not sent it.
+ */
+function ZatcaFooter({ fiscal, zatca }: { fiscal: ReceiptFiscal; zatca: ZatcaBlock }) {
+  return (
+    <div className="mt-4 border-t border-dashed border-border pt-3 text-center">
+      {zatca.state === "issued" && isPngDataUrl(fiscal.qrImageDataUrl) ? (
+        <img src={fiscal.qrImageDataUrl} alt="ZATCA tax invoice QR" className="mx-auto h-32 w-32" />
+      ) : zatca.state === "not_issued" ? (
+        <>
+          <p className="text-[10px] text-status-danger-fg" dir="rtl">تعذر إصدار الفاتورة الضريبية — تم إبلاغ المتجر</p>
+          <p className="text-[10px] text-status-danger-fg">Tax invoice could not be issued — the store has been notified</p>
+        </>
+      ) : (
+        <>
+          <p className="text-[10px] text-muted-foreground" dir="rtl">الفاتورة الضريبية قيد الإصدار — ستصدر تلقائياً</p>
+          <p className="text-[10px] text-muted-foreground">Tax invoice pending — it will be issued automatically</p>
+        </>
+      )}
+    </div>
+  );
+}
 
 /**
  * The ETA block at the foot of a receipt. Renders nothing at all without a
@@ -52,6 +117,7 @@ export function ReceiptFiscalFooter({ fiscal, fetching = false }: { fiscal?: Rec
     );
   }
 
+  if (fiscal.zatca) return <ZatcaFooter fiscal={fiscal} zatca={fiscal.zatca} />;
   if (fiscal.docType === "e_invoice") {
     return (
       <div className="mt-4 border-t border-dashed border-border pt-3 text-center">
@@ -96,6 +162,15 @@ export function ReceiptFiscalFooter({ fiscal, fetching = false }: { fiscal?: Rec
  *  the footer falls back to its pending line instead. */
 export function isPngDataUrl(src: string | null | undefined): src is string {
   return typeof src === "string" && src.startsWith("data:image/png;base64,");
+}
+
+/** The VAT rate the sale's own figures imply, e.g. `15%` — shown beside the
+ *  VAT line of a tax invoice. Empty when it is not a whole percentage. */
+function vatPercent(data: Pick<ReceiptData, "total" | "vatAmount">): string {
+  const net = data.total - data.vatAmount;
+  if (net <= 0) return "";
+  const percent = Math.round((data.vatAmount / net) * 100);
+  return Math.abs(net * (percent / 100) - data.vatAmount) < 0.02 ? `${percent}%` : "";
 }
 
 export type ReceiptTender = { method: string; amount: number };
@@ -145,6 +220,7 @@ export function Receipt({
           <div className="text-center">
             <h1 className="text-base font-bold tracking-wider">SERVEOS POS</h1>
             <p className="text-xs text-muted-foreground mt-1">Walk-in · Pickup</p>
+            {fiscal?.zatca && <ZatcaInvoiceHeader zatca={fiscal.zatca} />}
           </div>
           <div className="my-3 border-t border-dashed border-border" />
           <div className="flex justify-between text-xs text-muted-foreground">
@@ -185,16 +261,22 @@ export function Receipt({
                 <span>{data.serviceChargeAmount.toFixed(2)}</span>
               </div>
             )}
+            {fiscal?.zatca && (
+              <div className="flex justify-between text-muted-foreground">
+                <span>الإجمالي غير شامل الضريبة / Total excl. VAT</span>
+                <span>{fiscal.zatca.totals?.totalExclVat ?? (data.total - data.vatAmount).toFixed(2)}</span>
+              </div>
+            )}
             {data.vatAmount > 0 && (
               <div className="flex justify-between text-muted-foreground">
-                <span>VAT</span>
-                <span>{data.vatAmount.toFixed(2)}</span>
+                <span>{fiscal?.zatca ? `ضريبة القيمة المضافة / VAT ${vatPercent(data)}` : "VAT"}</span>
+                <span>{fiscal?.zatca?.totals?.vatTotal ?? data.vatAmount.toFixed(2)}</span>
               </div>
             )}
           </div>
           <div className="my-3 border-t border-dashed border-border" />
           <div className="flex justify-between font-bold">
-            <span>TOTAL</span>
+            <span>{fiscal?.zatca ? "الإجمالي شامل الضريبة / Total incl. VAT (SAR)" : "TOTAL"}</span>
             <span>{data.total.toFixed(2)}</span>
           </div>
           <div className="mt-3 flex flex-col gap-1">

@@ -241,3 +241,90 @@ describe("the QR image source", () => {
     expect(render(fiscal())).toContain(`src="${QR}"`);
   });
 });
+
+/**
+ * Saudi Arabia (ZATCA). The sale's fiscal record carries a `zatca` block, and
+ * the receipt becomes a SIMPLIFIED TAX INVOICE: bilingual title, the seller's
+ * tax identity, the invoice number and issue time, bilingual tax totals, and
+ * the QR.
+ */
+describe("a Saudi simplified tax invoice", () => {
+  const SELLER = {
+    nameAr: "مطعم الاختبار", nameEn: "Test Diner", vatNumber: "399999999900003",
+    address: { street: "الأمير سلطان", buildingNumber: "2322", district: "المربع", city: "الرياض", postalCode: "23333" },
+  };
+  const zatca = (over: Partial<NonNullable<ReceiptFiscal["zatca"]>> = {}, qr: string | null = QR): ReceiptFiscal => ({
+    docType: "e_receipt", status: "accepted", etaUuid: null, etaLongId: null, qrImageDataUrl: qr,
+    zatca: { state: "issued", invoiceNumber: "1042", issuedAt: "2026-12-06T21:30:15.000Z", seller: SELLER, ...over },
+  });
+
+  it("is titled as a simplified tax invoice in Arabic and English", () => {
+    const html = render(zatca());
+    expect(html).toContain("فاتورة ضريبية مبسطة");
+    expect(html).toContain("Simplified Tax Invoice");
+  });
+
+  it("names the seller, its VAT number and its address", () => {
+    const html = render(zatca());
+    expect(html).toContain("مطعم الاختبار");
+    expect(html).toContain("Test Diner");
+    expect(html).toContain("الرقم الضريبي / VAT No.");
+    expect(html).toContain("399999999900003");
+    expect(html).toContain("2322 الأمير سلطان، المربع، الرياض 23333");
+  });
+
+  it("shows the invoice number and the issue date and time in Saudi time", () => {
+    const html = render(zatca());
+    expect(html).toContain("رقم الفاتورة / Invoice No.");
+    expect(html).toContain("1042");
+    // 21:30:15 UTC on the 6th is 00:30:15 on the 7th in Riyadh.
+    expect(html).toContain("2026-12-07 00:30:15");
+  });
+
+  it("labels the totals bilingually, in SAR: excluding VAT, VAT 15%, including VAT", () => {
+    const html = render(zatca());
+    expect(html).toContain("الإجمالي غير شامل الضريبة / Total excl. VAT");
+    expect(html).toContain("ضريبة القيمة المضافة / VAT");
+    expect(html).toContain("الإجمالي شامل الضريبة / Total incl. VAT (SAR)");
+    // The amounts are the sale's own: 157.25 total, 19.31 VAT, 137.94 before VAT.
+    expect(html).toContain("137.94");
+    expect(html).toContain("19.31");
+    expect(html).toContain("157.25");
+  });
+
+  it("prints the signed invoice's own VAT and net figures when the server sends them", () => {
+    // e.g. a delivery fee whose VAT sits inside it: the invoice states more VAT than the sale line.
+    const html = render(zatca({ totals: { totalExclVat: "136.74", vatTotal: "20.51", totalWithVat: "157.25" } }));
+    expect(html).toContain("136.74");
+    expect(html).toContain("20.51");
+    expect(html).not.toContain("19.31");
+  });
+
+  it("prints the QR", () => {
+    expect(render(zatca())).toContain(`<img src="${QR}" alt="ZATCA tax invoice QR"`);
+  });
+
+  it("says the invoice is on its way while pending — no QR, no reason", () => {
+    const html = render(zatca({ state: "pending", invoiceNumber: null, issuedAt: null }, null));
+    expect(html).toContain("الفاتورة الضريبية قيد الإصدار");
+    expect(html).toContain("Tax invoice pending — it will be issued automatically");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("Invoice No.");
+  });
+
+  it("says so plainly when the invoice could not be issued — no QR, no reason", () => {
+    const html = render(zatca({ state: "not_issued", invoiceNumber: null, issuedAt: null }, null));
+    expect(html).toContain("تعذر إصدار الفاتورة الضريبية");
+    expect(html).toContain("Tax invoice could not be issued — the store has been notified");
+    expect(html).not.toContain("<img");
+  });
+
+  it("never shows ETA wording on a Saudi receipt", () => {
+    expect(render(zatca())).not.toMatch(/ETA|Fiscal receipt/);
+  });
+
+  it("leaves a receipt with no zatca block exactly as it was", () => {
+    expect(render(fiscal())).not.toContain("Simplified Tax Invoice");
+    expect(withoutFooter(render(fiscal()))).toBe(baseline);
+  });
+});

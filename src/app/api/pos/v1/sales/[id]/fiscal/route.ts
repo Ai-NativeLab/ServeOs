@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { PosAuthError, PosCashierError, PosForbiddenError } from "@/server/pos/errors";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { getZatcaSaleFiscal } from "@/server/fiscal/zatca/read-model";
 import { isUuid } from "@/lib/uuid";
 
 /**
@@ -55,5 +56,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
 
   // Tenant-scoped by ctx.tenantId — a device token from another tenant reads
   // nothing, whatever order id it names.
+  // Saudi Arabia (ZATCA, #221): a tenant that issues ZATCA invoices answers with
+  // its tax-invoice block, in the same wire shape so an older till still prints
+  // the QR. `null` here means "not a ZATCA tenant", and every other tenant then
+  // gets exactly the response it always has.
+  const zatca = await getZatcaSaleFiscal(ctx.tenantId, id);
+  if (zatca) return NextResponse.json(zatca);
   return NextResponse.json(await getSaleFiscalStatus(ctx.tenantId, id));
 }

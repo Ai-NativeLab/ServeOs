@@ -323,3 +323,27 @@ describe("the reprint slip's keyed fiscal read", () => {
     expect(keyedFiscalFor(a, "A").fiscal).toEqual(status());
   });
 });
+
+describe("a Saudi (ZATCA) sale", () => {
+  const SELLER = {
+    nameAr: "متجر", nameEn: null, vatNumber: "399999999900003",
+    address: { street: "s", buildingNumber: "1234", district: "d", city: "c", postalCode: "12345" },
+  };
+  const zatca = (state: "issued" | "pending" | "not_issued"): SaleFiscalStatus => status({
+    status: state === "issued" ? "accepted" : state === "pending" ? "pending" : "failed",
+    etaUuid: null, qrPayload: state === "issued" ? "tlv" : null, qrImageDataUrl: state === "issued" ? QR : null,
+    zatca: { state, invoiceNumber: state === "issued" ? "1042" : null, issuedAt: state === "issued" ? "2026-12-06T21:30:15.000Z" : null, seller: SELLER },
+  });
+
+  it("stops polling once the invoice is issued or known not to be", () => {
+    expect(isFiscalPollDone(zatca("issued"))).toBe(true);
+    expect(isFiscalPollDone(zatca("not_issued"))).toBe(true);
+    expect(isFiscalPollDone(zatca("pending"))).toBe(false);
+  });
+
+  it("treats a change of invoice state as a change worth re-rendering", () => {
+    expect(sameFiscal(zatca("pending"), zatca("pending"))).toBe(true);
+    expect(sameFiscal(zatca("pending"), zatca("issued"))).toBe(false);
+    expect(sameFiscal(zatca("pending"), zatca("not_issued"))).toBe(false);
+  });
+});

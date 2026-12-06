@@ -1,3 +1,4 @@
+import QRCode from "qrcode";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { orders } from "@/server/ordering/schema";
@@ -7,6 +8,8 @@ import {
   type ZatcaDocumentKind, type ZatcaSellerAddress, type ZatcaSubmissionStatus,
 } from "./schema";
 import { ownerMessage } from "./alerts";
+import { decodeQr } from "./qr";
+import { subtractDecimal } from "../decimal";
 
 /**
  * READ-ONLY views of ZATCA state. Two audiences, two shapes, never mixed:
@@ -47,7 +50,8 @@ export type ZatcaSaleInvoice = {
  * which case a surface shows nothing at all, exactly as before.
  *
  * A sale with no row yet (a web order the sweep has not reached) is `pending`:
- * its invoice will be issued without anyone doing anything.
+ * its invoice will be issued without anyone doing anything. An order the tenant
+ * does not have is `null`.
  */
 export async function getZatcaSaleInvoice(tenantId: string, orderId: string): Promise<ZatcaSaleInvoice | null> {
   return withTenant(tenantId, async (tx) => {
@@ -57,6 +61,11 @@ export async function getZatcaSaleInvoice(tenantId: string, orderId: string): Pr
       vatNumber: zatcaTenantConfig.vatNumber, address: zatcaTenantConfig.addressJson,
     }).from(zatcaTenantConfig).where(eq(zatcaTenantConfig.tenantId, tenantId)).limit(1);
     if (!config || config.activationStatus !== "active") return null;
+    // An order this tenant does not have (another tenant's id, a made-up one) has
+    // no tax invoice to describe — not a "pending" one.
+    const [order] = await tx.select({ id: orders.id }).from(orders)
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId))).limit(1);
+    if (!order) return null;
     const seller: ZatcaSeller = { nameAr: config.nameAr, nameEn: config.nameEn, vatNumber: config.vatNumber, address: config.address };
 
     // The live document for the sale: a correction supersedes the rejected one.
@@ -76,6 +85,71 @@ export async function getZatcaSaleInvoice(tenantId: string, orderId: string): Pr
     const state: ZatcaInvoiceState = rows.length > 0 && rows.every((row) => row.status === "failed") ? "not_issued" : "pending";
     return { state, invoiceNumber: null, qrPayload: null, issuedAt: null, seller };
   });
+}
+
+/**
+ * The tax-invoice block as the POS and the order page receive it.
+ *
+ * IT RIDES THE EXISTING FISCAL WIRE SHAPE. `/api/pos/v1/sales/:id/fiscal` has
+ * always returned ETA's `SaleFiscalStatus`; a till build that predates ZATCA
+ * reads `docType`, `status` and `qrImageDataUrl` from whatever comes back. So a
+ * Saudi sale answers with those fields filled in the way that makes such a till
+ * do the right thing (print the QR once there is one), and carries everything
+ * a ZATCA-aware surface needs in `zatca`. The ETA-named identifiers are null:
+ * they do not exist for a Saudi document.
+ */
+export type ZatcaSaleFiscal = {
+  docType: "e_receipt";
+  status: "pending" | "accepted" | "failed";
+  etaUuid: null;
+  etaLongId: null;
+  qrPayload: string | null;
+  /** `data:image/png;base64,…` of a QR encoding `qrPayload` exactly; null until the invoice is issued. */
+  qrImageDataUrl: string | null;
+  zatca: {
+    state: ZatcaInvoiceState;
+    invoiceNumber: string | null;
+    /** ISO-8601 instant the tax invoice was issued. */
+    issuedAt: string | null;
+    seller: ZatcaSeller;
+    /**
+     * THE INVOICE'S OWN FIGURES, read back from its QR (tags 4 and 5) — what
+     * was signed, not a recomputation from the order. They can differ from the
+     * order's stored VAT by design: a delivery fee carries its VAT inside it,
+     * and a VAT-inclusive price may leave a one-halala rounding amount. A
+     * surface showing "total VAT" on a tax invoice shows THESE. Null until issued.
+     */
+    totals: { totalExclVat: string; vatTotal: string; totalWithVat: string } | null;
+  };
+};
+
+const WIRE_STATUS: Readonly<Record<ZatcaInvoiceState, ZatcaSaleFiscal["status"]>> = {
+  issued: "accepted", pending: "pending", not_issued: "failed",
+};
+
+function invoiceTotals(qrPayload: string): NonNullable<ZatcaSaleFiscal["zatca"]["totals"]> {
+  const { totalWithVat, vatTotal } = decodeQr(qrPayload);
+  return { totalWithVat, vatTotal, totalExclVat: subtractDecimal("total excluding VAT", totalWithVat, vatTotal) };
+}
+
+/** `getZatcaSaleInvoice` in wire form, QR rendered. Null when the tenant does
+ *  not issue ZATCA invoices — the caller then answers exactly as it always has. */
+export async function getZatcaSaleFiscal(tenantId: string, orderId: string): Promise<ZatcaSaleFiscal | null> {
+  const invoice = await getZatcaSaleInvoice(tenantId, orderId);
+  if (!invoice) return null;
+  return {
+    docType: "e_receipt",
+    status: WIRE_STATUS[invoice.state],
+    etaUuid: null,
+    etaLongId: null,
+    qrPayload: invoice.qrPayload,
+    qrImageDataUrl: invoice.qrPayload ? await QRCode.toDataURL(invoice.qrPayload) : null,
+    zatca: {
+      state: invoice.state, invoiceNumber: invoice.invoiceNumber,
+      issuedAt: invoice.issuedAt ? invoice.issuedAt.toISOString() : null, seller: invoice.seller,
+      totals: invoice.qrPayload ? invoiceTotals(invoice.qrPayload) : null,
+    },
+  };
 }
 
 export type ZatcaAttentionEntry = {

@@ -5,7 +5,10 @@ import { setVatEnabled } from "@/server/tenancy/settings";
 import { seedPosContext, openShiftForCtx } from "@/server/pos/test-helpers";
 import { recordSale } from "@/server/pos/record-sale";
 import { zatcaEgsUnits } from "./schema";
-import { getZatcaSaleInvoice, listZatcaAttention, listZatcaSubmissions, zatcaUnreportedSummary } from "./read-model";
+import QRCode from "qrcode";
+import {
+  getZatcaSaleFiscal, getZatcaSaleInvoice, listZatcaAttention, listZatcaSubmissions, zatcaUnreportedSummary,
+} from "./read-model";
 import { drainZatcaSubmissions } from "./zatca-worker";
 import { ZatcaFiscalProvider } from "./provider";
 import { ringSale, seedSaudiPos } from "./test-support/saudi-tenant";
@@ -50,6 +53,14 @@ describe("getZatcaSaleInvoice — what a receipt or order page may say about the
     expect(Object.keys(invoice!).sort()).toEqual(["invoiceNumber", "issuedAt", "qrPayload", "seller", "state"]);
   });
 
+  it("is null for an order the tenant does not have", async () => {
+    const mine = await seedSaudiPos();
+    const theirs = await seedSaudiPos();
+    const sale = await ringSale(theirs);
+    expect(await getZatcaSaleInvoice(mine.tenantId, sale.orderId)).toBeNull();
+    expect(await getZatcaSaleInvoice(theirs.tenantId, sale.orderId)).not.toBeNull();
+  });
+
   it("is null for a tenant that does not issue ZATCA invoices", async () => {
     const eg = await seedPosContext("owner");
     await openShiftForCtx(eg.ctx);
@@ -61,6 +72,37 @@ describe("getZatcaSaleInvoice — what a receipt or order page may say about the
     const notActive = await seedSaudiPos({ activation: "pending" });
     const quiet = await ringSale(notActive);
     expect(await getZatcaSaleInvoice(notActive.tenantId, quiet.orderId)).toBeNull();
+  });
+});
+
+describe("getZatcaSaleFiscal — the block as the till and the order page receive it", () => {
+  it("carries the QR as an image of exactly the stored payload, and reads as a printable receipt to an older till", async () => {
+    const pos = await seedSaudiPos();
+    const sale = await ringSale(pos);
+    const fiscal = await getZatcaSaleFiscal(pos.tenantId, sale.orderId);
+    expect(fiscal).toMatchObject({
+      docType: "e_receipt", status: "accepted", etaUuid: null, etaLongId: null,
+      zatca: { state: "issued", invoiceNumber: String(sale.orderNumber), seller: { vatNumber: "399999999900003" } },
+    });
+    // The figures are the signed invoice's own: 100.00 + 15% VAT.
+    expect(fiscal!.zatca.totals).toEqual({ totalExclVat: "100.00", vatTotal: "15.00", totalWithVat: "115.00" });
+    expect(fiscal!.qrImageDataUrl).toBe(await QRCode.toDataURL(fiscal!.qrPayload!));
+    expect(fiscal!.qrImageDataUrl!.startsWith("data:image/png;base64,")).toBe(true);
+    expect(new Date(fiscal!.zatca.issuedAt!).getTime()).not.toBeNaN();
+  });
+
+  it("has no QR while pending or when the invoice could not be issued", async () => {
+    const pos = await seedSaudiPos();
+    await setVatEnabled(pos.tenantId, false);
+    const sale = await ringSale(pos);
+    expect(await getZatcaSaleFiscal(pos.tenantId, sale.orderId))
+      .toMatchObject({ status: "failed", qrPayload: null, qrImageDataUrl: null, zatca: { state: "not_issued", totals: null } });
+  });
+
+  it("is null for a tenant that does not issue ZATCA invoices", async () => {
+    const quiet = await seedSaudiPos({ activation: "pending" });
+    const sale = await ringSale(quiet);
+    expect(await getZatcaSaleFiscal(quiet.tenantId, sale.orderId)).toBeNull();
   });
 });
 

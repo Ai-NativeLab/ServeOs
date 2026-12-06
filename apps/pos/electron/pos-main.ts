@@ -378,6 +378,33 @@ export type SaleFiscalStatus = {
   /** `data:image/png;base64,…`, re-rendered server-side on every call from an
    *  immutable payload — so it is byte-identical each time. Render it once. */
   qrImageDataUrl: string | null;
+  /**
+   * Present for a SAUDI sale (ZATCA) and only then. The fields above are filled
+   * so a till that predates ZATCA still prints the QR; everything a Saudi
+   * simplified tax invoice must show beyond that is here. `state`:
+   *   issued      a tax invoice exists — print its number, time and QR
+   *   pending     it will be issued automatically; nothing to print yet
+   *   not_issued  it could not be issued; the store's owner has been told
+   * The reason is deliberately not sent to the till.
+   */
+  zatca?: ZatcaReceiptBlock;
+};
+
+export type ZatcaReceiptBlock = {
+  state: "issued" | "pending" | "not_issued";
+  invoiceNumber: string | null;
+  /** ISO-8601 instant the tax invoice was issued. */
+  issuedAt: string | null;
+  /** The signed invoice's own figures — print these, not the sale's, where both
+   *  exist: they can differ by the VAT inside a delivery fee or a one-halala
+   *  rounding amount. Null until issued; absent from an older server. */
+  totals?: { totalExclVat: string; vatTotal: string; totalWithVat: string } | null;
+  seller: {
+    nameAr: string;
+    nameEn: string | null;
+    vatNumber: string;
+    address: { street: string; additionalStreet?: string; buildingNumber: string; district: string; city: string; postalCode: string };
+  };
 };
 
 export type PosShiftSummary = {
