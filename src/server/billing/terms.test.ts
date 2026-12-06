@@ -5,12 +5,12 @@ import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { users } from "@/server/auth/schema";
 import { auditEvents } from "@/server/audit/schema";
-import { plans, subscriptions } from "@/server/subscription/schema";
+import { plans, planPrices, subscriptions } from "@/server/subscription/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
-import { PlanPriceUnavailableError } from "@/server/subscription/errors";
+import { PlanPriceProvisionalError, PlanPriceUnavailableError } from "@/server/subscription/errors";
 import { addTermMonths } from "@/shared/billing-terms";
-import { createPlanInvoice, submitInvoiceProof, confirmInvoice } from "./service";
+import { createPlanInvoice, submitInvoiceProof, confirmInvoice, listInvoicesForTenant } from "./service";
 import { ManualBillingProvider } from "./manual-provider";
 import type { BillingProvider, CreateInvoiceInput } from "./provider";
 
@@ -43,8 +43,16 @@ describe("billing terms on plan invoices", () => {
     expect(inv.currency).toBe("EGP");
   });
 
-  it("invoices a Saudi tenant in SAR from the plan's SAR price", async () => {
+  it("refuses to self-serve an invoice at a provisional price", async () => {
+    // SAR is seeded provisional: nobody has confirmed what the plans cost there.
     const { t, pro } = await setup("term2", "SA");
+    await expect(createPlanInvoice(t.id, pro.id, { term: "quarterly" })).rejects.toBeInstanceOf(PlanPriceProvisionalError);
+    expect(await listInvoicesForTenant(t.id)).toEqual([]);
+  });
+
+  it("invoices a Saudi tenant in SAR once the SAR price is confirmed", async () => {
+    const { t, pro } = await setup("term2b", "SA");
+    await db.update(planPrices).set({ provisional: false }).where(eq(planPrices.currency, "SAR"));
     const inv = await createPlanInvoice(t.id, pro.id, { term: "quarterly" });
     expect(inv.currency).toBe("SAR");
     expect(inv.amount).toBe("117.00"); // 39 × 3
@@ -80,6 +88,24 @@ describe("billing terms on plan invoices", () => {
     const [sub] = await db.select().from(subscriptions).where(eq(subscriptions.tenantId, t.id)).limit(1);
     expect(sub.currentPeriodEnd!.getTime()).toBe(addTermMonths(first.currentPeriodEnd!, 3).getTime());
     expect(renewal.periodStart!.getTime()).toBe(first.currentPeriodEnd!.getTime());
+  });
+
+  it("keeps a month-end billing day across renewals instead of drifting to the 28th", async () => {
+    const { t, pro } = await setup("term5b");
+    const admin = await adminUser();
+    const pay = async (now: Date) => {
+      const inv = await createPlanInvoice(t.id, pro.id, { term: "monthly", now });
+      await submitInvoiceProof(t.id, inv.id, { reference: "REF", screenshotUrl: null });
+      return confirmInvoice(t.id, inv.id, admin.id, { now });
+    };
+    const read = async () => (await db.select().from(subscriptions).where(eq(subscriptions.tenantId, t.id)).limit(1))[0];
+
+    await pay(new Date("2027-01-31T09:00:00Z"));
+    expect((await read()).currentPeriodEnd!.toISOString()).toBe("2027-02-28T09:00:00.000Z");
+    await pay(new Date("2027-02-10T09:00:00Z")); // renewed early, from the 28th
+    expect((await read()).currentPeriodEnd!.toISOString()).toBe("2027-03-31T09:00:00.000Z");
+    await pay(new Date("2027-03-15T09:00:00Z"));
+    expect((await read()).currentPeriodEnd!.toISOString()).toBe("2027-04-30T09:00:00.000Z");
   });
 
   it("records an audit event when an invoice is raised", async () => {

@@ -3,7 +3,7 @@ import { db } from "@/db/client";
 import { tenants } from "@/server/tenancy/schema";
 import { usageCounters } from "@/server/subscription/schema";
 import { seedDefaultPlans, startTrial } from "@/server/subscription";
-import { checkQuota, hasFeature, requireFeature, checkUsage } from "./service";
+import { checkQuota, hasFeature, requireFeature, checkUsage, usagePeriodStart } from "./service";
 import { QuotaExceededError, FeatureNotAvailableError } from "./errors";
 
 async function basicTenant() {
@@ -33,7 +33,7 @@ describe("entitlements", () => {
     await db.insert(usageCounters).values({
       tenantId: t.id,
       metric: "orders",
-      periodStart: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+      periodStart: usagePeriodStart("Africa/Cairo"), // the tenant's month, not the server's
       count: 220,
     });
     await expect(checkUsage(t.id, "orders")).rejects.toBeInstanceOf(QuotaExceededError);
@@ -54,5 +54,15 @@ describe("entitlements", () => {
     const err = new QuotaExceededError("branches", 1, 1);
     expect(err.messageFor("en")).toMatch(/branches/i);
     expect(err.messageFor("ar")).toMatch(/باق/); // Arabic word for plan/package
+  });
+});
+
+describe("QuotaExceededError for a monthly usage cap", () => {
+  it("explains the order cap in terms the merchant can act on, in both languages", () => {
+    const err = new QuotaExceededError("orders", 200, 220);
+    expect(err.messageFor("en")).toMatch(/this month's order allowance/i);
+    expect(err.messageFor("en")).toMatch(/Settings → Billing/);
+    expect(err.messageFor("ar")).toMatch(/باق/);
+    expect(err.messageFor("ar")).toMatch(/الطلبات/);
   });
 });

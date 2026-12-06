@@ -2,7 +2,7 @@
 import { describe, it, expect } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
-import { plans, subscriptions } from "@/server/subscription/schema";
+import { plans, planPrices, subscriptions } from "@/server/subscription/schema";
 import { seedDefaultPlans } from "@/server/subscription";
 import { registerTenant } from "@/server/onboarding/service";
 import { users } from "@/server/auth/schema";
@@ -12,7 +12,7 @@ import { cancelSubscription } from "@/server/platform/service";
 import type { BillingTermKey } from "@/shared/billing-terms";
 import {
   getPlatformSignups, getTenantsByStatus, getPlatformMrr, getTrialsEndingSoon,
-  getPlatformMrrTrend, getPlatformMrrByCurrency,
+  getPlatformMrrTrend, getPlatformMrrTrends, getPlatformMrrByCurrency,
 } from "./platform";
 
 describe("platform analytics", () => {
@@ -119,17 +119,31 @@ describe("platform MRR", () => {
 
   it("keeps currencies apart instead of adding riyals to pounds", async () => {
     await pay(await tenant("EG"), "pro", "quarterly");
-    await pay(await tenant("SA"), "pro", "quarterly");
+    const saudi = await tenant("SA");
+    // SAR is seeded provisional (not self-serve); here the owner has confirmed it.
+    await db.update(planPrices).set({ provisional: false }).where(eq(planPrices.currency, "SAR"));
+    await pay(saudi, "pro", "quarterly");
 
     expect(await getPlatformMrr("EGP")).toBe(499);
     expect(await getPlatformMrr("SAR")).toBe(39);
     expect(await getPlatformMrrByCurrency()).toEqual([{ currency: "EGP", mrr: 499 }, { currency: "SAR", mrr: 39 }]);
   });
 
-  it("does not count the old plan twice when a tenant upgrades mid-term", async () => {
+  it("counts an upgrade once, at the new plan's full price — the credit carried over is revenue already received", async () => {
     const t = await tenant();
     await pay(t, "pro", "quarterly");
+    const upgrade = await pay(t, "growth", "quarterly");
+    // The upgrade invoice asked for less than 2097 because unused Starter time was credited…
+    expect(Number(upgrade.credit)).toBeGreaterThan(1490);
+    expect(Number(upgrade.amount) + Number(upgrade.credit)).toBe(2097);
+    // …but the tenant is on Growth, and Growth is 699 a month.
+    expect(await getPlatformMrr()).toBe(699);
+  });
+
+  it("does not count a paid-for downgrade until it takes effect", async () => {
+    const t = await tenant();
     await pay(t, "growth", "quarterly");
+    await pay(t, "pro", "quarterly"); // scheduled for the end of the Growth period
     expect(await getPlatformMrr()).toBe(699);
   });
 
@@ -179,5 +193,26 @@ describe("platform MRR trend", () => {
     await pay(await tenant(), "pro", "annual");
     const trend = await getPlatformMrrTrend(30);
     expect(trend.at(-1)!.mrr).toBe(await getPlatformMrr());
+  });
+
+  it("builds one series per currency that has revenue", async () => {
+    await pay(await tenant("EG"), "pro", "quarterly");
+    const saudi = await tenant("SA");
+    await db.update(planPrices).set({ provisional: false }).where(eq(planPrices.currency, "SAR"));
+    await pay(saudi, "pro", "quarterly");
+
+    const trends = await getPlatformMrrTrends(7);
+
+    expect(trends.map((t) => t.currency)).toEqual(["EGP", "SAR"]);
+    expect(trends[0].points.at(-1)!.mrr).toBe(499);
+    expect(trends[1].points.at(-1)!.mrr).toBe(39);
+    expect(trends[1].points[0].mrr).toBe(0);
+    expect(trends[0].points).toHaveLength(8);
+  });
+
+  it("still returns an EGP series when there is no revenue at all", async () => {
+    const trends = await getPlatformMrrTrends(7);
+    expect(trends.map((t) => t.currency)).toEqual(["EGP"]);
+    expect(trends[0].points.every((p) => p.mrr === 0)).toBe(true);
   });
 });

@@ -1,7 +1,5 @@
-import { PAST_DUE_GRACE_DAYS } from "@/server/subscription/entitled";
+import { lapsesAt, overdueAnchor } from "@/server/subscription/entitled";
 import { getEffectivePlan, getUsage, type UsageMetric, type UsageState } from "./service";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * What the merchant needs telling about their plan, right now — the data
@@ -18,17 +16,19 @@ export type PlanNotice =
 
 export async function getPlanNotices(tenantId: string, now: Date = new Date()): Promise<PlanNotice[]> {
   const notices: PlanNotice[] = [];
-  const { plan, subscribedPlan, subscription: sub, lapsed } = await getEffectivePlan(tenantId, now);
+  const { plan, subscribedPlan, subscription: sub, lapsed, paymentPending } = await getEffectivePlan(tenantId, now);
 
+  const anchor = overdueAnchor(sub);
+  const keptUntil = lapsesAt(sub);
   if (lapsed) {
     const reason = sub.status === "canceled" ? "canceled" : sub.currentPeriodEnd ? "unpaid" : "trial_ended";
     notices.push({ kind: "plan_lapsed", planName: subscribedPlan.name, reason });
-  } else if (sub.currentPeriodEnd && sub.currentPeriodEnd <= now && (sub.status === "active" || sub.status === "past_due")) {
-    notices.push({
-      kind: "payment_overdue",
-      planName: subscribedPlan.name,
-      graceEndsAt: new Date(sub.currentPeriodEnd.getTime() + PAST_DUE_GRACE_DAYS * DAY_MS),
-    });
+  } else if (!paymentPending && sub.currentPeriodEnd && anchor && keptUntil && sub.currentPeriodEnd <= now
+    && (sub.status === "active" || sub.status === "past_due")) {
+    // `keptUntil` already allows for a rejected payment proof having moved the
+    // clock (dunning_anchor_at), so the date shown is the date that is enforced.
+    // While a proof is awaiting verification nothing is overdue yet: say nothing.
+    notices.push({ kind: "payment_overdue", planName: subscribedPlan.name, graceEndsAt: keptUntil });
   }
 
   const metrics: UsageMetric[] = plan.limits.messages_per_month > 0 ? ["orders", "messages"] : ["orders"];

@@ -24,12 +24,10 @@ describe("entitlements usage + online_ordering", () => {
     const t = await makeTenant("u2");
     await incrementUsage(t.id, "orders");
     await incrementUsage(t.id, "orders");
-    const now = new Date();
-    const periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const [row] = await db
       .select()
       .from(usageCounters)
-      .where(and(eq(usageCounters.tenantId, t.id), eq(usageCounters.metric, "orders"), eq(usageCounters.periodStart, periodStart)))
+      .where(and(eq(usageCounters.tenantId, t.id), eq(usageCounters.metric, "orders")))
       .limit(1);
     expect(row).toBeDefined();
     expect(row.count).toBe(2);

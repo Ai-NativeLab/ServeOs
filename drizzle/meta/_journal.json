@@ -400,6 +400,13 @@
       "when": 1796571400897,
       "tag": "0056_narrow_captain_flint",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1796575813846,
+      "tag": "0057_loud_havok",
+      "breakpoints": true
     }
   ]
 }

@@ -98,6 +98,13 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
   "src/server/subscription/lifecycle.ts",
+  // Every route an invoice takes — raised, canceled, proof submitted, paid,
+  // rejected — is a money event and emits. Settlement itself (the `paid` write)
+  // is inside ManualBillingProvider, a class this scan cannot reach; its one
+  // caller, `settleInTx`, emits billing.invoice_paid on the same transaction.
+  "src/server/billing/service.ts",
+  // The usage counter and its alerts (issue #217).
+  "src/server/entitlements/service.ts",
   "src/server/onboarding/service.ts",
 ];
 
@@ -232,6 +239,12 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // Metering, not a domain mutation: it counts something already audited on
+  // its own — the order (order.placed) or the WhatsApp message
+  // (whatsapp.status_sent / the conversation turn). One audit row per count
+  // would double the chain to restate it. The usage ALERT, which the merchant
+  // acts on, does emit: usage.alert_raised in meterUsage.
+  "service.bumpCounter": "usage metering of an already-audited event; the alert is audited in meterUsage",
   // Conversation rows are the bot's internal cursor, not a domain mutation.
   // The domain event — the order — is audited inside the same turn:
   // runPlaceOrder emits whatsapp.order_placed on the caller's tx.

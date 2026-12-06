@@ -9,7 +9,7 @@ import { monthlyEquivalent, termTotal, type Term } from "../_lib/terms";
 
 export function PlanCard({ plan, term, locale }: { plan: Plan; term: Term; locale: Locale }) {
   const t = PRICING[locale];
-  const monthly = Number(plan.priceMonthly);
+  const monthly = plan.priceMonthly;
   const isFree = isFreePrice(plan.priceMonthly);
   const name = t.planNames[plan.key] ?? plan.name;
 
@@ -30,11 +30,11 @@ export function PlanCard({ plan, term, locale }: { plan: Plan; term: Term; local
       <h3 className="text-base font-bold tracking-[-0.01em]">{name}</h3>
 
       <p className="mt-4 text-3xl font-extrabold tracking-[-0.03em]">
-        {isFree ? t.freePrice : formatEgp(monthlyEquivalent(monthly, term.months, term.discount), locale)}
+        {isFree ? t.freePrice : formatEgp(monthlyEquivalent(monthly, term.months, term.discountBps), locale)}
       </p>
       {!isFree ? (
         <p className="mt-1 text-xs text-muted-foreground">
-          {t.perMonth} · {formatEgp(termTotal(monthly, term.months, term.discount), locale)} / {t.terms[term.key]}
+          {t.perMonth} · {formatEgp(termTotal(monthly, term.months, term.discountBps), locale)} / {t.terms[term.key]}
         </p>
       ) : null}
 

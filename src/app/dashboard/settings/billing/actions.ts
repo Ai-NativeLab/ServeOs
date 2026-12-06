@@ -1,20 +1,16 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { requireBillingPermission } from "../billing-permission";
-import { requestPlanUpgrade } from "@/server/tenancy/settings";
 import { actionAudit } from "@/server/audit/action-context";
-import { createPlanInvoice, submitInvoiceProof, listInvoicesForTenant } from "@/server/billing/service";
+import { cancelInvoice, createPlanInvoice, submitInvoiceProof, listInvoicesForTenant } from "@/server/billing/service";
+import { requestPlanByEnquiry } from "@/server/billing/plan-request";
 import { OutstandingInvoiceExistsError } from "@/server/billing/errors";
 import type { Invoice } from "@/server/billing/schema";
+import { listPlans } from "@/server/subscription";
 import { DEFAULT_TERM_KEY, OFFERED_TERMS } from "@/shared/billing-terms";
 import { domainErrorValue } from "../../action-errors";
 
-export async function requestUpgradeAction(planKey: string) {
-  const ctx = await requireBillingPermission();
-  await requestPlanUpgrade(ctx.tenantId, planKey, await actionAudit(ctx));
-  revalidatePath("/dashboard/settings/billing");
-}
-
+const BILLING_PATH = "/dashboard/settings/billing";
 const OUTSTANDING_STATUSES = new Set<Invoice["status"]>(["open", "pending_verification"]);
 
 /**
@@ -40,14 +36,42 @@ export async function subscribeToPlanAction(planId: string, formData: FormData) 
   } catch (e) {
     return domainErrorValue(e);
   }
-  revalidatePath("/dashboard/settings/billing");
+  revalidatePath(BILLING_PATH);
+}
+
+/** Withdraws an invoice the merchant has not paid, so a wrong plan or term is
+ *  not a dead end (only one invoice can be outstanding at a time). */
+export async function cancelInvoiceAction(invoiceId: string) {
+  const ctx = await requireBillingPermission();
+  try {
+    await cancelInvoice(ctx.tenantId, invoiceId, await actionAudit(ctx));
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+  revalidatePath(BILLING_PATH);
+}
+
+/**
+ * For a tenant that cannot invoice itself (its currency's prices are still
+ * provisional): asks for the plan through the enquiry path instead.
+ */
+export async function requestPlanAction(planKey: string) {
+  const ctx = await requireBillingPermission();
+  // The key arrives from the client: only a plan that exists can be asked for.
+  if (!(await listPlans()).some((p) => p.key === planKey)) return { error: "Unknown plan." };
+  await requestPlanByEnquiry(ctx.tenantId, planKey, ctx.user.id, await actionAudit(ctx));
+  revalidatePath(BILLING_PATH);
 }
 
 export async function submitInvoiceProofAction(invoiceId: string, formData: FormData) {
-  const { tenantId } = await requireBillingPermission();
-  await submitInvoiceProof(tenantId, invoiceId, {
-    reference: formData.get("reference") ? String(formData.get("reference")) : null,
-    screenshotUrl: formData.get("screenshotUrl") ? String(formData.get("screenshotUrl")) : null,
-  });
-  revalidatePath("/dashboard/settings/billing");
+  const ctx = await requireBillingPermission();
+  try {
+    await submitInvoiceProof(ctx.tenantId, invoiceId, {
+      reference: formData.get("reference") ? String(formData.get("reference")) : null,
+      screenshotUrl: formData.get("screenshotUrl") ? String(formData.get("screenshotUrl")) : null,
+    }, await actionAudit(ctx));
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+  revalidatePath(BILLING_PATH);
 }

@@ -31,8 +31,13 @@ export async function getTenantsByStatus(): Promise<StatusCount[]> {
  *
  * It is now read from CONFIRMED INVOICES, which are the only record of money:
  *
- *   a paid invoice contributes  amount / term_months
+ *   a paid invoice contributes  (amount + credit) / term_months
  *   to every moment inside      [period_start, period_end)
+ *
+ * `credit` is unused paid time carried into an upgrade invoice from the plan it
+ * replaced. That money WAS received — on the superseded invoice, whose period
+ * the upgrade closed — so the upgraded plan counts at its full price, not at
+ * the smaller amount the upgrade invoice asked for.
  *
  * `period_*` is stamped when the invoice is confirmed (billing/service.ts), so
  * an annual invoice spreads over its twelve months, an unpaid trial contributes
@@ -50,7 +55,7 @@ export type CurrencyMrr = { currency: string; mrr: number };
 /** Current MRR for every currency that has any, largest first. */
 export async function getPlatformMrrByCurrency(): Promise<CurrencyMrr[]> {
   const { rows } = await db.execute<{ currency: string; mrr: string }>(sql`
-    SELECT i.currency, SUM(i.amount::numeric / GREATEST(i.term_months, 1)) AS mrr
+    SELECT i.currency, SUM((i.amount::numeric + i.credit::numeric) / GREATEST(i.term_months, 1)) AS mrr
     FROM invoices i
     JOIN subscriptions s ON s.id = i.subscription_id
     WHERE i.status = 'paid'
@@ -88,7 +93,7 @@ export async function getPlatformMrrTrend(days: number, currency = "EGP"): Promi
   const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
   const { rows } = await db.execute<{ day: string; mrr: string }>(sql`
     SELECT (d.day AT TIME ZONE 'UTC')::date AS day,
-           COALESCE(SUM(i.amount::numeric / GREATEST(i.term_months, 1)), 0) AS mrr
+           COALESCE(SUM((i.amount::numeric + i.credit::numeric) / GREATEST(i.term_months, 1)), 0) AS mrr
     FROM generate_series(${since}::timestamptz, ${now}::timestamptz, '1 day') AS d(day)
     LEFT JOIN invoices i
       ON i.status = 'paid' AND i.currency = ${currency}
@@ -96,6 +101,21 @@ export async function getPlatformMrrTrend(days: number, currency = "EGP"): Promi
     GROUP BY d.day ORDER BY d.day
   `);
   return rows.map((r) => ({ day: r.day, mrr: round2(Number(r.mrr)) }));
+}
+
+export type MrrTrend = { currency: string; points: MrrPoint[] };
+
+/**
+ * The MRR trend for EVERY currency that has ever had paid revenue — one series
+ * each, never summed. The home currency (EGP) is always present, so the chart
+ * has something to draw before the first payment.
+ */
+export async function getPlatformMrrTrends(days: number): Promise<MrrTrend[]> {
+  const { rows } = await db.execute<{ currency: string }>(sql`
+    SELECT DISTINCT currency FROM invoices WHERE status = 'paid' AND period_start IS NOT NULL
+  `);
+  const currencies = [...new Set(["EGP", ...rows.map((r) => r.currency)])].sort();
+  return Promise.all(currencies.map(async (currency) => ({ currency, points: await getPlatformMrrTrend(days, currency) })));
 }
 
 export async function getTrialsEndingSoon(days: number): Promise<number> {
