@@ -10,7 +10,8 @@ import { ZatcaFiscalProvider } from "@/server/fiscal/zatca/provider";
 import { fakeZatcaOnboarding } from "@/server/fiscal/zatca/test-support/fake-zatca";
 import { ringSale, seedSaudiPos } from "@/server/fiscal/zatca/test-support/saudi-tenant";
 import {
-  addDevice, correctSubmission, onboardDevice, renewDevice, requeueSubmission, rerunChecks, retireDevice, saveRegistration,
+  addDevice, correctSubmission, makeDefaultDevice, onboardDevice, renewDevice, requeueSubmission, rerunChecks, retireDevice,
+  saveRegistration,
 } from "./operations";
 
 const form = (values: Record<string, string>) => {
@@ -97,6 +98,18 @@ describe("device onboarding from the wizard", () => {
     const refused = await retireDevice(pos.tenantId, unit.id, audit);
     expect(refused.ok).toBe(false);
     expect(refused.message).toMatch(/only active device/);
+
+    // A second device can be made the default once it is active — and not before.
+    await addDevice(pos.tenantId, form({ ...DEVICE, name: "Second" }), audit);
+    const second = (await listEgsUnits(pos.tenantId))[1];
+    expect(await makeDefaultDevice(pos.tenantId, second.id, audit)).toMatchObject({ ok: false });
+    await onboardDevice(pos.tenantId, form({ unitId: second.id, otp: "123345" }), audit, { transport: zatca.transport });
+    expect(await makeDefaultDevice(pos.tenantId, second.id, audit)).toMatchObject({ ok: true });
+    expect((await listEgsUnits(pos.tenantId)).map((device) => device.isDefault)).toEqual([false, true]);
+    // …after which the first can be retired, with the advice about its certificate.
+    const retired = await retireDevice(pos.tenantId, unit.id, audit);
+    expect(retired).toMatchObject({ ok: true });
+    expect(retired.message).toMatch(/only after every invoice it issued shows as reported/);
   });
 });
 

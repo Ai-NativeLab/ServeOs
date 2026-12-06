@@ -1,6 +1,7 @@
 import type { AuditActorInput } from "@/server/audit/service";
 import {
   ZatcaInputError, createEgsUnit, onboardEgsUnit, renewEgsUnit, retireEgsUnit, runComplianceChecks, saveZatcaRegistration,
+  setDefaultEgsUnit,
   type OnboardingDeps, type OnboardingResult, type ZatcaRegistrationInput,
 } from "@/server/fiscal/zatca/zatca-onboarding";
 import { enqueueCorrectedZatcaDocument, requeueZatcaSubmission } from "@/server/fiscal/zatca/zatca-enqueue";
@@ -102,7 +103,14 @@ export function renewDevice(
 export function retireDevice(tenantId: string, unitId: string, audit: AuditActorInput): Promise<FormState> {
   return guarded(async () => {
     await retireEgsUnit(tenantId, unitId, audit);
-    return done("Device retired. Revoke its certificate in the Fatoora portal as well.");
+    return done("Device retired. Revoke its certificate in the Fatoora portal only after every invoice it issued shows as reported.");
+  });
+}
+
+export function makeDefaultDevice(tenantId: string, unitId: string, audit: AuditActorInput): Promise<FormState> {
+  return guarded(async () => {
+    await setDefaultEgsUnit(tenantId, unitId, audit);
+    return done("Default device changed");
   });
 }
 

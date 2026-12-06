@@ -9,7 +9,9 @@ import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { ToastForm } from "@/components/dashboard/ToastForm";
 import { Card } from "@/components/ui/card";
 import { TIER_CHIP_CLS, type ChipTier } from "@/components/dashboard/fiscal-chips";
-import { correctSubmissionAction, requeueSubmissionAction, rerunChecksAction, retireDeviceAction } from "./actions";
+import {
+  correctSubmissionAction, makeDefaultDeviceAction, requeueSubmissionAction, rerunChecksAction, retireDeviceAction,
+} from "./actions";
 import { AddDeviceForm, ConnectDeviceForm, RegistrationForm, RenewDeviceForm, type RegistrationValues } from "./ZatcaForms";
 import {
   DOCUMENT_KIND_LABEL, SUBMISSION_STATUS_CHIP, UNIT_STATUS, certificateExpiry, certificateExpiryLabel, deviceStage,
@@ -49,7 +51,10 @@ function DeviceCard({ unit, now, tz }: { unit: ZatcaEgsUnitView; now: Date; tz: 
           <h3 className="font-medium">{unit.name}</h3>
           <p className="break-all font-mono text-xs text-muted-foreground">{unit.egsSerial}</p>
         </div>
-        <Chip tier={status.tier}>{status.label}</Chip>
+        <div className="flex flex-wrap items-center gap-2">
+          {unit.isDefault && <Chip tier="blue">Default — signs online orders and tills without their own device</Chip>}
+          <Chip tier={status.tier}>{status.label}</Chip>
+        </div>
       </div>
       <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-3">
         <div><dt className="text-xs text-muted-foreground">Documents issued</dt><dd>{unit.lastIcv}</dd></div>
@@ -72,8 +77,14 @@ function DeviceCard({ unit, now, tz }: { unit: ZatcaEgsUnitView; now: Date; tz: 
             ))}
           </ul>
           <p className="mt-2 text-muted-foreground">
-            These usually point at the tax registration above (an address or number ZATCA does not accept). Correct it,
-            then run the checks again — no new one-time password is needed.
+            <span className="font-medium">If the reason is about the invoice itself</span> — the address, the building
+            number or postal code, the seller name — correct the tax registration above and run the checks again. No new
+            one-time password is needed.
+          </p>
+          <p className="mt-2 text-muted-foreground">
+            <span className="font-medium">If it is about the certificate, the VAT number or the device</span>, running
+            the checks again cannot help: those were fixed in this device&apos;s certificate request when it was made.
+            Retire this device, correct the tax registration, and add a new device — that takes a new one-time password.
           </p>
         </div>
       )}
@@ -87,6 +98,12 @@ function DeviceCard({ unit, now, tz }: { unit: ZatcaEgsUnitView; now: Date; tz: 
           <SubmitButton>Run the checks again</SubmitButton>
         </ToastForm>
       )}
+      {stage === "active" && !unit.isDefault && (
+        <ToastForm action={makeDefaultDeviceAction} successMessage="Default device changed">
+          <input type="hidden" name="unitId" value={unit.id} />
+          <SubmitButton variant="outline" size="sm">Make this the default device</SubmitButton>
+        </ToastForm>
+      )}
       {(stage === "active" || stage === "suspended") && (
         <details className="rounded-md border p-3">
           <summary className="cursor-pointer text-sm font-medium">
@@ -96,11 +113,13 @@ function DeviceCard({ unit, now, tz }: { unit: ZatcaEgsUnitView; now: Date; tz: 
         </details>
       )}
       {stage !== "retired" && (
-        <ToastForm action={retireDeviceAction} successMessage="Device retired — revoke its certificate in the Fatoora portal too">
+        <ToastForm action={retireDeviceAction} successMessage="Device retired">
           <input type="hidden" name="unitId" value={unit.id} />
-          <SubmitButton variant="outline" size="sm">Retire device</SubmitButton>
+          <SubmitButton variant="outline" size="sm">{stage === "checks-failed" ? "Retire and replace this device" : "Retire device"}</SubmitButton>
           <span className="ml-3 text-xs text-muted-foreground">
-            Stops ServeOS signing with it. Revoking the certificate itself is done by you in the Fatoora portal.
+            {stage === "active" || stage === "suspended"
+              ? "Stops ServeOS signing with it; invoices it already issued are still reported. Revoke its certificate in the Fatoora portal only after they all show as reported — a revoked certificate can no longer send them."
+              : "Removes it from use so you can add a replacement below."}
           </span>
         </ToastForm>
       )}
@@ -126,7 +145,7 @@ function SubmissionRow({ row, tz }: { row: ZatcaSubmissionView; tz: string }) {
       <td className="px-3 py-2 text-xs text-muted-foreground">
         {detail.length > 0 ? <ul className="space-y-1">{detail.map((line, index) => <li key={index}>{line}</li>)}</ul> : "—"}
         {row.lastError && row.status !== "reported" && row.status !== "cleared" && (
-          <details className="mt-1"><summary className="cursor-pointer">Technical detail</summary><p className="break-all">{row.lastError}</p></details>
+          <details className="mt-1"><summary className="cursor-pointer">Detail for support</summary><p className="break-all">{row.lastError}</p></details>
         )}
       </td>
       <td className="px-3 py-2 text-xs text-muted-foreground">{formatInstant(row.issuedAt ?? row.createdAt, tz)}</td>

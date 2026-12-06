@@ -9,7 +9,7 @@ import { UnauthorizedError } from "@/server/rbac/authorize";
 const permission = vi.hoisted(() => ({ requireFiscalPermission: vi.fn() }));
 const operations = vi.hoisted(() => ({
   saveRegistration: vi.fn(), addDevice: vi.fn(), onboardDevice: vi.fn(), renewDevice: vi.fn(), rerunChecks: vi.fn(),
-  retireDevice: vi.fn(), requeueSubmission: vi.fn(), correctSubmission: vi.fn(),
+  retireDevice: vi.fn(), requeueSubmission: vi.fn(), correctSubmission: vi.fn(), makeDefaultDevice: vi.fn(),
 }));
 const cache = vi.hoisted(() => ({ revalidatePath: vi.fn() }));
 
@@ -19,7 +19,7 @@ vi.mock("next/cache", () => cache);
 vi.mock("@/server/audit/action-context", () => ({ actionAudit: vi.fn(async () => ({ actorUserId: "owner-1" })) }));
 
 import {
-  addDeviceAction, correctSubmissionAction, onboardDeviceAction, renewDeviceAction, requeueSubmissionAction,
+  addDeviceAction, correctSubmissionAction, makeDefaultDeviceAction, onboardDeviceAction, renewDeviceAction, requeueSubmissionAction,
   rerunChecksAction, retireDeviceAction, saveRegistrationAction,
 } from "./actions";
 import { IDLE } from "./view-model";
@@ -44,6 +44,7 @@ describe("ZATCA dashboard actions", () => {
     ["renewDeviceAction", () => renewDeviceAction(IDLE, form({ otp: "123345" }))],
     ["rerunChecksAction", () => rerunChecksAction(form())],
     ["retireDeviceAction", () => retireDeviceAction(form())],
+    ["makeDefaultDeviceAction", () => makeDefaultDeviceAction(form())],
     ["requeueSubmissionAction", () => requeueSubmissionAction(form())],
     ["correctSubmissionAction", () => correctSubmissionAction(form())],
   ])("%s does nothing without fiscal:manage", async (_name, call) => {

@@ -4,7 +4,8 @@ import { revalidatePath } from "next/cache";
 import { requireFiscalPermission } from "../../fiscal-permission";
 import { actionAudit } from "@/server/audit/action-context";
 import {
-  addDevice, correctSubmission, onboardDevice, renewDevice, requeueSubmission, rerunChecks, retireDevice, saveRegistration,
+  addDevice, correctSubmission, makeDefaultDevice, onboardDevice, renewDevice, requeueSubmission, rerunChecks, retireDevice,
+  saveRegistration,
 } from "./operations";
 import type { FormState } from "./view-model";
 
@@ -52,6 +53,10 @@ export async function rerunChecksAction(formData: FormData): Promise<ToastResult
 
 export async function retireDeviceAction(formData: FormData): Promise<ToastResult> {
   return toast(await run((tenantId, audit) => retireDevice(tenantId, id(formData, "unitId"), audit)));
+}
+
+export async function makeDefaultDeviceAction(formData: FormData): Promise<ToastResult> {
+  return toast(await run((tenantId, audit) => makeDefaultDevice(tenantId, id(formData, "unitId"), audit)));
 }
 
 export async function requeueSubmissionAction(formData: FormData): Promise<ToastResult> {
