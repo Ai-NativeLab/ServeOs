@@ -76,6 +76,12 @@ describe("saveZatcaRegistration", () => {
     await expect(saveZatcaRegistration(pos.tenantId, REGISTRATION)).rejects.toBeInstanceOf(ZatcaInputError);
   });
 
+  it("refuses a Saudi tenant that does not price in SAR", async () => {
+    const pos = await freshTenant();
+    await db.update(tenants).set({ currency: "EGP" }).where(eq(tenants.id, pos.tenantId));
+    await expect(saveZatcaRegistration(pos.tenantId, REGISTRATION)).rejects.toThrow(/SAR/);
+  });
+
   it("refuses production until the deployment has an invoice archive, without naming server settings", async () => {
     const pos = await freshTenant();
     const error = await saveZatcaRegistration(pos.tenantId, { ...REGISTRATION, environment: "production" }).catch((err: unknown) => err);

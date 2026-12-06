@@ -1,5 +1,10 @@
 # ZATCA Fiscal Provider — Implementation Plan
 
+> **Status, 2026-12-06 (after review round 1):** Stages 0–6 are implemented;
+> 8 partly; 7 and 9 not started. The authoritative status table, with what is
+> and is not verified, is the design spec's §16. Stage text below is the
+> original plan and is kept as written.
+
 **Spec:** [`docs/moai/specs/2026-12-06-zatca-fiscal-provider-design.md`](../specs/2026-12-06-zatca-fiscal-provider-design.md)
 **Issue:** #221 · **Branch:** `feat/221-zatca-fiscal-provider`
 

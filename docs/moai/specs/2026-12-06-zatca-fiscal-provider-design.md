@@ -565,6 +565,13 @@ rejected row a correction replaces), `buyer_json`, `response_json`,
 `(tenant, kind, refund)` where `supersedes_id is null`, and one *live*
 (non-rejected) row per the same keys.
 
+Added in review round 1 (migration `0057`): `zatca_submissions.problem_code`
+(why a `pending` row is waiting or a `failed` row needs a person),
+`deferrals`, a foreign key on `supersedes_id`; `zatca_tenant_config.delivery_fee_vat`
+(D11); `zatca_egs_units.location` / `industry` / `compliance_report_json`; and
+`zatca_owner_alerts` — one row per (tenant, cause, Saudi day), the ledger that
+makes owner alerts once-per-cause-per-day. RLS on the new table.
+
 `signed_xml` is `text`, not `json`/`jsonb`: it is the exact byte sequence
 that was hashed and signed (the ETA `json`-vs-`jsonb` lesson, one step
 further).
@@ -673,9 +680,9 @@ Known warts accepted for now (follow-ups, not blockers):
 | R1 | Seller VAT number | `zatca_tenant_config.vat_number`; zod: 15 digits, first and last `3` [XML BR-KSA-40] |
 | R2 | Seller structured address | `address_json`; building number 4 digits, postal code 5 digits [XML BR-KSA-37/66]; all six parts mandatory [XML BR-KSA-09]. Held on the tenant config (one registered address), not on `branches`, mirroring ETA's `wireContextJson` decision. Per-branch addresses = per-branch units later |
 | R3 | Arabic content | Seller name and address in Arabic are config fields; line names use `order_items.name_ar` with `name_en` fallback; exemption-reason Arabic text is deferred with `Z`/`E`/`O` |
-| R4 | 15 % VAT against existing settings | `defaultVatRate("SA")` is already 15. The mapper refuses a Saudi order whose `vat_rate_snapshot` is not what the line category implies (v1: must be > 0). `pricesIncludeVat` both ways supported (§4.4) |
+| R4 | 15 % VAT against existing settings | `defaultVatRate("SA")` is 15, so a Saudi tenant's tax settings start there. The tax settings page warns a Saudi tenant when VAT is off or the rate is not 15 %. The mapper refuses an order sold with no VAT. `pricesIncludeVat` both ways supported (§4.4) |
 | R5 | **Delivery fee is outside ServeOS's VAT base** | **No longer a blocker:** issued as a VAT-inclusive standard-rated line by default (D11, §4.4). Still open: `computeOrderTotals` itself does not know the fee carries VAT, so `orders.vat_amount` and VAT analytics exclude it — a money-authority change needing its own spec once D11 is confirmed |
-| R6 | SAR | `tenants.currency` exists; onboarding must set `SAR`; the builder hard-codes `SAR` for both currency codes and refuses a non-SAR tenant |
+| R6 | SAR | Saudi tenants are created with `tenants.currency = SAR`; the builder writes `SAR` for both currency codes; `saveZatcaRegistration` refuses a tenant that does not price in SAR. Receipt and order page print the tenant's currency |
 | R7 | Timezone | `IssueDate`/`IssueTime` are emitted in `Asia/Riyadh` (UTC+3, no DST) regardless of `tenants.timezone` [XML BR-KSA-70] |
 | R8 | Invoice number | `<orderNumber>` for sales, `<orderNumber>-R<n>` for refunds (same scheme ETA uses); a correction of a rejected document appends `-C<n>`. Uniqueness/format rule [XML BR-KSA-F-06] limits length only |
 
@@ -803,21 +810,39 @@ is inside the refund transaction; signing is done by the worker.
 
 ---
 
-## 16. Implementation status (2026-12-06)
+## 16. Implementation status (2026-12-06, after review round 1)
 
 | Plan stage | State |
 |---|---|
 | 0 — spec, plan, primary sources | Done |
-| 1 — pure library (`xml`, `hash`, `sign`, `qr`, `chain`, `ubl`, `stamp`) | Done; official vectors reproduced (§2) |
-| 2 — schema, migration `0056`, RLS | Done |
+| 1 — pure library (`xml`, `hash`, `sign`, `qr`, `chain`, `ubl`, `stamp`) | Done; official vectors reproduced (§2), including the official credit note |
+| 2 — schema, migrations `0056`–`0057`, RLS | Done |
 | 3 — order mapping, transport, provider | Done; the HTTP transport has only ever been called against a recording `fetch` |
-| 4 — enqueue, finalize, worker, sale/refund hooks, route | Done for simplified invoices and simplified credit notes |
-| 5 — onboarding (CSR, CSIDs, compliance checks, config service) | **Not started.** No screen or service can create a tenant registration or an EGS unit yet; tests insert them directly |
-| 6 — dashboard, receipts, storefront, POS gating | **Not started.** The QR payload is stored (`zatca_submissions.qr_payload`) but nothing renders it |
+| 4 — enqueue, finalize, worker (own route and schedule), sale/refund hooks | Done for simplified invoices and simplified credit notes |
+| 5 — onboarding (`csr`, `zatca-onboarding`: registration, device, compliance CSID, checks, production CSID, renewal, retirement) | Done against a fake ZATCA. **Never run against ZATCA** — that needs the owner's portal one-time password |
+| 6 — owner dashboard, POS receipt, storefront order page | Done (`src/app/dashboard/fiscal/zatca/`, `apps/pos` `Receipt.tsx`, `/order/[token]`). Logic is unit-tested; **no page was viewed in a browser**, and `next build` could not complete in the build sandbox (Google Fonts download) |
 | 7 — standard invoices / clearance UI | Not started (provider path exists and is tested against a fake) |
-| 8 — readiness and launch gates | Not started |
-| 9 — offline issuance | Not started |
+| 8 — readiness and launch gates | Partly: 15 % default, SAR-only registration, VAT warning on the tax settings page, production archive gate, delivery-fee decision. Not done: VAT categories `Z`/`E`/`O`, credit note on post-payment cancellation, the archive store itself, KMS, expiry alerts by notification, SDK validator in CI |
+| 9 — offline issuance | Not started; a Saudi till that is offline is **not yet refused** a sale (§8 launch behaviour is unbuilt) |
 
-Consequence worth stating plainly: **no Saudi tenant can use this yet.** With no
-onboarding there is no way to obtain a certificate, and without a certificate
-nothing is signed. What exists is the engine and its tests.
+### What a Saudi tenant gets today
+
+Register → add a device → paste the Fatoora one-time password → the device is
+onboarded and the tenant goes live. From then on every paid sale is issued a
+signed simplified tax invoice at the till (QR on the receipt, the order page
+and reprints) and reported to ZATCA by the 15-minute worker; refunds issue
+credit notes; anything that cannot be issued or sent is visible to the cashier
+(pending / could not be issued), to the customer (the same, without a reason)
+and to the owner (cause, re-queue, corrected document, 24-hour warning).
+
+### Known gaps in what was built
+
+- **Reprint slip** (POS sales history) shows the tax-invoice header and QR but
+  not the VAT total line: the reprint payload does not carry VAT.
+- **Purchasing screens** still print `EGP` and purchase orders default to
+  `EGP` for every tenant — a purchasing-domain gap, not a tax-invoice one.
+- **`orders.vat_amount` excludes the VAT inside a delivery fee** (D11), so
+  ServeOS's own VAT analytics under-report it for Saudi delivery orders.
+- **The owner sees `last_error` under "Technical detail"** on the dashboard; for
+  deployment causes it can name a server setting. Alerts and audit rows do not.
+- The till's "fetching fiscal code…" hint and the B2B buyer form stay ETA-only.

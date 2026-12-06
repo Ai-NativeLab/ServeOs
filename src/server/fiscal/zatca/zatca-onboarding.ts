@@ -21,7 +21,7 @@ import { stampInvoice } from "./stamp";
 import { readCertificate } from "./sign";
 import { ksaDateTime } from "./map-order";
 import { wakeWaitingZatcaSubmissions } from "./zatca-enqueue";
-import type { ZatcaInvoiceData, ZatcaParty } from "./ubl";
+import { ZATCA_CURRENCY, type ZatcaInvoiceData, type ZatcaParty } from "./ubl";
 
 /**
  * ZATCA tax registration and EGS-unit onboarding — the services behind the
@@ -193,8 +193,14 @@ export async function saveZatcaRegistration(
   tenantId: string, input: ZatcaRegistrationInput, audit?: AuditActorInput,
 ): Promise<ZatcaRegistrationView> {
   const parsed = parse(registrationSchema, input);
-  const [tenant] = await db.select({ country: tenants.country }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  const [tenant] = await db.select({ country: tenants.country, currency: tenants.currency })
+    .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   if (tenant?.country !== "SA") fail("", "ZATCA e-invoicing applies to tenants registered in Saudi Arabia only");
+  // Every amount on a ZATCA invoice is written in SAR (the builder states the
+  // currency as SAR); a tenant pricing in anything else would be invoiced wrongly.
+  if (tenant?.currency !== ZATCA_CURRENCY) {
+    fail("", `this business is set up to price in ${tenant?.currency ?? "another currency"}; ZATCA tax invoices are issued in SAR — contact support to change the currency first`);
+  }
   if (parsed.environment === "production") {
     try {
       assertArchiveConfigured("production");
