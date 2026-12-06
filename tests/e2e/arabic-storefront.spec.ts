@@ -83,8 +83,15 @@ async function expectNoEnglish(page: Page) {
   expect(leftovers ?? [], `English text on ${page.url()}`).toEqual([]);
 }
 
-test("a shopper on an Arabic-default store orders without seeing English, and the order records ar", async ({ page }) => {
+test("a shopper on an Arabic-default store orders without seeing English, and the order records ar", async ({ page, context }) => {
   await page.goto(`${STORE}/`);
+
+  // The proxy resolved the store's default once and remembered it for this
+  // shopper, so later requests carry the answer instead of asking again.
+  const remembered = (await context.cookies()).find((c) => c.name === "serveos-locale");
+  expect(remembered?.value).toBe("ar");
+  expect(remembered?.path).toBe("/");
+  expect(remembered!.expires - Date.now() / 1000).toBeGreaterThan(300 * 24 * 60 * 60);
 
   // The store's default locale reached the document itself.
   await expect(page.locator("html")).toHaveAttribute("lang", "ar");
@@ -130,6 +137,16 @@ test("a shopper on an Arabic-default store orders without seeing English, and th
   const token = new URL(page.url()).pathname.split("/").pop()!;
   const order = await getOrderByToken(tenantId, token);
   expect(order?.locale).toBe("ar");
+});
+
+test("a page that does not exist is an Arabic page with a way back to the store", async ({ page }) => {
+  const res = await page.goto(`${STORE}/no-such-page`);
+  expect(res?.status()).toBe(404);
+  await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+  await expect(page.getByRole("heading", { name: "الصفحة غير موجودة" })).toBeVisible();
+  await expectNoEnglish(page);
+  await page.getByRole("link", { name: "العودة إلى المتجر" }).click();
+  await expect(page.getByRole("heading", { name: STORE_NAME })).toBeVisible();
 });
 
 test("the header switch moves the storefront to English and back, and the choice sticks", async ({ page }) => {
