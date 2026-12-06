@@ -25,6 +25,9 @@ vi.mock("next/headers", () => ({
 }));
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+// Registration schedules its confirmation email for after the response; these
+// tests are about phone validation, so the scheduled work is simply not run.
+vi.mock("next/server", () => ({ after: vi.fn() }));
 
 async function seedTenant(slug: string) {
   const [t] = await db.insert(tenants).values({ slug, name: "Acct Test", country: "EG", vertical: "restaurant", status: "active" }).returning();

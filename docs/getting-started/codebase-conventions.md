@@ -33,12 +33,12 @@ ServeOs/
 |---|---|
 | `analytics` | dashboard metrics, cross-channel reports, POS X/Z reports, platform signups/MRR |
 | `audit` | hash-chained `audit_events`, chain verification, fingerprints, coverage list |
-| `auth` | users, sessions, password hashing (scrypt), dashboard/admin context, staff management, roles |
+| `auth` | users, sessions, password hashing (scrypt), one-time codes (`OtpProvider`: email, WhatsApp), dashboard/admin context, staff management, roles |
 | `banners` | storefront banners |
 | `billing` | subscription invoices behind the `BillingProvider` interface (manual provider) |
 | `branches` | branches, delivery areas, opening hours, orderability, scheduling slots |
 | `catalog` | categories, products, variants, modifiers, units of measure, dimensional pricing, catalog version |
-| `customers` | storefront customer accounts and sessions, trade accounts |
+| `customers` | storefront customer accounts and sessions, password reset, email and phone verification, the dashboard customer directory (registered + guests), trade accounts |
 | `demo` | demo-tenant sessions for the marketing page |
 | `email` | `EmailProvider` (Resend, fake), sender, webhook parsing |
 | `enquiries` | marketing plan enquiries |

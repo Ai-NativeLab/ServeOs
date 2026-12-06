@@ -4,12 +4,14 @@ import { isTenantServable } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { currentCustomer } from "@/server/customers/require-customer";
 import { listCustomerOrders } from "@/server/customers/service";
+import { hasLivePhoneCode } from "@/server/customers";
 import { orderStatusMeta } from "@/lib/order-status";
 import { getI18n } from "@/lib/i18n/server";
 import type { I18n, MessageKey } from "@/lib/i18n";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
 import { AccountForms } from "./AccountForms";
 import { ProfileForm } from "./ProfileForm";
+import { VerificationPanel } from "./VerificationPanel";
 import { customerSignOutAction } from "./actions";
 
 /** The storefront account page — tenant from the host, like every other
@@ -32,6 +34,9 @@ export default async function AccountPage() {
   }
 
   const me = await currentCustomer(tenant.id);
+  // A code they asked for and have not entered yet: keep the code box on screen.
+  const phoneCheck = me?.phoneVerifiedAt ? "verified" : me?.phoneConfirmedAt ? "confirmed" : "none";
+  const phoneCodePending = me !== null && phoneCheck === "none" && (await hasLivePhoneCode(tenant.id, me.id));
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -63,6 +68,17 @@ export default async function AccountPage() {
             <section>
               <h2 className="eyebrow mb-3 text-primary-ink">{t("account.profile")}</h2>
               <ProfileForm name={me.name} phone={me.phone} defaultAddressText={me.defaultAddressText} />
+            </section>
+
+            <section>
+              <h2 className="eyebrow mb-3 text-primary-ink">{t("account.verification")}</h2>
+              <VerificationPanel
+                email={me.email}
+                emailVerified={me.emailVerifiedAt !== null}
+                phone={me.phone}
+                phoneCheck={phoneCheck}
+                phoneCodePending={phoneCodePending}
+              />
             </section>
 
             <section>

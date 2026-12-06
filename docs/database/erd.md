@@ -299,7 +299,7 @@ erDiagram
 | `src/server/billing/schema.ts` | `invoices` † |
 | `src/server/branches/schema.ts` | `branches`, `delivery_areas` |
 | `src/server/catalog/schema.ts` | `branch_product_availability`, `catalog_versions`, `categories`, `modifier_groups`, `modifier_options`, `product_variants`, `products` |
-| `src/server/customers/schema.ts` | `customer_sessions`, `customers` |
+| `src/server/customers/schema.ts` | `customer_otp_codes`, `customer_rate_events`, `customer_sessions`, `customer_tokens`, `customers` |
 | `src/server/enquiries/schema.ts` | `plan_enquiries` † |
 | `src/server/inventory/schema.ts` | `inventory_items`, `inventory_lots`, `product_inventory_links`, `recipe_components`, `recipes`, `stock_count_lines`, `stock_counts`, `stock_ledger`, `storage_locations` |
 | `src/server/notifications/schema.ts` | `email_events` †, `notification_outbox`, `notifications` |

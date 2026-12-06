@@ -85,6 +85,13 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 
 ### 3.7 Customers
 - Storefront customer accounts (email + password, `serveos_customer` session cookie, 30-day sessions).
+- Password reset by email: `/account/forgot` → single-use link (1 hour) → `/account/reset`. The request answers identically for any address and does its work after the response; a reset ends all of the customer's sessions. The earlier link is retired only once the new email has been accepted for delivery.
+- Email verification: a link (24 hours) sent at registration and on request from `/account`; confirmed by a button on `/account/verify`. Verification is recorded, never required for ordering.
+- Phone number, two separate facts: `phone_verified_at` is set only by a one-time code sent to the number itself (WhatsApp, behind `OTP_CHANNEL=whatsapp`, off by default); `phone_confirmed_at` is set by a code sent to the account's email and means only that the account holder confirmed the number. Both require a verified email. Codes: 10 minutes, 5 guesses.
+- Limits, counted in `customer_rate_events` per target (email or phone, across accounts), per client address and per account: registration 5/hour per address; verification email 4/hour and 8/day per address; reset 3/hour per address and 10/hour per client; phone code one a minute, 5/hour per account and per number. A failed send still counts. Sign-in pauses for 15 minutes after 10 wrong passwords for an address or 30 from one client.
+- A failed send is written to the store's audit trail (`customer.message_send_failed`) and raises one platform alert per cause per hour (`audit_logs`, `alert.customer_message_send_failed`).
+- The daily worker deletes links and codes a day after they expire, and limit records (with the client addresses they hold) after two days.
+- Dashboard customer directory (`customers:manage`): registered customers and guests (orders without an account, grouped by normalised phone), paged and searchable by name, phone or email; a detail page per person with paged orders and totals; enable/disable for registered customers. Viewing the list or a detail page is audited (`customer.directory_viewed`, `customer.pii_viewed`).
 - Trade accounts (timber): an approved flag and a trade discount percentage, set by a user with `customers:manage`.
 
 ### 3.8 Audit

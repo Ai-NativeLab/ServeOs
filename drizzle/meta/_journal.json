@@ -414,6 +414,20 @@
       "when": 1796578406226,
       "tag": "0058_volatile_trish_tilby",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796595053308,
+      "tag": "0059_crazy_silvermane",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796598464518,
+      "tag": "0060_stale_wiccan",
+      "breakpoints": true
     }
   ]
 }

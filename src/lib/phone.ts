@@ -84,3 +84,68 @@ export function getPhoneFormatHint(country: CountryCode | null | undefined, loca
     ? "مثال: 01XXXXXXXXX"
     : "e.g. 01XXXXXXXXX";
 }
+
+/**
+ * The one spelling every form of a mobile number reduces to: the national
+ * number without its trunk zero ("1012345678" for 010 1234 5678, however it
+ * was typed — nationally, with +20 / 0020, or as a WhatsApp id). Used to
+ * recognise the same buyer across orders; never shown, never dialled.
+ *
+ * Empty for a blank and for the POS walk-in placeholder (all zeros), which
+ * identify nobody. Mirrored by the database function `customer_phone_key`
+ * (migration 0059) — `phone-key.test.ts` keeps the two in agreement.
+ */
+export function phoneKey(raw: string | null | undefined): string {
+  const digits = normalizePhone(raw ?? "").replace(/\D/g, "").replace(/^0+/, "");
+  if (/^201[0125]\d{8}$/.test(digits)) return digits.slice(2);
+  if (/^9665\d{8}$/.test(digits)) return digits.slice(3);
+  return digits;
+}
+
+/**
+ * The number as WhatsApp addresses it: country code + national number, digits
+ * only ("201012345678"). The country is the store's, used when the number was
+ * typed nationally. Empty when there is no usable number.
+ */
+export function toWhatsappId(raw: string | null | undefined, country: CountryCode | null | undefined): string {
+  const key = phoneKey(raw);
+  if (!key) return "";
+  const normalized = normalizePhone(raw ?? "");
+  const digits = normalized.replace(/\D/g, "").replace(/^0+/, "");
+  // Typed with its own country code — "+…", "00…", or already a WhatsApp id
+  // (which is what phoneKey shortening it means): it is international as is.
+  if (normalized.startsWith("+") || normalized.startsWith("00") || digits !== key) return digits;
+  return `${country === "SA" ? "966" : "20"}${key}`;
+}
+
+/**
+ * What to look for inside stored phone keys when someone types a number — or
+ * part of one — into a search box. Returns digit runs; a key matches if it
+ * contains any of them.
+ *
+ * A stored key has no country code and no trunk zero, but people type both,
+ * sometimes together ("+20 010 1234 5678"), and often stop half-way. So a
+ * leading +20 / +966 (or 0020 / 00966) is dropped along with the zero after
+ * it. Without a "+" or "00" the same digits might be a country code or just
+ * the middle of a number, so both readings are searched. Fewer than three
+ * digits is too little to search on.
+ */
+export function phoneSearchFragments(query: string): string[] {
+  const normalized = normalizePhone(query);
+  const typed = normalized.replace(/\D/g, "");
+  const international = normalized.startsWith("+") || typed.startsWith("00");
+  const digits = typed.replace(/^0+/, "");
+  const fragments = new Set<string>();
+
+  for (const countryCode of ["20", "966"]) {
+    if (!digits.startsWith(countryCode)) continue;
+    const national = digits.slice(countryCode.length).replace(/^0+/, "");
+    if (national.length >= 3) fragments.add(national);
+  }
+  // As typed — unless it was explicitly international and its country code was
+  // recognised, in which case the country code is known not to be in any key.
+  if (digits.length >= 3 && !(international && fragments.size > 0) && !(international && /^(?:20|966)/.test(digits))) {
+    fragments.add(digits);
+  }
+  return [...fragments];
+}

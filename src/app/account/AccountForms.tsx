@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useActionState, useState } from "react";
 import { customerLoginAction, customerRegisterAction } from "./actions";
 import { useI18n } from "@/lib/i18n/client";
@@ -36,6 +37,9 @@ export function AccountForms() {
           <button disabled={loginPending} className="w-full rounded-md bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground disabled:opacity-60">
             {loginPending ? t("account.signingIn") : t("account.signIn")}
           </button>
+          <p className="text-center text-sm">
+            <Link href="/account/forgot" className="text-muted-foreground underline-offset-4 hover:underline">{t("account.forgotLink")}</Link>
+          </p>
         </form>
       ) : (
         <form action={regAction} className="space-y-3">

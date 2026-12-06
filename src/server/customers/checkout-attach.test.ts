@@ -10,6 +10,7 @@ import { createCategory, createProduct, updateProduct } from "@/server/catalog/s
 import { placeOrder } from "@/server/ordering/service";
 import { orders } from "@/server/ordering/schema";
 import { registerCustomer, listCustomerOrders } from "./service";
+import { listCustomerDirectory, getGuestCustomerDetail } from "./directory";
 
 async function seed(slug: string) {
   const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG", vertical: "restaurant" }).returning();
@@ -47,5 +48,20 @@ describe("checkout attach", () => {
     });
     const [row] = await withTenant(tenantId, (tx) => tx.select().from(orders).where(eq(orders.id, res.orderId)));
     expect(row.customerId).toBeNull();
+  });
+
+  it("a guest who checks out twice, typing the number two ways, is one past buyer the merchant can find by phone", async () => {
+    const { tenantId, branchId, productId } = await seed("att-3");
+    const line = { productId, quantity: 1, selectedOptionIds: [] };
+    await placeOrder(tenantId, { branchId, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "010 1234 5678", lines: [line] });
+    const second = await placeOrder(tenantId, { branchId, fulfillmentType: "pickup", customerName: "Mona H.", customerPhone: "+201012345678", lines: [line] });
+
+    const found = await listCustomerDirectory(tenantId, { search: "01012345678" });
+    expect(found.entries).toHaveLength(1);
+    expect(found.entries[0]).toMatchObject({ kind: "guest", name: "Mona H.", orderCount: 2 });
+
+    const detail = await getGuestCustomerDetail(tenantId, found.entries[0].ref);
+    expect(detail?.orders.map((o) => o.id)).toContain(second.orderId);
+    expect(detail?.orders).toHaveLength(2);
   });
 });
