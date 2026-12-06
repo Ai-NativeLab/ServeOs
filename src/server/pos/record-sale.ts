@@ -17,6 +17,8 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { redactedCause } from "@/lib/redacted-cause";
 import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/fiscal/finalize";
+import { isZatcaEnabled } from "@/server/fiscal/zatca/zatca-enqueue";
+import { enqueueAndFinalizeSimplifiedInvoice } from "@/server/fiscal/zatca/zatca-finalize";
 // TYPE-ONLY, so nothing from the fiscal schema module is added to the sale
 // path's runtime graph — the buyer is carried verbatim and never parsed here.
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
@@ -442,6 +444,21 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
       } else {
         await enqueueAndFinalizeReceipt({ tenantId: ctx.tenantId }, placed.orderId);
       }
+    } else if (!existing && (await isZatcaEnabled(ctx.tenantId))) {
+      // Saudi Arabia (ZATCA, #221): the same iron rule and the same shape as the
+      // Egyptian branch above — queue the document and sign it in place, after
+      // the sale has committed, inside this try/catch. Signing is local (chain
+      // read, hash, ECDSA; no network), so the receipt carries its QR at
+      // issuance; reporting to ZATCA happens later from the worker, within 24
+      // hours. The two regimes are mutually exclusive by country, so this is an
+      // `else`: an Egyptian tenant never reaches it and its path is unchanged.
+      //
+      // ALWAYS a simplified (B2C) invoice. A standard (B2B) invoice must be
+      // CLEARED by ZATCA before it is issued and needs a Saudi buyer block no
+      // surface captures yet; `input.buyer` is ETA's receiver shape and is not
+      // offered to Saudi tills (the B2B form is gated on ETA activation), so it
+      // is not consulted here. See the design spec, Q2.
+      await enqueueAndFinalizeSimplifiedInvoice({ tenantId: ctx.tenantId }, placed.orderId);
     }
   } catch (err) {
     // Identifiers, not a bare message: this is the ONLY trace a failure here

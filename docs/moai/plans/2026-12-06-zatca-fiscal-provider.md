@@ -78,13 +78,13 @@ unchanged.
 
 - `zatca/config.ts`: `resolveZatcaConfig` (unit resolution order, secret
   thunks), `zatca/secrets.ts` (AES-256-GCM envelope with tenant/unit/column
-  AAD + `env://` refs).
-- `zatca/enqueue.ts`: `isZatcaEnabled`, `enqueueZatcaDocument`,
+  AAD).
+- `zatca/zatca-enqueue.ts`: `isZatcaEnabled`, `enqueueZatcaDocument`,
   `enqueueCorrectedZatcaDocument`.
-- `zatca/finalize.ts`: `finalizeZatcaSubmission` (unit row lock → ICV/PIH →
+- `zatca/zatca-finalize.ts`: `finalizeZatcaSubmission` (unit row lock → ICV/PIH →
   build → sign → QR → store → advance head), `enqueueAndFinalizeSimplifiedInvoice`,
   `reconcileMissingZatcaInvoices`.
-- `zatca/worker.ts`: `drainZatcaSubmissions` (claim with lease, submit,
+- `zatca/zatca-worker.ts`: `drainZatcaSubmissions` (claim with lease, submit,
   settle, backoff, 20 h alert); `src/app/api/fiscal/worker/route.ts` calls it.
 - Hooks: `record-sale.ts` (SA branch after commit), `refund.ts` (SA branch in
   the refund transaction).

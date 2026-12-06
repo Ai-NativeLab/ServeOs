@@ -3,7 +3,7 @@
 **Date:** 2026-12-06 · **Issue:** #221 · **Branch:** `feat/221-zatca-fiscal-provider`
 **PRD:** [`docs/prds/prd-high-zatca-einvoicing.md`](../../prds/prd-high-zatca-einvoicing.md) (PRD-003, deadline 2027-02-01)
 **Plan:** [`docs/moai/plans/2026-12-06-zatca-fiscal-provider.md`](../plans/2026-12-06-zatca-fiscal-provider.md)
-**Status:** Design + Stage 2 core in progress. Not legal or tax advice.
+**Status:** Design complete; plan Stages 1–4 implemented (see §16). Not legal or tax advice.
 
 ## 0. How to read this document
 
@@ -257,9 +257,13 @@ row lock suffices — unlike ETA's first-receipt case that needed an advisory
 lock), read `last_icv`/`last_invoice_hash`, build → hash → sign, write the
 submission row and the new chain head in the same transaction. Two concurrent
 sales on one unit serialise on the row lock; a rollback releases both the
-counter and the head together, so there is no gap and no reuse. Lock order:
-tenant advisory lock (taken by `recordAuditEvent`) is never held here; the
-unit row lock is the only lock.
+counter and the head together, so there is no gap and no reuse. Lock order,
+fixed everywhere in the ZATCA code: submission row → unit row → tenant
+advisory lock (the last taken by `recordAuditEvent` for the
+`zatca.document.issued` event). No ZATCA code path takes them in another
+order, and the refund transaction — which holds the tenant advisory lock when
+it queues a credit note — only *inserts* a new submission row and never waits
+on an existing one.
 
 ### 5.2 Hash
 
@@ -489,9 +493,10 @@ the *mechanism* changes:
   **AAD = `<tenantId>|<egsUnitId>|<column>`** so a ciphertext copied to
   another tenant's or unit's row fails to decrypt (the same cross-tenant
   guarantee ETA's namespace check gives).
-- `env://ZATCA_<SLUG>__<NAME>` references are *also* accepted (same resolver
-  rules as ETA), so a tenant whose key is provisioned out-of-band or in an HSM
-  later needs no schema change.
+- An `env://ZATCA_<SLUG>__<NAME>` reference form (ETA's, for a key provisioned
+  out-of-band or held in an HSM) is a compatible later addition — the column
+  already holds an opaque reference — but is **not implemented**; only sealed
+  envelopes are read today.
 - Decryption is a thunk resolved only at signing/submit time, exactly as
   `EtaConfig.erp.clientSecret` is; nothing is logged; `redactedErrorSummary`
   is reused for error text; the read models and the POS/token surfaces never
@@ -510,7 +515,9 @@ the *mechanism* changes:
 `seller_id`, `address_json` (street, additional street, building number,
 district, city, postal code, country — Arabic and optional English),
 `environment` (`sandbox|simulation|production`), `activation_status`
-(`not_configured|pending|active|suspended`), `default_egs_unit_id`.
+(`not_configured|pending|active|suspended`), `default_egs_unit_id`,
+`activated_at` (the reconciliation sweep only invoices sales placed after it —
+a sale rung before onboarding is never retroactively invoiced).
 
 `zatca_egs_units` — one per document sequence: `name`, `branch_id?`,
 `pos_device_id?`, `egs_serial`, `invoice_types` (`0100`), `signing_location`
@@ -567,16 +574,23 @@ rendering is not designed here.
 | Provider contract | `FiscalProvider` (`provider.ts`) | **Reused.** `ZatcaFiscalProvider implements FiscalProvider<ZatcaConfig>` |
 | Provider selection | `resolveFiscalProvider` (`index.ts`): EG → ETA, else no-op | **Changed:** SA → ZATCA. The ETA worker calls a new `resolveEtaFiscalProvider` that keeps the old EG/no-op behaviour exactly |
 | Neutral document | `FiscalDocument`, `FiscalDocLine`, `FiscalTaxAmount` | **Reused** as the money split handed to the UBL writer. ETA-only line fields are filled with stated placeholders (below) |
-| Inputs | `FiscalSaleInput`, `FiscalRefundInput`, `FiscalInvoiceInput` | **Reused** (`taxCodes: []`; `previousUuid` carries the PIH; `deviceSerial` the EGS serial) |
+| Inputs | `FiscalSaleInput`, `FiscalRefundInput`, `FiscalInvoiceInput` | **Reused** for the money split (`taxCodes: []`; the ETA chain fields `previousUuid`/`deviceSerial` are passed empty — ZATCA's counter and previous hash are supplied at stamping time by `zatca-finalize`, under the unit lock). `buildInvoice` throws: B2B is deferred |
 | Finalized document | `FinalizedFiscalDocument {docType, wire, uuid, qrUrl}` | **Reused:** `wire = {xml, invoiceHash, icv, pih, invoiceNumber}`, `uuid` = UBL UUID, `qrUrl` = QR base64 (a payload, not a URL — field name is ETA's) |
 | Submit result | `FiscalSubmitResult` | **Reused:** `accepted`/`rejected`; `responseJson` carries ZATCA's body incl. `clearedInvoice` |
 | `poll` / `lookupReceipt` | ETA async verdicts | `poll` throws (ZATCA answers synchronously); `lookupReceipt` omitted (optional) |
 | Money helpers | `decimal.ts` | **Reused** unchanged |
 | Errors | `FiscalDocumentError` (permanent, data), `EtaConfigError`, `EtaTransportError` | `FiscalDocumentError` **reused** as the base of ZATCA document errors; new `ZatcaConfigError` / `ZatcaTransportError` with the same three-family meaning |
 | Effects | `recordFiscalAudit`, `notifyFiscalFailure` (`effects.ts`) | `notifyFiscalFailure` **reused**; audit uses `recordAuditEvent` with `entityType: "zatca_submission"` and `zatca.*` actions (ETA's helper hard-codes `eta_submission`) |
-| Enqueue | `enqueueFiscalDocument`, `isFiscalEnabled` (EG-only) | **New** `zatca/enqueue.ts` (`isZatcaEnabled`, `enqueueZatcaDocument`). `isFiscalEnabled` is **not** widened — six UI gates read it as "ETA active" |
-| Finalize | `finalizeSubmissionRow`, `enqueueAndFinalizeReceipt`, `reconcileMissingReceipts` | **New** `zatca/finalize.ts` with the same three roles |
-| Worker | `drainEtaSubmissions` | **New** `zatca/worker.ts` `drainZatcaSubmissions`; **route changed** to call both and return `{fiscal, zatca}` |
+| Enqueue | `enqueueFiscalDocument`, `isFiscalEnabled` (EG-only) | **New** `zatca/zatca-enqueue.ts` (`isZatcaEnabled`, `enqueueZatcaDocument`, `enqueueCorrectedZatcaDocument`). `isFiscalEnabled` is **not** widened — several UI gates read it as "ETA active" |
+| Finalize | `finalizeSubmissionRow`, `enqueueAndFinalizeReceipt`, `reconcileMissingReceipts` | **New** `zatca/zatca-finalize.ts` with the same three roles |
+| Worker | `drainEtaSubmissions` | **New** `zatca/zatca-worker.ts` `drainZatcaSubmissions`; **route changed** to call both and return `{fiscal, zatca}` |
+
+(The three files carry a `zatca-` prefix inside their own folder because the
+audit coverage guardrail keys its allowlist on file basename; a second
+`worker.ts` would have inherited the ETA worker's exemptions.)
+
+| Piece | Existing | ZATCA |
+|---|---|---|
 | Sale hook | `recordSale` post-commit try/catch | **Changed:** adds the Saudi branch beside the Egyptian one |
 | Refund hook | `issueRefund` in-transaction enqueue | **Changed:** adds the Saudi branch |
 | Tables | `eta_*`, `product_tax_codes` | **New** `zatca_*` (§9.2); `eta_*` untouched |
@@ -649,7 +663,7 @@ Three families, same contract as `FiscalProvider`'s FAILURE TAXONOMY:
 | Family | Examples | Worker behaviour |
 |---|---|---|
 | `FiscalDocumentError` (permanent, data) | delivery fee present, VAT disabled, totals don't reconcile, QR overflow | `failed`, no retry, owner alert "fix data" — **raised before signing, so no ICV is consumed** |
-| `ZatcaConfigError` (permanent, setup) | no active unit, key undecryptable, `401` from ZATCA | `failed`, no retry, owner alert "finish/repair ZATCA setup"; on `401` the unit is `suspended` |
+| `ZatcaConfigError` (permanent, setup) | no active unit, key undecryptable, `401` from ZATCA | `failed`, no retry, owner alert "finish/repair ZATCA setup". A signed row keeps its counter, hash and XML intact for a later resend. **Not built yet:** suspending the unit on `401`, and the owner action that re-queues `failed` rows once setup is repaired (Stage 6) — until then such rows stay `failed` |
 | `ZatcaTransportError` (retryable) | network, timeout, `5xx`, `429`, malformed body | same payload, same UUID/ICV/hash, exponential backoff (30 s × 2ⁿ, capped at 30 min). **Never terminalised** for a signed document — a signed document is in the chain and must reach ZATCA (§5.1). Owner alerted once when it is 20 h old |
 
 ZATCA verdicts:
@@ -736,12 +750,16 @@ required here.
 | U20 | No solution-provider registration is needed (Q10) | PRD-cited, not re-read |
 | U21 | `line_void`/`order_void` are strictly pre-issuance (Q7) | Schema read, not an audit |
 | U22 | Wave 25 threshold/date (PRD) | Third-party source in the PRD; not re-verified |
+| U23 | `Clearance-Status` header value: `0` on a reporting call, `1` on a clearance call | The header is required on both [API]; the documents list both values without saying which call takes which |
+| U24 | An empty `cac:AccountingCustomerParty` is acceptable on a walk-in simplified invoice | The only official simplified sample names a buyer |
+| U25 | A net unit price written to six decimals (when net ÷ quantity does not terminate) passes the price × quantity checks | Not exercised by any sample |
+| U26 | Per-line VAT (KSA-11) may be a largest-remainder share of the document VAT rather than each line's own rate × net | [XML §10] fixes BT-110 at document level; the line rule was not found |
 
 ---
 
 ## 15. Testing strategy
 
-- **Official vectors** (`zatca/__fixtures__/official/`): hash ×5, certificate
+- **Official vectors** (read from `docs/references/zatca/api-samples/`, one copy): hash ×5, certificate
   digest ×5, signed-properties digest ×5, signature verify ×1, QR decode ×5,
   genesis PIH.
 - **Round trip:** every generated document is re-parsed and re-hashed by the
@@ -756,3 +774,24 @@ required here.
   hash); idempotent enqueue; reject → corrected row.
 - **Provider/worker:** fake transport returning each documented status.
 - **Regression:** the whole existing suite, ETA included, stays green.
+
+---
+
+## 16. Implementation status (2026-12-06)
+
+| Plan stage | State |
+|---|---|
+| 0 — spec, plan, primary sources | Done |
+| 1 — pure library (`xml`, `hash`, `sign`, `qr`, `chain`, `ubl`, `stamp`) | Done; official vectors reproduced (§2) |
+| 2 — schema, migration `0056`, RLS | Done |
+| 3 — order mapping, transport, provider | Done; the HTTP transport has only ever been called against a recording `fetch` |
+| 4 — enqueue, finalize, worker, sale/refund hooks, route | Done for simplified invoices and simplified credit notes |
+| 5 — onboarding (CSR, CSIDs, compliance checks, config service) | **Not started.** No screen or service can create a tenant registration or an EGS unit yet; tests insert them directly |
+| 6 — dashboard, receipts, storefront, POS gating | **Not started.** The QR payload is stored (`zatca_submissions.qr_payload`) but nothing renders it |
+| 7 — standard invoices / clearance UI | Not started (provider path exists and is tested against a fake) |
+| 8 — readiness and launch gates | Not started |
+| 9 — offline issuance | Not started |
+
+Consequence worth stating plainly: **no Saudi tenant can use this yet.** With no
+onboarding there is no way to obtain a certificate, and without a certificate
+nothing is signed. What exists is the engine and its tests.
