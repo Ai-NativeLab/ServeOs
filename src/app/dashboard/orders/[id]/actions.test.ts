@@ -9,7 +9,7 @@ import { createCategory, createProduct, updateProduct } from "@/server/catalog/s
 import { placeOrder, transitionStatus, getOrder } from "@/server/ordering/service";
 import { upsertOfflineMethod } from "@/server/payments/offline/methods";
 import { listOrderNotes } from "@/server/ordering/notes";
-import { transitionOrderAction, addOrderNoteAction } from "./actions";
+import { transitionOrderAction, addOrderNoteAction, assignOrderAction } from "./actions";
 
 // #187 C5 regression pin: the server-side #165 gate is tested elsewhere — THIS
 // file pins that the ACTION converts the domain throw into `{error}` for
@@ -97,5 +97,29 @@ describe("addOrderNoteAction (G7)", () => {
     empty.set("body", "   ");
     expect(await addOrderNoteAction(res.orderId, empty)).toEqual({ error: expect.stringMatching(/write the note/i) });
     expect(await listOrderNotes(tenantId, res.orderId)).toHaveLength(1);
+  });
+});
+
+describe("assignOrderAction (G7)", () => {
+  it("assigns to the chosen staff member, unassigns on the empty choice, and refuses a stranger as {error}", async () => {
+    const { tenantId, branchId, productId } = await seed("assign-act");
+    const { seedStaffUser } = await import("@/server/ordering/test-helpers");
+    const staffId = await seedStaffUser(tenantId, "staff", "Sami");
+    currentMockUser = { tenantId, user: { id: staffId }, roleKeys: ["staff"] };
+    const res = await placeOrder(tenantId, {
+      branchId, fulfillmentType: "pickup", customerName: "T", customerPhone: "01012345678",
+      lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+    });
+    const form = (v: string) => { const f = new FormData(); f.set("assignee", v); return f; };
+
+    expect(await assignOrderAction(res.orderId, form(staffId))).toBeUndefined();
+    expect((await getOrder(tenantId, res.orderId)).assignedUserId).toBe(staffId);
+
+    expect(await assignOrderAction(res.orderId, form("00000000-0000-4000-8000-000000000000")))
+      .toEqual({ error: expect.stringMatching(/can't be assigned/i) });
+    expect((await getOrder(tenantId, res.orderId)).assignedUserId).toBe(staffId);
+
+    expect(await assignOrderAction(res.orderId, form(""))).toBeUndefined();
+    expect((await getOrder(tenantId, res.orderId)).assignedUserId).toBeNull();
   });
 });

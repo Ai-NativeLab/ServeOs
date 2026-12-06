@@ -190,3 +190,14 @@ export class OrderNoteInvalidError extends DomainError {
     }
   }
 }
+
+/** G7 assignment: the chosen assignee is not an active order-handling user of this tenant. */
+export class OrderAssigneeInvalidError extends DomainError {
+  readonly code = "order_assignee_invalid";
+  constructor() { super("Order assignee is not an active staff member of this tenant"); this.name = "OrderAssigneeInvalidError"; }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "لا يمكن إسناد الطلب إلى هذا المستخدم — اختر أحد أعضاء الفريق النشطين"
+      : "This order can't be assigned to that user — pick an active team member";
+  }
+}

@@ -23,6 +23,8 @@ import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
 import { listOrderNotes } from "@/server/ordering/notes";
+import { listAssignableStaff } from "@/server/ordering/assignment";
+import { assignOrderAction } from "./actions";
 import { OrderNotes } from "./OrderNotes";
 
 const STATUS_LABEL: Record<string, string> = {
@@ -43,6 +45,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const tenant = await getTenantById(tenantId);
   const timezone = tenant?.timezone ?? "Africa/Cairo";
   const notes = await listOrderNotes(tenantId, id);
+  const staff = await listAssignableStaff(tenantId);
+  // An assignee who has since been deactivated is no longer in `staff`, but the
+  // order still says who had it — keep them visible as the current choice.
+  const assigneeGone = order.assignedUserId !== null && !staff.some((s) => s.id === order.assignedUserId);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
   // order is never stuck.
@@ -265,6 +271,23 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       )}
 
       {canInvoice && <B2bInvoiceForm orderId={id} />}
+
+      <Card className="p-5 mb-4">
+        <h2 className="eyebrow text-primary mb-3">Assigned to</h2>
+        <ToastForm action={assignOrderAction.bind(null, id)} successMessage="Assignment updated" className="flex flex-wrap items-center gap-2">
+          <select
+            name="assignee" defaultValue={assigneeGone ? "" : order.assignedUserId ?? ""} aria-label="Assigned to"
+            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-ink min-w-48"
+          >
+            <option value="">Unassigned</option>
+            {staff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.id === ctx.user.id ? " (you)" : ""}</option>)}
+          </select>
+          <SubmitButton variant="outline" size="sm">Save</SubmitButton>
+          {assigneeGone && (
+            <span className="text-xs text-muted-foreground">Currently held by a team member who is no longer active.</span>
+          )}
+        </ToastForm>
+      </Card>
 
       <OrderNotes
         orderId={id}

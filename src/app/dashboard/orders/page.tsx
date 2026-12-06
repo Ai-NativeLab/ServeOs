@@ -5,6 +5,7 @@ import {
   searchOrders, parseOrderSearchParams, orderSearchQueryString, ORDER_VIEWS, type OrderView,
 } from "@/server/ordering/search";
 import { listBranches } from "@/server/branches/service";
+import { listAssignableStaff } from "@/server/ordering/assignment";
 import { tenantRealtimeConfig } from "@/server/realtime/token";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { cn } from "@/lib/utils";
@@ -38,10 +39,11 @@ export default async function OrdersPage({
   const rawCursor = Array.isArray(sp.cursor) ? sp.cursor[0] : sp.cursor;
   const timezone = tenant?.timezone ?? "Africa/Cairo";
 
-  const [page, pending, branches] = await Promise.all([
+  const [page, pending, branches, staff] = await Promise.all([
     searchOrders(tenantId, filters, { cursor: rawCursor, timezone }),
     pendingOrderCount(tenantId),
     listBranches(tenantId),
+    listAssignableStaff(tenantId),
   ]);
 
   const view = activeView(filters.statuses);
@@ -83,7 +85,7 @@ export default async function OrdersPage({
           ))}
         </nav>
 
-        <OrderFilters filters={filters} branches={branches.map((b) => ({ id: b.id, name: b.name }))} staff={[]} />
+        <OrderFilters filters={filters} branches={branches.map((b) => ({ id: b.id, name: b.name }))} staff={staff} />
 
         <OrdersTable
           rows={page.rows}
