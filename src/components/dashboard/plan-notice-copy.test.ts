@@ -28,7 +28,7 @@ describe("planNoticeCopy", () => {
     expect(warning.title).toMatch(/165 of 200 orders/);
     expect(grace.body).toMatch(/220/);
     expect(exceeded.tone).toBe("critical");
-    expect(exceeded.body).toMatch(/can't add products, branches or staff/);
+    expect(exceeded.body).toMatch(/can't add products or branches/);
     expect(exceeded.body).toMatch(/Customers can still order/);
     for (const c of [warning, grace, exceeded]) expect(c.cta).toBe("Upgrade plan");
   });

@@ -4,10 +4,10 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { usageCounters } from "@/server/subscription/schema";
 import { notifications } from "@/server/notifications/schema";
-import { getUsage, incrementUsage, QuotaExceededError } from "@/server/entitlements";
+import { getUsage, incrementUsage, usagePeriodStart, QuotaExceededError } from "@/server/entitlements";
 import { createBranch } from "@/server/branches/service";
 import { createCategory, createProduct } from "@/server/catalog/service";
-import { createStaff } from "@/server/auth/staff";
+import { createStaff, deactivateStaff } from "@/server/auth/staff";
 import { seedPosContext } from "@/server/pos/test-helpers";
 import { placeOrder } from "./service";
 
@@ -51,7 +51,7 @@ describe("the monthly order cap", () => {
       .resolves.toMatchObject({ nameEn: "Calzone" });
   });
 
-  it("stops the merchant adding products, branches and staff once the grace band is used up", async () => {
+  it("stops the merchant adding products and branches once the grace band is used up", async () => {
     const { tenantId } = await seedPosContext("owner");
     const { id: categoryId } = await createCategory(tenantId, { nameEn: "Extra", nameAr: "إضافي" });
     await incrementUsage(tenantId, "orders", GRACE_LIMIT);
@@ -59,7 +59,6 @@ describe("the monthly order cap", () => {
     const refusals = await Promise.allSettled([
       createProduct(tenantId, { categoryId, nameEn: "Calzone", nameAr: "كالزوني", basePrice: "90" }),
       createBranch(tenantId, { name: "Second" }),
-      createStaff(tenantId, { name: "Nour", email: "nour@cap.test", password: "pass1234", roleKey: "staff" }),
     ]);
 
     for (const r of refusals) {
@@ -70,9 +69,24 @@ describe("the monthly order cap", () => {
     }
   });
 
+  // Staff are how the merchant serves the orders it already has. Replacing
+  // someone who left must never wait for next month, and nothing in the data
+  // tells a replacement from a new hire — so staffing is governed by the plan's
+  // staff limit alone, not by the order cap.
+  it("still lets the merchant replace a departed staff member past the order cap", async () => {
+    const { tenantId } = await seedPosContext("owner");
+    const leaver = await createStaff(tenantId, { name: "Leaver", email: "leaver@cap.test", password: "pass1234", roleKey: "staff" });
+    await incrementUsage(tenantId, "orders", GRACE_LIMIT + 50);
+    await deactivateStaff(tenantId, leaver.id);
+
+    await expect(createStaff(tenantId, { name: "Replacement", email: "new@cap.test", password: "pass1234", roleKey: "staff" }))
+      .resolves.toMatchObject({ name: "Replacement" });
+  });
+
   it("lifts the restriction when a new month starts", async () => {
     const { tenantId } = await seedPosContext("owner");
-    const lastMonth = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+    // Any instant in the tenant's previous month keys last month's counter.
+    const lastMonth = usagePeriodStart("Africa/Cairo", new Date(usagePeriodStart("Africa/Cairo").getTime() - 86_400_000));
     await db.insert(usageCounters).values({ tenantId, metric: "orders", periodStart: lastMonth, count: GRACE_LIMIT + 1 });
     await expect(createBranch(tenantId, { name: "Second" })).resolves.toMatchObject({ name: "Second" });
   });

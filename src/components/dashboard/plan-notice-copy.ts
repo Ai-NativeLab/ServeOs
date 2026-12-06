@@ -10,7 +10,7 @@ const NOUN = { orders: "orders", messages: "WhatsApp messages" } as const;
 /** What stops once a cap and its grace band are used up — the merchant-side
  *  consequence. Shoppers are never refused (see ordering/service.ts). */
 const CONSEQUENCE = {
-  orders: "you can't add products, branches or staff until next month or until you upgrade. Customers can still order.",
+  orders: "you can't add products or branches until next month or until you upgrade. Customers can still order.",
   messages: "order-status messages stop and new WhatsApp chats get a link to your online store instead of the ordering bot.",
 } as const;
 

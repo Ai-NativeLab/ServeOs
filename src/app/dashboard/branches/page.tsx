@@ -3,6 +3,7 @@ import { MapPin, Phone, ChevronRight } from "lucide-react";
 import { requireMenuPermission } from "../menu-permission";
 import { listBranches } from "@/server/branches/service";
 import { createBranchAction } from "./actions";
+import { InlineErrorForm } from "@/components/dashboard/InlineErrorForm";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
@@ -56,7 +57,7 @@ export default async function BranchesPage() {
 
       <Card className="p-5 max-w-2xl">
         <h2 className="eyebrow text-primary mb-3">Add branch</h2>
-        <form action={createBranchAction} className="grid gap-4">
+        <InlineErrorForm action={createBranchAction} className="grid gap-4">
           <div className="grid md:grid-cols-3 gap-4">
             <div className="grid gap-1.5">
               <Label htmlFor="name">Name</Label>
@@ -72,7 +73,7 @@ export default async function BranchesPage() {
             </div>
           </div>
           <div><SubmitButton>Create branch</SubmitButton></div>
-        </form>
+        </InlineErrorForm>
       </Card>
     </>
   );
