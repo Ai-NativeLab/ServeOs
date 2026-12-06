@@ -9,7 +9,7 @@ import { etaSubmissions } from "@/server/fiscal/schema";
 import { activateFiscal, seedPosContext, openShiftForCtx } from "@/server/pos/test-helpers";
 import { recordSale } from "@/server/pos/record-sale";
 import { issueRefund, type RefundActor } from "@/server/pos/refund";
-import { setVatEnabled } from "@/server/tenancy/settings";
+import { setServiceChargeRate, setVatEnabled } from "@/server/tenancy/settings";
 import { zatcaEgsUnits, zatcaSubmissions, zatcaTenantConfig } from "./schema";
 import {
   enqueueCorrectedZatcaDocument, enqueueZatcaDocument, isZatcaEnabled, requeueZatcaSubmission, wakeWaitingZatcaSubmissions,
@@ -535,6 +535,25 @@ describe("drainZatcaSubmissions", () => {
     expect(row.signedXml).toContain('<cbc:TaxInclusiveAmount currencyID="SAR">1.73</cbc:TaxInclusiveAmount>');
     expect(row.signedXml).toContain('<cbc:PayableRoundingAmount currencyID="SAR">-0.01</cbc:PayableRoundingAmount>');
     expect(row.signedXml).toContain('<cbc:PayableAmount currencyID="SAR">1.72</cbc:PayableAmount>');
+  });
+
+  it("issues the invoice for an older till's sale that is two cents apart — service charge and VAT both rounded", async () => {
+    const pos = await seedSaudiPos();
+    await setServiceChargeRate(pos.tenantId, 10);
+    await updateProduct(pos.tenantId, pos.productId, { basePrice: "40.15" });
+    // Old till: charge 4.01, VAT 6.62, total 50.78 (the server would now say 50.80).
+    await recordSale(pos.ctx, {
+      clientOrderId: "older-till-two-steps", lines: [{ productId: pos.productId, quantity: 1, selectedOptionIds: [] }],
+      expectedTotal: 50.78, payments: [{ clientPaymentId: "older-till-two-steps-p", method: "cash", amount: 50.78, tenderedAmount: 50.78 }],
+      replay: { occurredAt: new Date(Date.now() - 60_000), lineSnapshots: [{ productId: pos.productId, productNameEn: "Margherita", productNameAr: "مارجريتا", unitPrice: 40.15, quantity: 1, lineTotal: 40.15 }] },
+    });
+    const [row] = await rowsOf(pos.tenantId);
+    expect(row).toMatchObject({ status: "pending", problemCode: null, icv: 1 });
+    // The stored charge is its own line, so the rule's VAT on 44.16 is the 6.62 that was paid: no rounding amount at all.
+    expect(row.signedXml).toContain('<cbc:TaxExclusiveAmount currencyID="SAR">44.16</cbc:TaxExclusiveAmount>');
+    expect(row.signedXml).toContain('<cbc:TaxInclusiveAmount currencyID="SAR">50.78</cbc:TaxInclusiveAmount>');
+    expect(row.signedXml).toContain('<cbc:PayableAmount currencyID="SAR">50.78</cbc:PayableAmount>');
+    expect(row.signedXml).not.toContain("PayableRoundingAmount");
   });
 
   it("credits such a sale for what was paid, and the credit note is issued, not refused", async () => {

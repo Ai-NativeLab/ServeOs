@@ -392,6 +392,50 @@ describe("recordSale — replay from a till that still rounds the old way", () =
     expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.rounding_accepted"]);
   });
 
+  it("keeps the till's figures when the service charge and the VAT each round a cent apart — two steps, two cents", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await setServiceChargeRate(s.tenantId, 10);
+    await updateProduct(s.tenantId, s.productId, { basePrice: "40.15" });
+    // Old till: charge 4.01, VAT 6.62, total 50.78. Server now: 4.02, 6.63, 50.80.
+    const res = await replayOf(s, 40.15, 50.78, "old-rounding-two-steps");
+
+    expect(res.total).toBe(50.78);
+    expect(res.paymentStatus).toBe("paid");
+    expect(await orderOf(s.tenantId, res.orderId)).toMatchObject({
+      total: "50.78", serviceChargeAmount: "4.01", vatAmount: "6.62", subtotal: "40.15", paymentStatus: "paid",
+    });
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.rounding_accepted"]);
+    const [event] = await withTenant(s.tenantId, (tx) => tx.select().from(auditEvents)
+      .where(and(eq(auditEvents.entityId, res.orderId), eq(auditEvents.action, "pos.replay.rounding_accepted"))));
+    expect(event.metadata).toMatchObject({ tillTotal: "50.78", serverTotal: "50.80" });
+  });
+
+  it("does not accept a two-cent difference that the old rounding does not explain", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await setServiceChargeRate(s.tenantId, 10);
+    // 100.00 + 10.00 + 16.50 is 126.50 in both arithmetics; 126.48 is not a rounding artefact.
+    const res = await replayOf(s, 100, 126.48, "not-rounding-two-cents");
+    expect(res.total).toBe(126.5);
+    expect(res.paymentStatus).toBe("partially_paid");
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.price_drift"]);
+  });
+
+  it("does not accept two cents when only VAT is charged — one rounding step never explains it", async () => {
+    const s = await seedPosContext("owner");
+    await openShiftForCtx(s.ctx);
+    await setVatRate(s.tenantId, 15);
+    await updateProduct(s.tenantId, s.productId, { basePrice: "1.5" });
+    // The old till would have said 1.72; 1.71 is two cents under the server's 1.73.
+    const res = await replayOf(s, 1.5, 1.71, "not-rounding-vat-only");
+    expect(res.total).toBe(1.73);
+    expect(res.paymentStatus).toBe("partially_paid");
+    expect(await eventsOf(s.tenantId, res.orderId)).toEqual(["pos.replay.price_drift"]);
+  });
+
   it("refunds such a sale in full against the stored figures", async () => {
     const s = await seedPosContext("owner");
     await openShiftForCtx(s.ctx);

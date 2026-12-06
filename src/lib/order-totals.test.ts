@@ -215,8 +215,8 @@ describe("computeOrderTotalsAsOlderTills — the arithmetic tills built before t
     // 15% VAT on top of a 10% service charge, subtotal 40.15: the charge is
     // 4.015 (old 4.01, now 4.02) and the VAT on 44.16 / 44.17 lands either side
     // of a cent. Rare — about 3% of the subtotals on which the two disagree at
-    // these rates — and OUTSIDE the one-cent tolerance `placeOrder` accepts on
-    // replay, so such a sale is still reported as price drift.
+    // these rates. `placeOrder` accepts it on replay too: one cent per rounding
+    // step, and only when the till's total is exactly this arithmetic's.
     const pricing: CheckoutPricing = { vatEnabled: true, vatRate: 15, pricesIncludeVat: false, serviceChargeRate: 10 };
     expect(computeOrderTotalsAsOlderTills(pricing, 40.15, 0)).toMatchObject({ serviceChargeAmount: 4.01, vatAmount: 6.62, total: 50.78 });
     expect(computeOrderTotals(pricing, 40.15, 0)).toMatchObject({ serviceChargeAmount: 4.02, vatAmount: 6.63, total: 50.8 });
