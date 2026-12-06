@@ -30,7 +30,6 @@ self.addEventListener("push", (event) => {
       body: typeof data.body === "string" ? data.body : "",
       // One notification per order: a repeat replaces, never stacks.
       tag: typeof data.tag === "string" && data.tag ? data.tag : "new-order",
-      renotify: true,
       icon: "/icons/icon-192.png",
       badge: "/icons/icon-192.png",
       data: { url: typeof data.url === "string" && data.url ? data.url : ORDERS_URL },
@@ -49,24 +48,28 @@ function targetUrl(raw) {
   return new URL(ORDERS_URL, self.location.origin).href;
 }
 
+// The tab worth focusing: the orders list, or this very order. Exact paths on
+// purpose — a tab on any other page (a half-edited product, another order being
+// worked) is left exactly where it is, and is NEVER navigated from here.
+function showsOrder(client, url) {
+  try {
+    const at = new URL(client.url);
+    const target = new URL(url);
+    if (at.origin !== target.origin) return false;
+    const path = at.pathname.replace(/\/+$/, "");
+    return path === ORDERS_URL || path === target.pathname.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}
+
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = targetUrl(event.notification.data && event.notification.data.url);
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (clients) => {
-      // Reuse a dashboard tab that is already open rather than piling up tabs.
-      const dashboard = clients.find((c) => {
-        try {
-          return new URL(c.url).pathname.startsWith("/dashboard");
-        } catch {
-          return false;
-        }
-      });
-      if (dashboard) {
-        if (dashboard.navigate) await dashboard.navigate(url).catch(() => {});
-        return dashboard.focus();
-      }
-      return self.clients.openWindow(url);
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      const open = clients.find((c) => showsOrder(c, url));
+      return open ? open.focus() : self.clients.openWindow(url);
     }),
   );
 });

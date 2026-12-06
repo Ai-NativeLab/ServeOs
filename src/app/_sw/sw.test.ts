@@ -41,12 +41,14 @@ const pushData = (payload: unknown) => ({ json: () => payload, text: () => JSON.
 describe("service worker — push", () => {
   it("shows the order notification the server sent", async () => {
     const sw = loadWorker();
-    await sw.dispatch("push", { data: pushData({ title: "New order #7", body: "Ahmed · Delivery · 230.00", url: "/dashboard/orders/abc", tag: "order-abc" }) });
+    await sw.dispatch("push", { data: pushData({ title: "New order #7", body: "Delivery · 230.00", url: "/dashboard/orders/abc", tag: "order-abc" }) });
     expect(sw.shown).toHaveLength(1);
     expect(sw.shown[0].title).toBe("New order #7");
     expect(sw.shown[0].options).toMatchObject({
-      body: "Ahmed · Delivery · 230.00", tag: "order-abc", data: { url: "/dashboard/orders/abc" },
+      body: "Delivery · 230.00", tag: "order-abc", data: { url: "/dashboard/orders/abc" },
     });
+    // A repeat for the same order replaces quietly; it does not buzz again.
+    expect(sw.shown[0].options).not.toHaveProperty("renotify");
   });
 
   it("still shows something when the payload is missing or unreadable", async () => {
@@ -60,36 +62,61 @@ describe("service worker — push", () => {
 });
 
 describe("service worker — notification click", () => {
+  const ORIGIN = "https://roma.serveos.tech";
   const click = (url: unknown) => {
     let closed = false;
     return { event: { notification: { data: { url }, close: () => { closed = true; } } }, wasClosed: () => closed };
   };
+  /** A tab that records what was done to it. `navigate` exists, as it does on
+   *  a real WindowClient, precisely so a test can prove it is never called. */
+  function tab(path: string, calls: string[]): Client {
+    return {
+      url: `${ORIGIN}${path}`,
+      focus: async () => { calls.push(`focus:${path}`); },
+      navigate: async (url) => { calls.push(`navigate:${url}`); },
+    };
+  }
 
-  it("closes the notification and opens the order when no dashboard tab exists", async () => {
+  it("closes the notification and opens the order in a new window when no orders tab is open", async () => {
     const sw = loadWorker([]);
     const c = click("/dashboard/orders/abc");
     await sw.dispatch("notificationclick", c.event);
     expect(c.wasClosed()).toBe(true);
-    expect(sw.opened).toEqual(["https://roma.serveos.tech/dashboard/orders/abc"]);
+    expect(sw.opened).toEqual([`${ORIGIN}/dashboard/orders/abc`]);
   });
 
-  it("reuses an open dashboard tab instead of opening another", async () => {
+  it("focuses an orders tab that is already open instead of opening another", async () => {
     const calls: string[] = [];
-    const tab: Client = {
-      url: "https://roma.serveos.tech/dashboard/menu",
-      focus: async () => { calls.push("focus"); },
-      navigate: async (url) => { calls.push(`navigate:${url}`); },
-    };
-    const sw = loadWorker([{ url: "https://roma.serveos.tech/", focus: async () => { calls.push("storefront"); } }, tab]);
+    const sw = loadWorker([tab("/", calls), tab("/dashboard/menu", calls), tab("/dashboard/orders", calls)]);
     await sw.dispatch("notificationclick", click("/dashboard/orders/abc").event);
-    expect(calls).toEqual(["navigate:https://roma.serveos.tech/dashboard/orders/abc", "focus"]);
+    expect(calls).toEqual(["focus:/dashboard/orders"]);
     expect(sw.opened).toEqual([]);
+  });
+
+  it("focuses a tab already showing that very order", async () => {
+    const calls: string[] = [];
+    const sw = loadWorker([tab("/dashboard/orders/abc", calls)]);
+    await sw.dispatch("notificationclick", click("/dashboard/orders/abc").event);
+    expect(calls).toEqual(["focus:/dashboard/orders/abc"]);
+    expect(sw.opened).toEqual([]);
+  });
+
+  it("never navigates a tab that is on another page — it opens a new window and leaves that tab alone", async () => {
+    const calls: string[] = [];
+    const sw = loadWorker([
+      tab("/dashboard/menu", calls),           // half-edited product
+      tab("/dashboard/orders/other-order", calls), // someone else's order being worked
+      tab("/dashboard/orders-archive", calls), // not the orders page, despite the prefix
+    ]);
+    await sw.dispatch("notificationclick", click("/dashboard/orders/abc").event);
+    expect(calls).toEqual([]);
+    expect(sw.opened).toEqual([`${ORIGIN}/dashboard/orders/abc`]);
   });
 
   it("never follows a link that leaves the site", async () => {
     const sw = loadWorker([]);
     await sw.dispatch("notificationclick", click("https://evil.example/phish").event);
-    expect(sw.opened).toEqual(["https://roma.serveos.tech/dashboard/orders"]);
+    expect(sw.opened).toEqual([`${ORIGIN}/dashboard/orders`]);
   });
 });
 
