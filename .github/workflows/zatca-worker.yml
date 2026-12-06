@@ -10,8 +10,10 @@
 # gives: the Hobby plan rejects sub-daily crons, so vercel.json keeps a daily
 # safety-net entry and this workflow provides the real cadence.
 #
-# Configuration (repo settings, both required; until they exist every run warns
-# and exits 0 so the schedule never paints the repo red):
+# Configuration (repo settings, both REQUIRED). A run without them FAILS, loudly:
+# a schedule that skips silently looks healthy while no tax invoice is being
+# reported, which is the one outcome this workflow exists to prevent. (Until a
+# Saudi tenant is live the workflow can be disabled in the Actions tab.)
 #   - variable ZATCA_WORKER_URL: the production route, e.g.
 #       https://<production-host>/api/fiscal/zatca-worker
 #   - secret CRON_SECRET: the same bearer the other workers use
@@ -47,12 +49,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${ZATCA_WORKER_URL:-}" ]; then
-            echo "::warning::repo variable ZATCA_WORKER_URL is not set; skipping the ZATCA drain"
-            exit 0
+            echo "::error::repo variable ZATCA_WORKER_URL is not set — the ZATCA drain did NOT run. Saudi tax invoices are not being reported. Set it to https://<production-host>/api/fiscal/zatca-worker."
+            exit 1
           fi
           if [ -z "${CRON_SECRET:-}" ]; then
-            echo "::warning::repo secret CRON_SECRET is not set; skipping the ZATCA drain"
-            exit 0
+            echo "::error::repo secret CRON_SECRET is not set — the ZATCA drain did NOT run. Saudi tax invoices are not being reported."
+            exit 1
           fi
           # The header is passed via a file descriptor so the secret never
           # appears in the process list or the log (GitHub also masks it).
