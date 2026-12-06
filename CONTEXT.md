@@ -13,13 +13,13 @@
 - **Tenant**: A business (restaurant, retail shop, pharmacy, timber yard) that subscribes to ServeOS. Identified by a unique slug.
 - **Surface**: One of the 5 user-facing applications (Storefront PWA, Merchant Dashboard, Admin Console, Marketing Site, Desktop POS).
 - **Vertical**: The type of business a tenant operates — restaurant, retail, pharmacy, or timber. Each vertical unlocks different capabilities.
-- **Capability**: A feature that is enabled or disabled per vertical (e.g. modifiers for restaurants, variants for retail, prescriptions for pharmacy, cutLists for timber).
+- **Capability**: A feature that is enabled or disabled per vertical (e.g. modifiers and recipes for restaurants, variants for retail, prescription upload for pharmacy, dimensional products and trade accounts for timber).
 
 ## Users & Roles
 
 - **Platform Admin (super admin)**: ServeOS operator. Approves or rejects tenant applications, suspends and reactivates tenants, confirms or rejects subscription invoice payments, and views platform revenue.
 - **Owner**: Tenant business owner — full control over their tenant.
-- **Manager**: Tenant staff with everything an owner has except tenant settings, plan changes, billing and prescription review. Can approve POS discounts and refunds, reconcile drawers, and manage inventory, purchasing and suppliers.
+- **Manager**: Tenant staff with everything an owner has except tenant settings, plan changes, billing, prescription review and fiscal (tax authority) configuration. Can approve POS discounts and refunds, reconcile drawers, and manage inventory, purchasing and suppliers.
 - **Staff**: Tenant employee who sells at the POS, handles orders, views inventory and takes stock counts.
 - **Pharmacist**: Licensed reviewer in a pharmacy tenant: shop-floor permissions plus prescription review, and nothing administrative.
 - **Cashier**: Not a separate role — any staff user signed in at the POS with the right to sell.
@@ -29,7 +29,8 @@
 
 - **Plan**: Subscription tier with resource limits and feature entitlements. Four plans, priced in EGP per month: Free (0), Starter (499), Growth (699), Professional (1099).
 - **Subscription**: A tenant's active plan instance with billing period and status.
-- **Entitlement**: A feature or limit gate derived from the tenant's plan. Limits: branches, staff, products, WhatsApp numbers, orders per month, messages per month. Features: WhatsApp, custom domain, custom theme, advanced analytics, online ordering (and a reservations flag that is off on every plan).
+- **Entitlement**: A feature or limit gate derived from the tenant's plan and enforced by the platform. Enforced limits: branches, products, WhatsApp numbers. Enforced features: online ordering, WhatsApp, advanced analytics.
+- **Plan Flag (not yet enforced)**: A limit or feature recorded on a plan that nothing checks yet, so it does not gate anything today. Limits: staff, orders per month (counted but not checked), messages per month. Features: custom domain, custom theme, and reservations (off on every plan; no reservations feature exists).
 - **Invoice**: A subscription billing record paid manually: the tenant submits payment proof, then a platform admin confirms it (paid) or rejects it (void).
 
 ## Catalog & Products
@@ -48,19 +49,22 @@
 - **Order Channel**: Where the order originated — web (storefront), pos (counter POS), or whatsapp.
 - **Fulfillment Type**: How the order is fulfilled — pickup or delivery.
 - **Order Status**: Lifecycle states — pending → confirmed → preparing → ready → out_for_delivery → completed (or rejected/cancelled).
+- **Payment Method**: How an online order is paid — cash, or a manual transfer method the tenant has enabled (InstaPay, Vodafone Cash, mobile wallet). There is no card payment gateway.
 - **Payment Status**: unpaid, pending_verification (a non-cash online payment awaiting staff confirmation), partially_paid, paid, partially_refunded, refunded.
+- **Payment Confirmation**: A staff member with payment-confirmation rights checks the customer's transfer reference and confirms the payment (paid) or rejects it (the order is cancelled).
 - **Status Token**: A unique opaque token per order used for anonymous order tracking URLs.
 
 ## Point of Sale (POS)
 
 - **Device**: A physical POS terminal (Electron desktop app) paired with a specific tenant and branch.
+- **Offline Sync**: The POS keeps selling without a connection by recording every action locally, then replays the queued events to the server when it reconnects. Each event is applied once.
 - **Pairing Code**: An 8-character, single-use code minted in the dashboard to pair a new POS device. Expires 10 minutes after it is created.
 - **Cashier Session**: A staff user's sign-in on a paired POS device, by email and password. Lasts 12 hours and uses its own token (stored hashed), not the web session cookie.
 - **Shift**: A cash drawer session — opened with a float, receives sales, can have cash movements, closed with a count.
 - **Opening Float**: The amount of cash placed in the drawer when a shift opens.
 - **Cash Count**: A physical count of cash in the drawer — can be opening, closing, or mid-shift. Records denominations and calculates variance.
 - **Cash Movement**: Non-sale cash in/out of the drawer — pay-in (adding change), pay-out (expenses), safe-drop (removing excess), no-sale (drawer pop without a transaction).
-- **Tender**: A payment against an order — cash, card, or other. Supports split payments, tips, and change calculation.
+- **Tender**: A payment against an order at the POS — cash, card, or other. Supports split payments, tips, and change calculation. Card tenders are recorded only; no terminal is integrated.
 - **Held Ticket**: A parked cart draft stored on the server — lets a cashier pause an order and resume it on any register in the same branch.
 - **X Report**: Mid-shift sales summary — non-resetting, can be pulled multiple times.
 - **Z Report**: End-of-shift summary — pulled when closing a shift, tied to the cash count.
@@ -101,7 +105,7 @@
 
 ## Notifications & Communications
 
-- **Notification**: An in-app alert for staff — can target a specific user or a role. Has type, severity, and read/unread state.
+- **Notification**: An in-app alert for staff — can target a specific user or a role. Has type, severity, and read/unread state. Raised today for low stock, a purchase order being sent, and system alerts (email delivery failures, fiscal submission failures).
 - **Notification Outbox**: A store-and-forward queue for transactional emails — with retry logic and backoff.
 - **Email Event**: Delivery receipts, bounces, and complaints from the email provider (Resend).
 
@@ -120,7 +124,13 @@
 - **WhatsApp Conversation**: A stateful ordering session with a customer over WhatsApp — tracks cart, branch and step (idle, branch, categories, products, variant, cart, fulfillment, contact, confirm, placed).
 - **Cart Handoff Token**: A single-use token (60 minutes) that carries a WhatsApp cart into the storefront when the chat cannot finish the order — delivery orders and products with required modifiers.
 
-## Fiscal Compliance (planned — not implemented)
+## Fiscal Compliance
 
-- **ETA (Egyptian Tax Authority)**: Egypt's e-invoicing / e-receipt mandate. In scope as Spec 11 (roadmap decision D8); no ETA integration exists in the code yet.
+- **ETA (Egyptian Tax Authority)**: Egypt's e-invoicing / e-receipt mandate (roadmap decision D8, Spec 11). Implemented for tenants in Egypt that have activated it; not yet exercised against the tax authority's test (preproduction) environment.
+- **Fiscal Document**: A sale or refund as declared to the tax authority. Four types: e-receipt (a consumer sale), e-invoice (a sale to a business buyer), return receipt (a refund of a sale filed as an e-receipt), credit note (a refund of a sale filed as an e-invoice). Credit notes are recorded as owed but are not yet submitted.
+- **Fiscal Submission**: One fiscal document's journey to the tax authority — pending, submitted, accepted, rejected, or failed. A rejected document is corrected by submitting a new one.
+- **ETA Activation**: The tenant-level switch for fiscal submission — not configured, pending, active, or suspended. Only an active tenant files documents.
+- **Device Credential**: The tax-authority registration of one POS device — registered, active, expired, or retired.
+- **Product Tax Code**: The tax authority's item code (GS1 or EGS) and tax type assigned to a product; required to declare a sale of that product.
+- **Business Buyer**: The buyer's tax registration number, name and address captured on a sale so that it is filed as an e-invoice instead of an e-receipt.
 - **ZATCA**: Saudi Arabia's e-invoicing authority. A high-level PRD exists (`docs/prds/prd-high-zatca-einvoicing.md`); nothing is implemented.

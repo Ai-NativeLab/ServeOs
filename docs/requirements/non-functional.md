@@ -28,7 +28,7 @@ The till keeps working through a network outage:
 ## 2. Security & data isolation
 
 ### Row-Level Security
-- 52 tenant tables have `ENABLE` **and** `FORCE ROW LEVEL SECURITY` with an isolation policy on `app.tenant_id`; 20 control-plane tables (tenants, users/sessions/roles, plans/subscriptions/invoices, POS device and session plumbing, idempotency receipts, email events, enquiries, `whatsapp_accounts`, `audit_logs`) have no RLS. Full list: [tables.md](../database/tables.md).
+- 57 tenant tables have `ENABLE` **and** `FORCE ROW LEVEL SECURITY` with an isolation policy on `app.tenant_id`; 20 control-plane tables (tenants, users/sessions/roles, plans/subscriptions/invoices, POS device and session plumbing, idempotency receipts, email events, enquiries, `whatsapp_accounts`, `audit_logs`) have no RLS. Full list: [tables.md](../database/tables.md).
 - `withTenant(tenantId, fn)` (`src/db/with-tenant.ts`) runs `fn` in a transaction after `SELECT set_config('app.tenant_id', $1, true)`. Outside it, RLS tables return nothing.
 
 ### Database roles
@@ -46,14 +46,14 @@ RLS only binds a role that is not a superuser and lacks `BYPASSRLS`. A superuser
 | POS | Device bearer token from pairing (64 hex chars) + `X-POS-Cashier` token (12 h, stored hashed in `pos_cashier_sessions`). Manager grants: single-use, 2 minutes, stored hashed in `pos_grants`. |
 | WhatsApp webhook | HMAC SHA-256 over the raw body (`x-hub-signature-256`). |
 | Resend webhook | Svix signature (`svix-id`, `svix-timestamp`, `svix-signature`). |
-| Notifications worker | `Authorization: Bearer $CRON_SECRET`. |
+| Notifications worker, fiscal worker | `Authorization: Bearer $CRON_SECRET` (`GET /api/notifications/worker`, `GET /api/fiscal/worker`). |
 
 Passwords (staff and customers) are hashed with **scrypt** (`src/server/auth/password.ts`).
 
 ### Audit trail
 - `audit_events` is a per-tenant hash chain: `entry_hash = sha256(canonical(prev_hash, seq, tenant_id, actor_user_id, action, entity_type, entity_id, metadata, created_at))` (`src/server/audit/canonical.ts`). The head (`seq`, `head_hash`) lives in `audit_chain_heads`.
-- A database trigger (`audit_events_no_mutate`, migration `0018`) rejects UPDATE and DELETE on `audit_events`.
-- `GET /api/audit/chain/status` re-verifies the chain for a tenant.
+- A database trigger (`audit_events_append_only`, running the function `audit_events_no_mutate`; migrations `0018` and `0034`) rejects direct UPDATE and DELETE on `audit_events`. Since `0034` it lets the cascade from deleting a tenant through (`pg_trigger_depth() = 0`).
+- `GET /api/audit/chain/status` and the dashboard audit page re-verify the chain for a tenant on request (`src/server/audit/verifier.ts`). Nothing verifies chains on a schedule.
 - `src/server/audit/coverage.ts` lists the service files whose mutating functions must each emit an audit event; a guardrail test scans them. Some sensitive reads are audited too (e.g. the POS roster pull).
 
 ---
@@ -69,6 +69,7 @@ Passwords (staff and customers) are hashed with **scrypt** (`src/server/auth/pas
 | Held tickets | advisory lock per `(device, clientTicketId)` | `src/server/pos/held-tickets.ts` |
 | One open shift per device | partial unique index `pos_shifts_device_open` on `device_id WHERE status = 'open'` | `src/server/pos/shift-schema.ts` |
 | Order status changes | guarded `UPDATE … WHERE status = <expected>` | `transitionStatus`, `src/server/ordering/service.ts` |
+| ETA submissions | a drain claims a row by pushing `next_attempt_at` out by a 5-minute lease, which also serves as a fencing token for its later writes; partial unique indexes allow one non-rejected document per order (or refund) and document type | `src/server/fiscal/worker.ts`, `src/server/fiscal/schema.ts` |
 
 ---
 
@@ -84,7 +85,14 @@ Passwords (staff and customers) are hashed with **scrypt** (`src/server/auth/pas
 
 ## 5. Compliance
 
-- **Egyptian Tax Authority (ETA) e-invoicing / e-receipts — planned, not implemented.** In scope as Spec 11 (roadmap decision D8). There is no ETA client, signing, QR generation or tax-code mapping in the code today.
+Status on 2026-12-07, checked against `main`.
+
+- **Egyptian Tax Authority (ETA) e-invoicing / e-receipts — implemented in code, not yet proven against ETA.** Spec 11 (roadmap decision D8) merged in PR #198 as `src/server/fiscal`.
+  - **What exists:** an ETA client for the `preprod` and `prod` environments (`eta-provider.ts`, `eta-env.ts`); document building and canonical serialization (`build-document.ts`, `build-invoice.ts`, `serialize.ts`); receipt uuid chaining per POS device (`eta_device_chains`); QR payloads for e-receipts; CAdES-BES signing of e-invoices when a signing key is configured (`sign-invoice.ts`); product tax-code mapping (`product_tax_codes`); a submit-and-poll worker (`worker.ts`, `GET /api/fiscal/worker`); detection of receipts past ETA's 24-hour submission window (`constants.ts`).
+  - **Scope:** only tenants with country `EG` whose ETA configuration is `active` file anything; all other tenants use a no-op provider.
+  - **Secrets:** ETA client secrets and the signing key are stored as `env://` references resolved from the server environment, not as values in the database (`config.ts`).
+  - **Open:** the pipeline has not been run against ETA's preproduction environment. The checks that can only be closed there (among them the receipt uuid blanking rule and the CAdES `issuerSerial` encoding) are unchecked in Task 11 of `docs/ailab/plans/2026-08-31-eta-round-2.md`. Credit notes (refunds of e-invoices) are queued but not built or submitted. Whether any production tenant is activated cannot be read from the repo.
+  - Regulatory background: `docs/references/eta/regulations.md`.
 - **Saudi ZATCA — planned, not implemented.** Only a high-level PRD exists (`docs/prds/prd-high-zatca-einvoicing.md`).
 - **Audit coverage** (roadmap D1) is implemented as described in §2.
 
@@ -103,5 +111,5 @@ Passwords (staff and customers) are hashed with **scrypt** (`src/server/auth/pas
 ## 7. Observability
 
 - `GET /api/health` — DB-free liveness probe returning the deployed SHA.
-- In-app notifications for operational events (`low_stock`, `reorder_suggested`, `po_sent`, `po_received`, `shift_variance`, `reconciliation_exception`, `refund_issued`, `system_alert`), plus email through the outbox.
-- There is no APM, structured logging or metrics pipeline; errors go to `console.error` (Vercel logs).
+- In-app notifications for operational events, plus email through the outbox. Of the eight `notification_type` values, code emits `low_stock`, `po_sent` and `system_alert` today (the last for email bounces and send failures and for ETA submission failures); `reorder_suggested`, `po_received`, `shift_variance`, `reconciliation_exception` and `refund_issued` are defined but never raised.
+- There is no APM, structured logging or metrics pipeline; errors go to `console.error` (Vercel logs). Some fiscal failures (for example a failed enqueue after a POS sale) leave only a `[fiscal]` log line.

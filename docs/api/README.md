@@ -2,16 +2,16 @@
 
 ServeOS exposes two kinds of server entry points:
 
-- **Route handlers** (`src/app/api/**/route.ts`): JSON over HTTP, used by the Electron POS, the storefront, the dashboard's client components, cron jobs and third-party webhooks.
+- **Route handlers** (`src/app/api/**/route.ts`): JSON over HTTP, used by the Electron POS, the storefront, the dashboard's client components (including the ETA fiscal screens), scheduled workers and third-party webhooks.
 - **Server Actions** (`"use server"` files under `src/app/`): form/RPC mutations called from the dashboard, admin console, storefront account pages, login/register and the marketing enquiry form.
 
-The catalogs below are **generated from source** (route files and their exported HTTP methods, plus the `authorize`/`assertPermission`/`resolve*Context` calls inside each handler). If you add or change a route, regenerate rather than hand-edit.
+The catalogs below are **derived from source** (route files and their exported HTTP methods, plus the `authorize`/`assertPermission`/`resolve*Context` calls inside each handler). There is no committed generator: the lists were last re-enumerated with an ad-hoc script on 2026-12-07 against `main` at `dee83e9`, and the Auth / Permission / description columns of new rows were filled in by reading each handler. If you add or change a route, re-enumerate rather than trust this page.
 
 ## 1. Conventions that actually hold
 
 - **Body format:** JSON, except `POST /api/media-upload` and `POST /api/prescriptions`, which take `multipart/form-data`.
-- **Errors:** handlers return `{ "error": string }` with the status code. Domain errors from the ordering service (`DomainError`) additionally carry a machine-readable `code` and are returned as **422** (`POST /api/orders`, `POST /api/orders/[token]/cancel`). There is no shared `details` field.
-- **Auth failures:** staff routes built on `resolveInventoryContext` / `resolvePurchasingContext` return **401** with no session and **403** without the permission. `requireAuditPermission` routes return 403 on a missing permission; an unauthenticated caller gets the `/login` redirect thrown by `requireDashboardUser`. POS routes return **401** for a bad device or cashier token and **403** (`PosForbiddenError`) for a missing permission.
+- **Errors:** handlers return `{ "error": string }` with the status code. Domain errors from the ordering service (`DomainError`) additionally carry a machine-readable `code` and are returned as **422** (`POST /api/orders`, `POST /api/orders/[token]/cancel`, `POST /api/pos/v1/orders/status`, `POST /api/pos/v1/sales/[id]/payments`). The ETA fiscal dashboard routes answer a rejected input with **400** `{ error, issues }`, where `issues` names the offending fields (`FiscalConfigInputError`, mapped in `src/app/api/dashboard/fiscal/fiscal-errors.ts`). There is no shared `details` field.
+- **Auth failures:** staff routes built on `resolveInventoryContext` / `resolvePurchasingContext` / `resolveFiscalContext` return **401** with no session and **403** without the permission. `requireAuditPermission` routes return 403 on a missing permission; an unauthenticated caller gets the `/login` redirect thrown by `requireDashboardUser`. POS routes return **401** for a bad device or cashier token and **403** (`PosForbiddenError`) for a missing permission. A valid device token whose tenant is not servable (suspended, rejected, still onboarding) gets **403** `{ error, code: "tenant_blocked" }` instead of 401 (`posAuthResponse` in `src/server/pos/errors.ts`), so the till does not discard its pairing.
 - **Dynamic params:** `params` is a `Promise` in this Next.js version and is awaited in every handler.
 - **Pagination:** there is no global pagination convention. A few list endpoints take a `limit` (inventory items/counts, audit events) and the POS sales search takes `page`.
 
@@ -24,7 +24,7 @@ The catalogs below are **generated from source** (route files and their exported
 | **POS device** | `Authorization: Bearer <deviceToken>` (64 hex chars, from pairing) | `requirePosDevice` (`src/server/pos/require-device.ts`) | POS routes that act as the terminal |
 | **POS device + cashier** | The device bearer **plus** `X-POS-Cashier: <cashierToken>` (12-hour cashier session, stored hashed in `pos_cashier_sessions`). Optional `X-POS-App-Version` goes into the audit fingerprint. | `requirePosCashier` (`src/server/pos/require-cashier.ts`) | POS routes that act for a human |
 | **Status token** | Path segment `/api/orders/[token]/…` plus the tenant slug (`x-tenant-slug` header set by the proxy, or `?slug=`) | `getOrderByToken` / `cancelOrderByToken` | Customer order tracking |
-| **Cron secret** | `Authorization: Bearer $CRON_SECRET` | inline check | `GET /api/notifications/worker` (Vercel Cron) |
+| **Cron secret** | `Authorization: Bearer $CRON_SECRET` | inline check | `GET /api/notifications/worker` (Vercel Cron), `GET /api/fiscal/worker` (GitHub Actions schedule + a daily Vercel Cron entry) |
 | **Webhook signatures** | Resend: `svix-id` / `svix-timestamp` / `svix-signature` over the raw body. Meta: `x-hub-signature-256` HMAC over the raw body; `GET` handshake checks `hub.verify_token` against `WHATSAPP_VERIFY_TOKEN`. | `parseResendWebhook`, `ingestWebhook` | `/api/notifications/webhook/resend`, `/api/whatsapp/webhook` |
 | **Public** | none | — | `/api/health`, `/api/menu`, `/api/delivery-areas`, `/api/pos/v1/pair`, `/api/pos/v1/login`, `/api/demo/login` |
 
@@ -34,15 +34,15 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 
 "Staff session" + a permission means the handler calls `authorize(roleKeys, "<perm>")` (directly or through a `require*Permission` / `resolve*Context` helper). "Staff session" with no permission means any signed-in tenant user. POS routes marked "POS device + cashier" with no permission accept any signed-in cashier (cashier sign-in itself requires `pos:sell`).
 
-**66 route files, 81 method handlers.**
+**75 route files, 93 method handlers** under `src/app/api/`. One more route handler lives outside `/api` and is not counted: `GET /manifest.webmanifest` (`src/app/manifest.webmanifest/route.ts`, public), which builds the storefront PWA manifest from the tenant resolved by `x-tenant-slug`.
 
-### POS (`/api/pos/v1/*`) — 24 route files, 27 handlers ([pos-api.md](./pos-api.md))
+### POS (`/api/pos/v1/*`) — 25 route files, 28 handlers ([pos-api.md](./pos-api.md))
 
 | Method | Path | Auth | Permission | What it does |
 |---|---|---|---|---|
 | POST | `/api/pos/v1/authorize` | POS device + cashier | — | Manager override: verifies a manager's email/password and issues a short-lived grant |
 | POST | `/api/pos/v1/cashier/login` | POS device | — | Cashier sign-in with email + password |
-| GET | `/api/pos/v1/catalog` | POS device | — | Menu, checkout pricing, catalog version and shift policy for the device's branch |
+| GET | `/api/pos/v1/catalog` | POS device | — | Menu, checkout pricing, catalog version, shift policy and the `fiscalEnabled` flag for the device's branch |
 | DELETE | `/api/pos/v1/held-tickets/[id]` | POS device + cashier | — | Discard a held ticket |
 | GET | `/api/pos/v1/held-tickets` | POS device + cashier | — | List held tickets |
 | POST | `/api/pos/v1/held-tickets` | POS device + cashier | — | Hold (park) a cart draft |
@@ -54,6 +54,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | GET | `/api/pos/v1/realtime` | POS device | — | Realtime topic config for the device's tenant, or `{ enabled: false }` |
 | GET | `/api/pos/v1/reports/x` | POS device + cashier | `pos:sell` | X report |
 | GET | `/api/pos/v1/reports/z` | POS device + cashier | `pos:sell` | Z report (`shiftId` optional) |
+| GET | `/api/pos/v1/sales/[id]/fiscal` | POS device + cashier | `pos:sell` | ETA fiscal status of a sale for the receipt (QR / ETA number); `null` body when the sale has no submission |
 | POST | `/api/pos/v1/sales/[id]/payments` | POS device + cashier | `pos:sell` | Add a tender to a sale |
 | POST | `/api/pos/v1/sales/[id]/refund` | POS device + cashier | `pos:sell` | Refund a sale (`pos:refund` or a manager grant resolved inside `issueRefund`) |
 | POST | `/api/pos/v1/sales/[id]/reprint` | POS device + cashier | `pos:sell` | Receipt data for a reprint |
@@ -114,17 +115,28 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | GET | `/api/suppliers` | Staff session | `suppliers:manage` | List suppliers |
 | POST | `/api/suppliers` | Staff session | `suppliers:manage` | Create a supplier |
 
-### Platform, storefront, dashboard & webhooks — 17 route files, 18 handlers ([platform-api.md](./platform-api.md))
+### Platform, storefront, dashboard, fiscal & webhooks — 25 route files, 29 handlers ([platform-api.md](./platform-api.md))
 
 | Method | Path | Auth | Permission | What it does |
 |---|---|---|---|---|
 | GET | `/api/audit/chain/status` | Staff session | `audit:view` | Verify the tenant's audit hash chain (`getChainStatus`) |
 | GET | `/api/audit/events` | Staff session | `audit:view` | Filtered audit-event list (`action`, `entityType`, `entityId`, `actorUserId`, `actorType`, `from`, `to`, `limit`) |
+| GET | `/api/dashboard/fiscal/config` | Staff session | `fiscal:manage` | Tenant's ETA configuration, masked (`hasSecret` / `hasSigningKey` booleans, never a reference value); `null` before setup |
+| PUT | `/api/dashboard/fiscal/config` | Staff session | `fiscal:manage` | Upsert the ETA configuration; returns the masked view |
+| GET | `/api/dashboard/fiscal/devices/[deviceId]` | Staff session | `fiscal:manage` | One POS device's ETA credential, masked (404 when none) |
+| PUT | `/api/dashboard/fiscal/devices/[deviceId]` | Staff session | `fiscal:manage` | Record or update a device's ETA credential |
+| GET | `/api/dashboard/fiscal/devices` | Staff session | `fiscal:manage` | The tenant's POS devices plus the ETA credential each holds (masked) |
+| POST | `/api/dashboard/fiscal/orders/[id]/invoice` | Staff session | `fiscal:manage` | Request a B2B tax invoice (`e_invoice`) for an order, buyer details in the body |
+| POST | `/api/dashboard/fiscal/submissions/[id]/resubmit` | Staff session | `fiscal:manage` | Queue a corrected resubmission of a document ETA rejected |
+| GET | `/api/dashboard/fiscal/tax-codes/[productId]` | Staff session | `fiscal:manage` | One product's ETA classification (404 when none) |
+| PUT | `/api/dashboard/fiscal/tax-codes/[productId]` | Staff session | `fiscal:manage` | Classify or re-classify one product (upsert) |
+| GET | `/api/dashboard/fiscal/tax-codes` | Staff session | `fiscal:manage` | Products split into classified and unclassified |
 | POST | `/api/dashboard/notifications/mark-read` | Staff session | — | Mark the caller's notifications read (`ids` optional = all) |
 | GET | `/api/dashboard/notifications` | Staff session | — | Caller's notifications (`unread=1`, `type`, `severity`) |
 | GET | `/api/dashboard/orders` | Staff session | `orders:manage` | Latest 100 orders as dashboard rows (live-queue polling) |
 | GET | `/api/delivery-areas` | Public | — | Active delivery areas for `slug` + `branch` |
 | GET | `/api/demo/login` | Public | — | Signs the visitor into the `demo-<trade>` tenant, sets `serveos_session`, 303 → `/dashboard` |
+| GET | `/api/fiscal/worker` | Cron secret | — | Drains the ETA submission queue for Egyptian tenants (`drainEtaSubmissions`); every 15 minutes from `.github/workflows/fiscal-worker.yml`, daily from `vercel.json` |
 | GET | `/api/health` | Public | — | `{ ok, sha }` — DB-free liveness probe used by deploy-watch |
 | POST | `/api/media-upload` | Staff session | — | Multipart image upload to the Supabase Storage `media` bucket (max 5 MB) |
 | GET | `/api/menu` | Public | — | Published menu for `slug` (optional `branch`) |
@@ -142,7 +154,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 
 Every exported function in these files is a Server Action. "Guard" is the auth helper the action calls; "Permission" is what that helper (or a direct `authorize` call) enforces. Actions listed with "no guard" are sign-in/sign-up/sign-out or the public marketing enquiry form.
 
-**32 `"use server"` files, 84 exported actions.**
+**34 `"use server"` files, 89 exported actions.**
 
 
 #### `src/app/account/actions.ts`
@@ -218,6 +230,15 @@ Every exported function in these files is a Server Action. "Guard" is the auth h
 |---|---|---|
 | `setTradeApprovalAction` | `requireCustomersPermission` | `customers:manage` |
 
+#### `src/app/dashboard/fiscal/actions.ts`
+
+| Action | Guard | Permission |
+|---|---|---|
+| `saveFiscalConfigAction` | `requireFiscalPermission` | `fiscal:manage` |
+| `saveDeviceCredentialAction` | `requireFiscalPermission` | `fiscal:manage` |
+| `resubmitAction` | `requireFiscalPermission` | `fiscal:manage` |
+| `saveProductTaxCodeAction` | `requireFiscalPermission` | `fiscal:manage` |
+
 #### `src/app/dashboard/inventory/actions.ts`
 
 | Action | Guard | Permission |
@@ -261,6 +282,12 @@ Every exported function in these files is a Server Action. "Guard" is the auth h
 |---|---|---|
 | `transitionOrderAction` | `requireOrdersPermission` | `orders:manage` |
 | `markPaidAction` | `requireOrdersPermission` | `orders:manage` |
+
+#### `src/app/dashboard/orders/[id]/fiscal-actions.ts`
+
+| Action | Guard | Permission |
+|---|---|---|
+| `requestB2bInvoiceAction` | `requireFiscalPermission` | `fiscal:manage` |
 
 #### `src/app/dashboard/orders/[id]/refund-actions.ts`
 

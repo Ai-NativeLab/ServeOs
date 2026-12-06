@@ -8,7 +8,7 @@ ServeOS is a multi-tenant commerce and operations platform. Storefront orders, P
 
 ## 2. Verticals
 
-Capabilities come from `src/server/verticals/registry.ts` (this table is generated from it):
+Capabilities come from `src/server/verticals/registry.ts` (this table is derived from it and was re-checked against it by script on 2026-12-07; no generator is committed):
 
 | Capability | restaurant | retail | pharmacy | timber |
 |---|---|---|---|---|
@@ -58,8 +58,8 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 - **Pairing:** an 8-character code minted in the dashboard (valid 10 minutes), or an owner/manager signing in on the till with slug + email + password.
 - **Cashier sign-in:** email + password of a staff user who holds `pos:sell`; 12-hour cashier session.
 - **Shifts:** opening float, pay-ins, pay-outs, safe drops, no-sale, mid-shift counts, close with counted cash and variance; one open shift per device.
-- **Sales:** split tenders (`cash`, `card`, `other`; card is record-only), tips, change; line and order discounts need `pos:discount` or a manager grant.
-- **Refunds:** full or partial, optional restock per line; need `pos:refund` or a manager grant.
+- **Sales:** split tenders (`cash`, `card`, `other`; card is record-only), tips, change; line and order discounts need `pos:discount` or a manager grant. For a tenant with ETA active, the cashier can capture a business buyer at payment (the sale is then filed as an e-invoice) and the receipt carries the ETA QR or number (§3.11).
+- **Refunds:** full or partial, optional restock per line; need `pos:refund` or a manager grant. Line restock adds back to the legacy `stock_quantity` integer on the product or variant (`restockRefundedLines`, `src/server/ordering/service.ts`); it does not write a `stock_ledger` row.
 - **Manager override:** a manager signs in on the till to issue a single-use, 2-minute grant.
 - **Held tickets** (branch-wide), **sales history**, **reprints**, **X / Z reports**.
 - **Offline:** the till keeps a local SQLite event log (`apps/pos/electron/_offline/`), keeps selling through an outage (offline sign-in against a synced roster), and replays queued events in batches of up to 50 to `POST /api/pos/v1/sync/events` when back online (shipped in PR #138).
@@ -93,8 +93,8 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 - `audit_logs` is a separate table for platform super-admin actions.
 
 ### 3.9 Notifications
-- In-app notifications targeted at users or roles, with type and severity (`low_stock`, `reorder_suggested`, `po_sent`, `po_received`, `shift_variance`, `reconciliation_exception`, `refund_issued`, `system_alert`).
-- Email via an outbox drained by `GET /api/notifications/worker` (Vercel Cron) through Resend; Resend delivery events come back through a signed webhook.
+- In-app notifications targeted at users or roles, with type and severity. The `notification_type` enum has eight values (`low_stock`, `reorder_suggested`, `po_sent`, `po_received`, `shift_variance`, `reconciliation_exception`, `refund_issued`, `system_alert`); only `low_stock` (inventory shortfall, reorder check), `po_sent` (PO emailed) and `system_alert` (email bounce or send failure, ETA submission failure) are emitted by code today.
+- Email via an outbox drained by `GET /api/notifications/worker` (Vercel Cron, daily, `vercel.json`) through Resend; Resend delivery events come back through a signed webhook. The same worker sends queued WhatsApp order-status messages.
 
 ### 3.10 Tenancy & billing
 - Sign-up at `/register` creates the tenant in `trial` with a 14-day trialing subscription and an onboarding application; a platform admin approves (tenant `active`) or rejects it.
@@ -107,17 +107,34 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 | `growth` | Growth | 699 | 5 | 25 | 2000 |
 | `enterprise` | Professional | 1099 | 50 | 200 | 100000 |
 
-- Entitlements: `checkQuota` / `requireFeature` (`src/server/entitlements/service.ts`); e.g. advanced reports require the `advanced_analytics` feature (Growth and Professional).
+- Entitlements: `checkQuota` / `hasFeature` / `requireFeature` (`src/server/entitlements/service.ts`). Enforced today:
+  - limits: `products` (`src/server/catalog/service.ts`), `branches` (`src/server/branches/service.ts`), `whatsapp_numbers` (`src/server/whatsapp/linking.ts`);
+  - features: `online_ordering` (`placeOrder`, and the storefront home page), `whatsapp` (inbound messages are skipped without it, `src/server/whatsapp/ingest.ts`), `advanced_analytics` (the four report pages under `/dashboard/analytics`; Growth and Professional).
+- **Plan flags and limits that are stored but not enforced:** `custom_domain`, `custom_theme` and `reservations` are never read outside the pricing page (`tenants.custom_domain` exists as a column but host routing in `src/middleware-routing.ts` only resolves `{slug}.<root domain>`); the `staff` limit has no `checkQuota` call; `orders_per_month` is counted (`incrementUsage` in `placeOrder`) but `checkUsage` is never called; `messages_per_month` is neither counted nor checked. `reservations` is `false` on every plan and there is no reservations feature.
 - Billing is manual behind the `BillingProvider` interface: the tenant uploads payment proof for an invoice; a platform admin confirms (invoice `paid`, subscription activated) or rejects it (invoice `void`).
 
-### 3.11 Not built
-- Fiscal e-invoicing (ETA — Spec 11; ZATCA) — specified, not implemented.
-- Card payment gateway / settlement (Specs 6–7) — parked.
-- Dine-in / table management, kitchen display, receipt-printer and other peripheral integrations, loyalty, delivery dispatch — roadmap backlog only.
+### 3.11 Fiscal compliance — ETA e-receipts and e-invoices (`src/server/fiscal`)
+- **Who it applies to:** tenants with country `EG` whose ETA configuration is `active` (`isFiscalEnabled`, `src/server/fiscal/enqueue.ts`). Every other tenant resolves to a no-op provider (`resolveFiscalProvider`, `src/server/fiscal/index.ts`).
+- **Configuration** (owner only, `fiscal:manage`, `/dashboard/fiscal` and `/api/dashboard/fiscal/*`): the taxpayer registration number, API credentials, environment (`preprod` or `prod`) and activation status; per-POS-device ETA credentials; and a tax code per product (GS1 or EGS). Secrets are stored as `env://` references, not values (`src/server/fiscal/config.ts`).
+- **Documents** (`eta_doc_type`): `e_receipt` for a sale; `e_invoice` for a sale with a business buyer captured at the till, or requested for an order from the dashboard; `return_receipt` for a refund of a sale filed as an e-receipt; `credit_note` for a refund of a sale filed as an e-invoice.
+- **Flow:** a POS sale enqueues its document after the sale commits (a fiscal failure never fails the sale); a refund enqueues inside the refund transaction; paid web and WhatsApp orders are picked up by the reconcile sweep. `GET /api/fiscal/worker` submits and polls (`src/server/fiscal/worker.ts`); it is called every 15 minutes by `.github/workflows/fiscal-worker.yml` and once a day by Vercel Cron. Statuses: [state-machines.md §10](../flows/state-machines.md).
+- **Customer-facing:** the till receipt and the public order-status page show the e-receipt QR or the e-invoice number; an accepted document is emailed to the customer when the order has an email address (collected at checkout for EG tenants).
+- **Failures:** a permanent failure writes an audit event and raises a critical `system_alert` for the owner; the owner can resubmit a corrected document for a rejected one.
+- **Not done:**
+  - It has not been run against ETA's preproduction environment; the items that can only be closed there are still open in Task 11 of `docs/ailab/plans/2026-08-31-eta-round-2.md`.
+  - `credit_note` rows are queued as a record that a credit note is owed, but nothing builds or submits them.
+  - E-invoices are CAdES-BES signed only when a signing key is configured (`src/server/fiscal/sign-invoice.ts`); that signature has not been validated by ETA.
+
+### 3.12 Not built
+- Saudi ZATCA e-invoicing — a high-level PRD only (`docs/prds/prd-high-zatca-einvoicing.md`).
+- Card payment gateway / settlement (Spec 6) — parked; no gateway code.
+- Transaction reconciliation (Spec 7: daily close, order↔tender integrity runs, settlement matching) — not built; `reconciliation_runs` does not exist. Only the per-shift cash-drawer variance (§3.3) exists.
+- Dine-in / table management, kitchen display, receipt-printer and other peripheral integrations, loyalty, promotions engine, staff time clock, delivery dispatch — roadmap backlog only.
+- Reservations, custom domains and custom themes — plan flags only (§3.10).
 
 ## 4. Roles and permissions
 
-Roles are `owner`, `manager`, `staff`, `pharmacist` (tenant roles) and `super_admin` (platform). Generated from `src/server/rbac/permissions.ts`:
+Roles are `owner`, `manager`, `staff`, `pharmacist` (tenant roles) and `super_admin` (platform). Derived from `src/server/rbac/permissions.ts` (re-checked by script on 2026-12-07):
 
 | Permission | `owner` | `manager` | `staff` | `pharmacist` | `super_admin` |
 |---|---|---|---|---|---|
@@ -148,11 +165,13 @@ Roles are `owner`, `manager`, `staff`, `pharmacist` (tenant roles) and `super_ad
 | `inventory:count` | ✅ | ✅ | ✅ | — | — |
 | `purchasing:manage` | ✅ | ✅ | — | — | — |
 | `suppliers:manage` | ✅ | ✅ | — | — | — |
+| `fiscal:manage` | ✅ | — | — | — | — |
 
 Notes:
 - A **cashier** is any user signed in at the POS; sign-in requires `pos:sell`.
 - At the till, `pos:*` and `reconciliation:manage` can be granted for one action by a manager override (`POST /api/pos/v1/authorize`).
 - `pos:void` is defined and granted to owners/managers, but no code path checks it yet.
+- `fiscal:manage` is owner only: it gates the ETA configuration, device credentials, tax codes, the submissions list and B2B invoice requests.
 - **Customers** are not RBAC users; they authenticate with their own storefront session.
 
 ## 5. References

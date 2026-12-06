@@ -38,6 +38,7 @@ stateDiagram-v2
 **Guards**
 - `ready → out_for_delivery` only when `fulfillment_type = delivery`; `ready → completed` only for `pickup`.
 - **Prescription gate:** while `rx_review_status = pending`, the only allowed moves are to `cancelled` or `rejected`.
+- **Payment-verification gate:** while `payment_status = pending_verification`, moves to `ready`, `out_for_delivery` and `completed` are refused (`PaymentNotVerifiedError`, code `payment_not_verified`). The order may still be confirmed, prepared, cancelled or rejected; cash-on-delivery orders (`unpaid`) are not affected.
 - The UPDATE is guarded on the current status (`WHERE status = <expected>`), so two concurrent transitions cannot both win.
 - Customer self-cancel (`POST /api/orders/[token]/cancel`, `cancelOrderByToken`) is only allowed while the order is still `pending`; staff cancels go through `transitionStatus` with the wider rights above.
 
@@ -71,7 +72,7 @@ stateDiagram-v2
 | Writer | Effect | File |
 |---|---|---|
 | `placeOrder` | `unpaid` for cash; `pending_verification` for InstaPay / Vodafone Cash / mobile wallet (requires a payment reference) | `src/server/ordering/service.ts` |
-| `recordSale`, `addTender` | `paid` if tenders cover the total, else `partially_paid` | `src/server/pos/record-sale.ts` |
+| `recordSale`, `addTender` | `paid` if tenders cover the total, else `partially_paid`; `addTender` refuses an order still in `pending_verification` (`PaymentNeedsVerificationError`) | `src/server/pos/record-sale.ts` |
 | `markPaid` | → `paid`; refused for cancelled/rejected orders and for `pending_verification` | `src/server/ordering/service.ts` |
 | `confirmOrderPayment` | `pending_verification` → `paid` | same |
 | `rejectOrderPayment` | `pending_verification` → `unpaid`, then cancels the order | same |
@@ -225,12 +226,52 @@ stateDiagram-v2
 - `reviewPrescription` sets the prescription status and the order's `rx_review_status` in one transaction. It does **not** change the order status; staff then confirm, reject or cancel the order.
 - While `rx_review_status = pending` the order can only be rejected or cancelled (§1).
 
-## 10. Other status enums
+## 10. Fiscal (ETA) submission (`eta_submission_status`)
+
+Source: `src/server/fiscal/schema.ts` (enum and `eta_submissions`), `src/server/fiscal/enqueue.ts`, `src/server/fiscal/finalize.ts` and the drain in `src/server/fiscal/worker.ts`. One row per fiscal document. Rows exist only for tenants with country `EG` whose `eta_tenant_config.activation_status` is `active` (`isFiscalEnabled`).
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: enqueue (sale, refund, B2B invoice request, reconcile sweep, corrected resubmission)
+    pending --> submitted: worker submits, ETA returns a submission id
+    pending --> accepted: ETA answers the submit or a lookup with a verdict
+    pending --> rejected: ETA answers the submit or a lookup with a verdict
+    pending --> failed: submission attempt fails
+    failed --> submitted: retry succeeds
+    failed --> accepted: retry or poll returns a verdict
+    failed --> rejected: retry or poll returns a verdict
+    failed --> failed: retry fails (backoff, up to 6 attempts)
+    submitted --> submitted: poll, ETA still processing
+    submitted --> accepted: poll, ETA accepted
+    submitted --> rejected: poll, ETA rejected
+    submitted --> failed: poll fails (no attempt spent)
+    accepted --> [*]
+    rejected --> [*]
+```
+
+- **Document types (`eta_doc_type`):** `e_receipt` (a sale), `e_invoice` (a B2B sale, or an invoice requested from the dashboard), `return_receipt` (a refund of a sale filed as an e-receipt), `credit_note` (a refund of a sale filed as an e-invoice). One sale gets one document family: a sale with a buyer is filed as an `e_invoice` instead of an `e_receipt`.
+- **Who enqueues:** `recordSale` after the sale commits (a failure is logged and does not fail the sale); `issueRefund` inside the refund transaction (`src/server/pos/refund.ts`); `requestB2bInvoice` (`src/server/fiscal/config-service.ts`); and `reconcileMissingReceipts`, the sweep that adopts paid orders with no submission. The sweep is the only enqueue path for paid web and WhatsApp orders; it skips `unpaid`, `pending_verification`, `cancelled` and `rejected` orders, orders newer than 5 minutes, and orders older than 7 days or older than the tenant's ETA activation.
+- **Claiming:** the worker claims `pending`, `failed` and `submitted` rows of type `e_receipt`, `return_receipt` and `e_invoice` whose `next_attempt_at` has passed and whose `attempts` is below 6 (`SUBMISSION_MAX_ATTEMPTS`), by pushing `next_attempt_at` out by a 5-minute lease. There is no "in flight" status.
+- **`credit_note` rows are never claimed.** `issueRefund` queues one as the visible record that a credit note is owed and alerts the owner, but nothing builds or submits it; it stays `pending`.
+- **`failed` is not terminal** until `attempts` reaches the cap. A transient failure increments `attempts` and backs off (`2^attempts × 30s`, or ETA's `Retry-After` if longer). A permanent failure (a document that cannot be built, incomplete ETA configuration, a non-retryable ETA error code) sets `attempts` to the cap at once, writes an audit event and notifies the owner in-app. A failed poll of a row ETA already holds (it has a `submission_uuid`) does not consume an attempt, and such a row is only ever polled, never re-sent. A receipt whose POST may already have reached ETA (`submitted_at` set, no `submission_uuid`) is looked up by its uuid before it is sent again.
+- **Deferred, not failed:** a `return_receipt` whose parent e-receipt is not yet accepted, and any row whose tenant or device credential is not `active`, is skipped without spending an attempt.
+- **`rejected` is terminal for that row.** A correction is a new `pending` row carrying `reference_old_uuid` (`enqueueCorrectedResubmission`), requested by the owner from the dashboard or `POST /api/dashboard/fiscal/submissions/[id]/resubmit`; only a `rejected` row with an ETA uuid can be corrected. Unique indexes allow one non-rejected row per order and document type, and one per refund and document type.
+- **Not statuses:** lateness (past ETA's 24-hour receipt window, `late_notified_at`) and the customer's emailed copy (`customer_emailed_at`, `customer_email_error`) are separate columns on the row.
+
+Related fiscal enums:
 
 | Enum | Values | Notes |
 |---|---|---|
-| `stock_count_status` | `open`, `committed`, `cancelled` | open → committed via `POST /api/inventory/counts/[id]/commit`; committing twice is rejected |
-| `outbox_status` | `queued`, `sending`, `sent`, `failed` | email outbox drained by the notifications worker |
+| `eta_activation_status` | `not_configured`, `pending`, `active`, `suspended` | per tenant (`eta_tenant_config`), set by the owner in the fiscal configuration; only `active` enqueues or submits anything. There is no transition table. |
+| `eta_pos_credential_status` | `registered`, `active`, `expired`, `retired` | per POS device (`eta_pos_credentials`). `CREDENTIAL_TRANSITIONS` in `src/server/fiscal/config-service.ts`: `registered → active`, `active → expired`, `expired → active`, any `→ retired`; `retired` is terminal. A new credential starts as `registered` or `active`. |
+| `eta_environment` | `preprod`, `prod` | which ETA environment the tenant submits to |
+
+## 11. Other status enums
+
+| Enum | Values | Notes |
+|---|---|---|
+| `stock_count_status` | `open`, `committed`, `cancelled` | open → committed via `POST /api/inventory/counts/[id]/commit`; committing twice is rejected. No code path sets `cancelled`. |
+| `outbox_status` | `queued`, `sending`, `sent`, `failed` | email outbox drained by the notifications worker (`GET /api/notifications/worker`) |
 | `whatsapp_status_queue_status` | `queued`, `sent`, `skipped`, `failed` | WhatsApp order-status messages |
 | `customer_status` | `active`, `disabled` | |
 | `whatsapp_account_status` | `active`, `disconnected`, `suspended` | |

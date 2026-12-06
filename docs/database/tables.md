@@ -1,23 +1,23 @@
 # Database Tables Reference
 
-Every table, column and enum in the current schema. **This file is generated** from the latest Drizzle snapshot (`drizzle/meta/<latest>_snapshot.json`, which `drizzle-kit generate` confirms matches the `pgTable`/`pgEnum` definitions under `src/**/schema.ts`) plus the `ENABLE` / `FORCE ROW LEVEL SECURITY` and `CREATE POLICY` statements in `drizzle/*.sql`. Regenerate it after a schema change instead of editing it by hand.
+Every table, column and enum in the current schema. **This file is generated** from the latest Drizzle snapshot (`drizzle/meta/<latest>_snapshot.json`, currently `0055`; `drizzle-kit generate` reports no schema changes between it and the `pgTable`/`pgEnum` definitions under `src/**/schema.ts`) plus the `ENABLE` / `FORCE ROW LEVEL SECURITY` and `CREATE POLICY` statements in `drizzle/*.sql`. Regenerate it after a schema change instead of editing it by hand. No generator script is committed to the repository: this version was produced by an ad-hoc script that reads those two inputs and maps each table and enum to the schema file that declares it.
 
 ## How tenancy works in the schema
 
-- **RLS:** tenant tables have `ENABLE` **and** `FORCE ROW LEVEL SECURITY` and one `<table>_isolation` policy:
+- **RLS:** tenant tables have `ENABLE` **and** `FORCE ROW LEVEL SECURITY` and one `<table>_isolation` policy (named `bpa_isolation` on `branch_product_availability`):
   ```sql
   USING      (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
   WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
   ```
 - **Setting the tenant:** `withTenant(tenantId, tx => …)` (`src/db/with-tenant.ts`) opens a transaction and runs `SELECT set_config('app.tenant_id', $1, true)` (transaction-local). Outside `withTenant` the setting is empty, so RLS tables return no rows.
 - **Tables without RLS** are control-plane or global tables (tenants, auth, plans/billing, POS device/session plumbing, idempotency receipts, email events, enquiries, WhatsApp accounts). Server code reads and writes them directly; several still carry a `tenant_id` column.
-- **Conventions visible in the schema:** bilingual fields are separate `*_en` / `*_ar` text columns (not JSON); money is `numeric`; every timestamp is `timestamp with time zone`; there is no soft-delete (`deleted_at`) column anywhere; 65 of 72 tables use a `uuid` primary key defaulting to `gen_random_uuid()`.
+- **Conventions visible in the schema:** bilingual fields are separate `*_en` / `*_ar` text columns (not JSON); money is `numeric`; every timestamp is `timestamp with time zone`; there is no soft-delete (`deleted_at`) column anywhere; 70 of 77 tables use a `uuid` primary key defaulting to `gen_random_uuid()`.
 
-<!-- Generated from drizzle/meta/0045_snapshot.json and the RLS statements in drizzle/*.sql. Do not hand-edit; regenerate. -->
+<!-- Generated from drizzle/meta/0055_snapshot.json and the RLS statements in drizzle/*.sql (migrations 0000 to 0055) by an ad-hoc script; no generator is committed in the repo. Do not hand-edit; regenerate. -->
 
-**72 tables, 36 enums** in the latest Drizzle snapshot (`drizzle/meta/0045_snapshot.json`).
+**77 tables, 42 enums** in the latest Drizzle snapshot (`drizzle/meta/0055_snapshot.json`).
 
-- **52 tables have RLS enabled** (every one of them also `FORCE ROW LEVEL SECURITY`: True).
+- **57 tables have RLS enabled** (every one of them also `FORCE ROW LEVEL SECURITY`: True).
 - **20 tables have no RLS** (control-plane / global tables, read and written only through server code): `audit_logs`, `email_events`, `invoices`, `onboarding_applications`, `plan_enquiries`, `plans`, `pos_cashier_sessions`, `pos_devices`, `pos_grants`, `pos_order_receipts`, `pos_pairing_codes`, `pos_sync_event_receipts`, `roles`, `sessions`, `subscriptions`, `tenants`, `usage_counters`, `user_roles`, `users`, `whatsapp_accounts`.
 
 ## Enums
@@ -30,6 +30,12 @@ Every table, column and enum in the current schema. **This file is generated** f
 | `cash_movement_type` | `pay_in`, `pay_out`, `safe_drop`, `no_sale` | `src/server/pos/shift-schema.ts` |
 | `customer_status` | `active`, `disabled` | `src/server/customers/schema.ts` |
 | `email_event_type` | `delivered`, `bounced`, `complained`, `opened` | `src/server/notifications/schema.ts` |
+| `eta_activation_status` | `not_configured`, `pending`, `active`, `suspended` | `src/server/fiscal/schema.ts` |
+| `eta_code_source` | `gs1`, `egs` | `src/server/fiscal/schema.ts` |
+| `eta_doc_type` | `e_receipt`, `e_invoice`, `credit_note`, `return_receipt` | `src/server/fiscal/schema.ts` |
+| `eta_environment` | `preprod`, `prod` | `src/server/fiscal/schema.ts` |
+| `eta_pos_credential_status` | `registered`, `active`, `expired`, `retired` | `src/server/fiscal/schema.ts` |
+| `eta_submission_status` | `pending`, `submitted`, `accepted`, `rejected`, `failed` | `src/server/fiscal/schema.ts` |
 | `fulfillment_type` | `pickup`, `delivery` | `src/server/ordering/schema.ts` |
 | `inventory_item_kind` | `ingredient`, `finished_good`, `raw_material` | `src/server/inventory/schema.ts` |
 | `invoice_status` | `open`, `pending_verification`, `paid`, `void` | `src/server/billing/schema.ts` |
@@ -417,6 +423,122 @@ RLS: **none**
 | `created_at` | timestamp with time zone | yes | `now()` |  |
 | `sent_at` | timestamp with time zone |  |  |  |
 
+### `src/server/fiscal/schema.ts`
+
+#### `eta_device_chains`
+
+RLS: enabled + forced (policy `eta_device_chains_isolation`)
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `device_id` | uuid | yes |  | FK → `pos_devices.id` (restrict) |
+| `last_uuid` | text |  |  |  |
+| `last_issued_at` | timestamp with time zone |  |  |  |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+| `updated_at` | timestamp with time zone | yes | `now()` |  |
+
+Unique: `(tenant_id, device_id)`
+
+#### `eta_pos_credentials`
+
+RLS: enabled + forced (policy `eta_pos_credentials_isolation`)
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `device_id` | uuid | yes |  | FK → `pos_devices.id` (cascade) |
+| `eta_serial` | text | yes |  |  |
+| `client_id` | text | yes |  |  |
+| `client_secret_1_ref` | text | yes |  |  |
+| `client_secret_2_ref` | text | yes |  |  |
+| `preshared_key_ref` | text |  |  |  |
+| `pos_os_version` | text |  |  |  |
+| `pos_model_framework` | text |  |  |  |
+| `status` | enum `eta_pos_credential_status` | yes | `'registered'` |  |
+| `activated_at` | timestamp with time zone |  |  |  |
+| `expires_at` | timestamp with time zone |  |  |  |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+| `updated_at` | timestamp with time zone | yes | `now()` |  |
+
+Unique: `(tenant_id, device_id)`
+
+#### `eta_submissions`
+
+RLS: enabled + forced (policy `eta_submissions_isolation`)
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `doc_type` | enum `eta_doc_type` | yes |  |  |
+| `order_id` | uuid |  |  | FK → `orders.id` (restrict) |
+| `refund_id` | uuid |  |  | FK → `refunds.id` (restrict) |
+| `status` | enum `eta_submission_status` | yes | `'pending'` |  |
+| `eta_uuid` | text |  |  |  |
+| `eta_long_id` | text |  |  |  |
+| `submission_uuid` | text |  |  |  |
+| `reference_old_uuid` | text |  |  |  |
+| `qr_payload` | text |  |  |  |
+| `hash_or_signature` | text |  |  |  |
+| `request_json` | json | yes | `'{}'::json` |  |
+| `response_json` | jsonb |  |  |  |
+| `buyer_json` | jsonb |  |  |  |
+| `attempts` | integer | yes | `0` |  |
+| `next_attempt_at` | timestamp with time zone | yes | `now()` |  |
+| `last_error` | text |  |  |  |
+| `customer_emailed_at` | timestamp with time zone |  |  |  |
+| `customer_email_error` | text |  |  |  |
+| `late_notified_at` | timestamp with time zone |  |  |  |
+| `submitted_at` | timestamp with time zone |  |  |  |
+| `accepted_at` | timestamp with time zone |  |  |  |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+
+Unique: `(tenant_id, doc_type, order_id WHERE "eta_submissions"."order_id" is not null and "eta_submissions"."reference_old_uuid" is null)`; `(tenant_id, doc_type, refund_id WHERE "eta_submissions"."refund_id" is not null and "eta_submissions"."reference_old_uuid" is null)`; `(tenant_id, doc_type, order_id WHERE "eta_submissions"."order_id" is not null and "eta_submissions"."status" <> 'rejected')`; `(tenant_id, doc_type, refund_id WHERE "eta_submissions"."refund_id" is not null and "eta_submissions"."status" <> 'rejected')`; `(tenant_id, eta_uuid WHERE "eta_submissions"."eta_uuid" is not null)`
+
+Checks: `eta_submissions_parent_xor`
+
+#### `eta_tenant_config`
+
+RLS: enabled + forced (policy `eta_tenant_config_isolation`)
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `registration_number` | text | yes |  |  |
+| `client_id` | text | yes |  |  |
+| `client_secret_ref` | text | yes |  |  |
+| `signing_key_ref` | text |  |  |  |
+| `environment` | enum `eta_environment` | yes | `'preprod'` |  |
+| `activation_status` | enum `eta_activation_status` | yes | `'not_configured'` |  |
+| `online_device_id` | uuid |  |  | FK → `pos_devices.id` (restrict) |
+| `wire_context_json` | jsonb |  |  |  |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+
+Unique: `(tenant_id)`
+
+#### `product_tax_codes`
+
+RLS: enabled + forced (policy `product_tax_codes_isolation`)
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `product_id` | uuid | yes |  | FK → `products.id` (cascade) |
+| `code_source` | enum `eta_code_source` | yes |  |  |
+| `item_code` | text | yes |  |  |
+| `egs_approval_status` | text |  |  |  |
+| `tax_type` | text | yes |  |  |
+| `tax_sub_type` | text |  |  |  |
+| `unit_type` | text | yes |  |  |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+
+Unique: `(tenant_id, product_id)`
+
 ### `src/server/inventory/schema.ts`
 
 #### `inventory_items`
@@ -710,6 +832,7 @@ RLS: enabled + forced (policy `orders_isolation`)
 | `payment_provider_ref` | text |  |  |  |
 | `customer_name` | text | yes |  |  |
 | `customer_phone` | text | yes |  |  |
+| `customer_email` | text |  |  |  |
 | `notes` | text |  |  |  |
 | `cashier_user_id` | uuid |  |  |  |
 | `rx_review_status` | enum `rx_review_status` | yes | `'not_required'` |  |
@@ -782,6 +905,7 @@ RLS: enabled + forced (policy `refund_lines_isolation`)
 | `order_item_id` | uuid | yes |  | FK → `order_items.id` (cascade) |
 | `quantity` | integer | yes |  |  |
 | `amount` | numeric | yes |  |  |
+| `vat_amount` | numeric | yes | `'0'` |  |
 | `restock` | boolean | yes | `False` |  |
 
 #### `refund_payments`
@@ -813,6 +937,7 @@ RLS: enabled + forced (policy `refunds_isolation`)
 | `reason_code` | text | yes |  |  |
 | `reason_text` | text |  |  |  |
 | `total_amount` | numeric | yes |  |  |
+| `vat_amount` | numeric | yes | `'0'` |  |
 | `by_user_id` | uuid | yes |  | FK → `users.id` |
 | `authorized_by_user_id` | uuid |  |  | FK → `users.id` |
 | `shift_id` | uuid |  |  |  |
