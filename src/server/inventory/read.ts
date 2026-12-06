@@ -1,6 +1,6 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
-import { inventoryItems, inventoryLots, storageLocations, stockLedger, stockCounts } from "./schema";
+import { inventoryItems, inventoryLots, storageLocations, stockLedger, stockCounts, stockCountLines } from "./schema";
 import type { InventoryItem, InventoryLot, StockCount, StorageLocation } from "./schema";
 
 const MAX_LIMIT = 200;
@@ -99,4 +99,87 @@ export async function listCounts(
     .where(f.status ? eq(stockCounts.status, f.status) : undefined)
     .orderBy(desc(stockCounts.startedAt))
     .limit(clamp(f.limit)));
+}
+
+export type CountSheetRow = {
+  itemId: string; nameEn: string; baseUom: string;
+  /** What the system holds at the counted location, in the item's base unit. */
+  systemQty: number;
+  /** null until someone has counted the item. */
+  countedQty: number | null;
+  varianceQty: number | null;
+};
+export type CountSheet = { count: StockCount; locationName: string; rows: CountSheetRow[] };
+
+/**
+ * One count as the screen shows it: a row per active item at the counted
+ * location, whether or not it has been counted yet.
+ *
+ * `systemQty` for an uncounted item is the live ledger figure for THIS location.
+ * An item never stocked here still gets a row, at zero, because finding stock
+ * the system does not know about is exactly what a count is for.
+ */
+export async function getCountSheet(tenantId: string, countId: string): Promise<CountSheet | null> {
+  return withTenant(tenantId, async (tx) => {
+    const [found] = await tx.select({ count: stockCounts, locationName: storageLocations.name })
+      .from(stockCounts)
+      .innerJoin(storageLocations, eq(storageLocations.id, stockCounts.locationId))
+      .where(eq(stockCounts.id, countId)).limit(1);
+    if (!found) return null;
+
+    const lines = await tx.select().from(stockCountLines).where(eq(stockCountLines.countId, countId));
+    const lineOf = new Map(lines.map((l) => [l.itemId, l]));
+    const open = found.count.status === "open";
+
+    // An open sheet offers every active item. A closed one is a record: only
+    // what was counted, including items retired since — and never today's
+    // on-hand for the rest, which would read as part of the stocktake.
+    const counted = lines.length > 0 ? inArray(inventoryItems.id, lines.map((l) => l.itemId)) : undefined;
+    const active = eq(inventoryItems.isActive, true);
+    const scope = open ? (counted ? or(active, counted) : active) : counted;
+    if (!scope) return { ...found, rows: [] };
+
+    const items = await tx.select({
+      itemId: inventoryItems.id, nameEn: inventoryItems.nameEn, baseUom: inventoryItems.baseUom,
+    }).from(inventoryItems).where(scope).orderBy(inventoryItems.nameEn);
+
+    const held = open
+      ? await tx.select({
+          itemId: stockLedger.itemId, onHand: sql<string>`COALESCE(SUM(${stockLedger.qty}), 0)`,
+        }).from(stockLedger).where(eq(stockLedger.locationId, found.count.locationId)).groupBy(stockLedger.itemId)
+      : [];
+    const onHandOf = new Map(held.map((h) => [h.itemId, Number(h.onHand)]));
+
+    return {
+      ...found,
+      rows: items.map((item) => {
+        const line = lineOf.get(item.itemId);
+        // A counted line keeps the figure the system held when it was counted,
+        // which is what commit measures the variance against.
+        return line
+          ? { ...item, systemQty: Number(line.systemQty), countedQty: Number(line.countedQty), varianceQty: Number(line.varianceQty) }
+          : { ...item, systemQty: onHandOf.get(item.itemId) ?? 0, countedQty: null, varianceQty: null };
+      }),
+    };
+  });
+}
+
+export type CountSummary = StockCount & { locationName: string; countedLines: number; varianceLines: number };
+
+/** Counts for the history list: newest first, with where each was taken and what it found. */
+export async function listCountSummaries(tenantId: string, f: { limit?: number } = {}): Promise<CountSummary[]> {
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx.select({
+      count: stockCounts,
+      locationName: storageLocations.name,
+      countedLines: sql<number>`COUNT(${stockCountLines.id})::int`,
+      varianceLines: sql<number>`(COUNT(*) FILTER (WHERE ${stockCountLines.varianceQty} <> 0))::int`,
+    }).from(stockCounts)
+      .innerJoin(storageLocations, eq(storageLocations.id, stockCounts.locationId))
+      .leftJoin(stockCountLines, eq(stockCountLines.countId, stockCounts.id))
+      .groupBy(stockCounts.id, storageLocations.name)
+      .orderBy(desc(stockCounts.startedAt))
+      .limit(clamp(f.limit));
+    return rows.map(({ count, ...rest }) => ({ ...count, ...rest }));
+  });
 }

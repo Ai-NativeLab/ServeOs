@@ -14,7 +14,7 @@ import {
 } from "./schema";
 import { qty, roundQty, toBase, withWaste, scaleForYield, assertInventoryUom, type Uom } from "./uom";
 import type { UnitOfMeasure } from "@/server/catalog/uom-values";
-import { OutOfStockError, InventoryConfigError } from "./errors";
+import { OutOfStockError, InventoryConfigError, StockCountInputError } from "./errors";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -441,6 +441,71 @@ export async function addCountLines(
   }
 }
 
+export type CountEntry = { itemId: string; countedQty: number | null };
+
+/**
+ * Saves the count sheet as the dashboard posts it: the whole sheet, every time.
+ *
+ * That is why this is not a plain `addCountLines` call. `addCountLines`
+ * re-snapshots `systemQty` for every line it is handed, which is right for a
+ * line someone has just counted and wrong for one they counted an hour ago and
+ * did not touch: re-measured against a ledger that has since moved, a real
+ * shortage reads as "no variance" and never reaches the ledger. So a line whose
+ * counted figure has not changed is left exactly as it was.
+ */
+export async function saveCountEntries(
+  tx: Tx, tenantId: string, countId: string, entries: CountEntry[], audit?: AuditActorInput,
+): Promise<void> {
+  // NaN and Infinity are valid Postgres numerics, so nothing downstream would
+  // stop them; a negative count is simply not a count.
+  if (entries.some((e) => e.countedQty !== null && !(Number.isFinite(e.countedQty) && e.countedQty >= 0))) {
+    throw new StockCountInputError("invalid_quantity");
+  }
+
+  // Checked here rather than left to addCountLines/commitCount: those raise
+  // InventoryConfigError, whose operator message ("isn't fully configured")
+  // would be the wrong thing to toast at someone who double-clicked Complete —
+  // and addCountLines skips the check altogether when no line has changed.
+  const [count] = await tx.select({ status: stockCounts.status }).from(stockCounts)
+    .where(eq(stockCounts.id, countId)).limit(1);
+  if (!count) throw new StockCountInputError("not_found");
+  if (count.status !== "open") throw new StockCountInputError("not_open");
+
+  const saved = await tx.select().from(stockCountLines).where(eq(stockCountLines.countId, countId));
+  const savedQty = new Map(saved.map((l) => [l.itemId, Number(l.countedQty)]));
+
+  // A cleared field takes the item back out of the count: it was entered
+  // against the wrong row, and leaving the line would adjust stock nobody counted.
+  const cleared = entries.filter((e) => e.countedQty === null && savedQty.has(e.itemId)).map((e) => e.itemId);
+  if (cleared.length > 0) {
+    await tx.delete(stockCountLines).where(and(
+      eq(stockCountLines.countId, countId), inArray(stockCountLines.itemId, cleared),
+    ));
+  }
+
+  const changed = entries.filter((e): e is { itemId: string; countedQty: number } => {
+    if (e.countedQty === null) return false;
+    const before = savedQty.get(e.itemId);
+    return before === undefined || Math.abs(before - roundQty(e.countedQty)) >= EPS;
+  });
+  await addCountLines(tx, tenantId, countId, changed);
+
+  // No stock has moved yet, but a figure entered and then withdrawn before
+  // completion is how a shortage goes missing, so an edit to the sheet is
+  // recorded. A save that changed nothing is not an event.
+  if (audit && changed.length + cleared.length > 0) {
+    await recordAuditEvent({ tenantId, actorUserId: audit.actorUserId, fingerprint: audit.fingerprint }, {
+      action: "inventory.count.saved", entityType: "stock_count", entityId: countId,
+      summary: `Stock count sheet saved: ${changed.length} recorded, ${cleared.length} cleared`,
+      metadata: {
+        recorded: changed.length, cleared: cleared.length,
+        recordedItemIds: changed.map((e) => e.itemId), clearedItemIds: cleared,
+      },
+      actorType: audit.actorType,
+    }, tx);
+  }
+}
+
 /**
  * Opens a count against one of the branch's own locations. The membership check
  * matters because a count SNAPSHOTS whatever location it is pointed at: opened
@@ -465,6 +530,31 @@ export async function openCount(
   }).returning();
   await addCountLines(tx, a.tenantId, created.id, a.lines ?? []);
   return created;
+}
+
+/**
+ * Starts a count from the dashboard, which knows only the location: the branch
+ * is the location's own, so it cannot be posted wrong.
+ *
+ * A location with a count already open gets that count back. Two open counts on
+ * one shelf would each snapshot it and each post a variance at completion,
+ * adjusting the same discrepancy twice.
+ */
+export async function startCount(
+  tx: Tx, a: { tenantId: string; locationId: string; startedByUserId: string | null },
+): Promise<StockCount> {
+  // RLS hides another tenant's location, so a foreign id reads as missing.
+  const [loc] = await tx.select().from(storageLocations)
+    .where(eq(storageLocations.id, a.locationId)).limit(1);
+  if (!loc) throw new StockCountInputError("location_not_found");
+
+  const [open] = await tx.select().from(stockCounts)
+    .where(and(eq(stockCounts.locationId, loc.id), eq(stockCounts.status, "open"))).limit(1);
+  if (open) return open;
+
+  return openCount(tx, {
+    tenantId: a.tenantId, branchId: loc.branchId, locationId: loc.id, startedByUserId: a.startedByUserId,
+  });
 }
 
 /**
@@ -538,6 +628,24 @@ export async function commitCount(
       actorType: audit.actorType,
     }, tx);
   }
+}
+
+/**
+ * Completes a count from the dashboard sheet: saves what is on screen, then
+ * commits, in the caller's one transaction — so the adjustments posted are for
+ * exactly the figures the operator was looking at when they confirmed.
+ */
+export async function completeCount(
+  tx: Tx, tenantId: string, countId: string, entries: CountEntry[],
+  byUserId: string | null, audit?: AuditActorInput,
+): Promise<void> {
+  await saveCountEntries(tx, tenantId, countId, entries, audit);
+  // An empty count would close as "committed" having checked nothing, which
+  // reads in the history as a clean stocktake that never happened.
+  const [line] = await tx.select({ id: stockCountLines.id }).from(stockCountLines)
+    .where(eq(stockCountLines.countId, countId)).limit(1);
+  if (!line) throw new StockCountInputError("nothing_counted");
+  await commitCount(tx, tenantId, countId, byUserId, audit);
 }
 
 /**

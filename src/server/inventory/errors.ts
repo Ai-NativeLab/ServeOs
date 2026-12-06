@@ -34,3 +34,31 @@ export class InventoryConfigError extends DomainError {
     return locale === "ar" ? "إعداد المخزون غير مكتمل" : "Inventory isn't fully configured for this item";
   }
 }
+
+/**
+ * Raised when a stock count sheet cannot be saved or completed as posted. This
+ * is operator feedback, not a misconfiguration, so it carries its own wording
+ * instead of borrowing `InventoryConfigError`'s "isn't fully configured".
+ */
+export class StockCountInputError extends DomainError {
+  readonly code = "stock_count_input";
+  constructor(readonly reason: "invalid_quantity" | "nothing_counted" | "not_open" | "not_found" | "location_not_found") {
+    super(`Stock count rejected: ${reason}`);
+    this.name = "StockCountInputError";
+  }
+  messageFor(locale: Locale): string {
+    const ar = locale === "ar";
+    switch (this.reason) {
+      case "nothing_counted":
+        return ar ? "أدخل كمية مجرودة واحدة على الأقل قبل إنهاء الجرد" : "Enter at least one counted quantity before completing the count";
+      case "not_open":
+        return ar ? "تم إنهاء هذا الجرد بالفعل" : "This count has already been completed";
+      case "location_not_found":
+        return ar ? "اختر مكان التخزين المراد جرده" : "Choose the storage location to count";
+      case "not_found":
+        return ar ? "الجرد غير موجود" : "Stock count not found";
+      case "invalid_quantity":
+        return ar ? "الكميات المجرودة يجب أن تكون أرقامًا لا تقل عن صفر" : "Counted quantities must be numbers of zero or more";
+    }
+  }
+}
