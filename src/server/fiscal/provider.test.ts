@@ -132,12 +132,18 @@ describe("resolveFiscalProvider", () => {
     expect(resolveFiscalProvider({ country: "EG" })).toBe(resolveFiscalProvider({ country: "EG" }));
   });
 
-  it("returns the no-op provider for a non-EG tenant", () => {
-    expect(resolveFiscalProvider({ country: "SA" }).name).toBe("noop");
+  // Saudi Arabia was the stand-in "non-EG tenant" here until it got a provider
+  // of its own (#221); the no-op cases now use a country that still has none.
+  it("returns the ZATCA provider for an SA tenant", () => {
+    expect(resolveFiscalProvider({ country: "SA" }).name).toBe("zatca");
+  });
+
+  it("returns the no-op provider for a tenant in neither Egypt nor Saudi Arabia", () => {
+    expect(resolveFiscalProvider({ country: "AE" }).name).toBe("noop");
   });
 
   it("returns the same noop singleton across calls", () => {
-    expect(resolveFiscalProvider({ country: "SA" })).toBe(resolveFiscalProvider({ country: "SA" }));
+    expect(resolveFiscalProvider({ country: "AE" })).toBe(resolveFiscalProvider({ country: "AE" }));
   });
 });
 

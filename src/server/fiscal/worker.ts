@@ -7,7 +7,7 @@ import type { AuditContext } from "@/server/audit/service";
 import { etaSubmissions } from "./schema";
 import type { EtaDocType, EtaSubmissionStatus } from "./schema";
 import { resolveEtaConfig } from "./config";
-import { resolveFiscalProvider } from "./index";
+import { resolveEtaFiscalProvider } from "./index";
 import type { EtaConfig, FinalizedFiscalDocument, FiscalProvider, FiscalSubmitResult } from "./provider";
 import { FiscalDocumentError, redactedErrorSummary } from "./errors";
 import { EtaConfigError, EtaTransportError } from "./eta-transport-errors";
@@ -337,7 +337,7 @@ export async function drainEtaSubmissions(opts: DrainOptions = {}): Promise<Drai
       continue;
     }
 
-    const provider = opts.provider ?? resolveFiscalProvider(tenant);
+    const provider = opts.provider ?? resolveEtaFiscalProvider(tenant);
 
     if (opts.reconcile !== false) {
       const swept = await reconcileMissingReceipts({ tenantId: tenant.id }, { limit });

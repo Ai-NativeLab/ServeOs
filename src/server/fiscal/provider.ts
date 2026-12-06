@@ -452,8 +452,16 @@ export type EtaConfig = {
  * carries `etaErrorCode`, which is ETA's own code (`BadStructure`, `429`, ...)
  * rather than ours.
  */
-export interface FiscalProvider {
-  readonly name: string; // "eta" | "noop"
+/**
+ * `TConfig` is the resolved credential/config object a provider's networked
+ * calls take. It DEFAULTS to `EtaConfig`, so every pre-existing reference to
+ * `FiscalProvider` means exactly what it meant before the parameter existed;
+ * the Saudi provider is a `FiscalProvider<ZatcaConfig>` (`./zatca/provider`).
+ * The pure `build*` methods and the document/result types are shared as they
+ * are.
+ */
+export interface FiscalProvider<TConfig = EtaConfig> {
+  readonly name: string; // "eta" | "zatca" | "noop"
   /** Pure: builds an e-receipt FiscalDocument, no I/O. */
   buildReceipt(input: FiscalSaleInput): FiscalDocument;
   /** Pure: builds a return-receipt FiscalDocument, no I/O. */
@@ -463,7 +471,7 @@ export interface FiscalProvider {
   /** submit()/poll(): one document per submission — batching is out of
    *  contract; a batch submission model would require poll to return
    *  per-document results (`FiscalSubmitResult[]`). */
-  submit(finalized: FinalizedFiscalDocument, cfg: EtaConfig): Promise<FiscalSubmitResult>;
+  submit(finalized: FinalizedFiscalDocument, cfg: TConfig): Promise<FiscalSubmitResult>;
   /**
    * Polls a prior "submitted" result for its terminal accept/reject — see the
    * one-document-per-submission note on submit().
@@ -477,7 +485,7 @@ export interface FiscalProvider {
    * caller supplies it rather than the provider defaulting to a family and
    * being quietly wrong for the other.
    */
-  poll(submissionUuid: string, cfg: EtaConfig, docType: EtaDocType): Promise<FiscalSubmitResult>;
+  poll(submissionUuid: string, cfg: TConfig, docType: EtaDocType): Promise<FiscalSubmitResult>;
   /**
    * Looks a RECEIPT-FAMILY document up by its self-computed uuid — `null` when
    * ETA does not hold it (HTTP 404).
@@ -493,5 +501,5 @@ export interface FiscalProvider {
    * OPTIONAL: a provider without it (the no-op provider, simple test fakes)
    * simply makes the worker skip the lookup.
    */
-  lookupReceipt?(uuid: string, cfg: EtaConfig): Promise<FiscalSubmitResult | null>;
+  lookupReceipt?(uuid: string, cfg: TConfig): Promise<FiscalSubmitResult | null>;
 }
