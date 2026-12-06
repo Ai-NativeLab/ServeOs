@@ -236,30 +236,34 @@ Consequence to know: where a rounding amount is used, the document's VAT may
 differ by one halala from `orders.vat_amount` (which is not altered).
 
 **Tills built before that fix.** A till on an older build still computes with
-the old arithmetic, offline, and the customer pays *its* total — one cent below
-the server's on a tie. Every POS sale reaches the server as a replay
+the old arithmetic, offline, and the customer pays *its* total — a cent below
+the server's on a tie (two, rarely, with a service charge). Every POS sale reaches the server as a replay
 (`sync-ingest` → `recordSale` → `placeOrder`), and there the till's figures
-stand when, and only when, its total is within 0.01 of the server's **and** is
-exactly what the old arithmetic gives for the same subtotal, rates and fee
-(`computeOrderTotalsAsOlderTills`, the previous code kept verbatim for this one
-purpose). They are what is stored — `orders.total`, `vat_amount`,
+stand when, and only when, its total is exactly what the old arithmetic gives
+for the same subtotal, rates and fee (`computeOrderTotalsAsOlderTills`, the
+previous code kept verbatim for this one purpose) — an exact comparison, not a
+tolerance — **and** is within one cent of the server's per rounding step that
+can move the total: 0.01 with VAT on top only or a service charge only, 0.02
+with both. They are what is stored — `orders.total`, `vat_amount`,
 `service_charge_amount` — so the sale is `paid`, refunds reverse the stored VAT,
 reports balance against the drawer, and both tax authorities are told the same
 figures. The audit event is `pos.replay.rounding_accepted`, not
 `pos.replay.price_drift`. On the ZATCA invoice the VAT is still the rule's
 (BR-CO-17: 15 % of 1.50 is 0.23), so such a sale is a second source of a
 `PayableRoundingAmount` of −0.01: total with VAT 1.73, rounding −0.01, payable
-1.72. Any other difference — larger, or a cent the old arithmetic does not
+1.72. Any other difference — larger, or one the old arithmetic does not
 explain — is price drift exactly as before.
 
-Two limits, from a one-off scan of every subtotal to 3,000.00 in review round 2
+Two facts from a one-off scan of every subtotal to 3,000.00 in review round 2
 (not a test; `order-totals.test.ts` pins one example of the second): Egypt's
-14 % alone never produces a difference; and **with a service charge the two
-totals can be 0.02 apart** (a tie in the charge that pushes the VAT over a tie
-as well — 151 of the 4,386 differing subtotals at 15 % VAT + 10 % service, 39
-of 760 at 14 % + 10 %). Those are outside the one-cent tolerance and are still
-recorded as price drift with the sale `partially_paid`. Widening the tolerance
-is an owner decision, not made here.
+14 % alone never produces a difference; and **with a service charge on top of
+VAT the two totals can be 0.02 apart** (a tie in the charge that pushes the VAT
+over a tie as well — 151 of the 4,386 differing subtotals at 15 % VAT + 10 %
+service, 39 of 760 at 14 % + 10 %; never more than 0.02 at any rate pair
+scanned). Those are accepted
+under the same rule. On the ZATCA invoice such a sale needs no rounding amount:
+the stored charge is its own line, and the rule's VAT on that base is the VAT
+that was paid (40.15 + 4.01 = 44.16; 15 % is 6.62; 50.78).
 
 - **Order discount** → spread over the lines (each line's net is what was
   charged for it), not a document-level allowance.
@@ -964,7 +968,7 @@ and to the owner (cause, re-queue, corrected document, 24-hour warning).
 | Item | What changed |
 |---|---|
 | Retiring a device | The default unit always points at a unit that can sign, moves on retirement and activation, and can be chosen by the owner; a retired unit keeps reporting what it signed; a unit that failed its checks can be retired and replaced (§7.3) |
-| Older tills | A one-cent difference that is exactly the old rounding is accepted on replay and stored; refunds, ETA and ZATCA documents and reports follow the stored figures (§4.4) |
+| Older tills | A total that is exactly the old rounding of the same sale (one cent per rounding step: up to 0.02 with VAT and a service charge) is accepted on replay and stored; refunds, ETA and ZATCA documents and reports follow the stored figures (§4.4) |
 | Production gate | Enforced at signing and onboarding as well as selection and submission; the value's shape is checked; the till is told when invoicing is paused (§9.4) |
 | Unknown errors | Their own `zatca-unexpected` outcome, surfaced after three attempts (§12) |
 | Worker schedule | `.github/workflows/zatca-worker.yml` **fails** when `ZATCA_WORKER_URL` or `CRON_SECRET` is missing. Until they are set (or the workflow is disabled) every scheduled run is red |
@@ -975,8 +979,6 @@ and to the owner (cause, re-queue, corrected document, 24-hour warning).
 
 ### Known gaps in what was built
 
-- **A two-cent difference from an older till** (service charge and VAT both on
-  a tie) is still treated as price drift (§4.4).
 - **`orders.vat_amount` excludes the VAT inside a delivery fee** (D11), by
   decision (§4.6): ServeOS's own VAT analytics under-report it for Saudi
   delivery orders.
@@ -984,9 +986,10 @@ and to the owner (cause, re-queue, corrected document, 24-hour warning).
   surfaced (alert, attention list) but nothing in ServeOS can report them;
   the alert repeats daily while they wait. What the taxpayer must do about
   them is a question for the adviser.
-- **Onboarding in simulation or production without `ZATCA_API_BASE_*` set**
-  fails with an unhandled server error rather than an owner-worded refusal
-  (the addresses are now known — §14 U4 — but are not yet defaults).
+- **Simulation and production need `ZATCA_API_BASE_*` set.** Without it
+  onboarding and renewal are refused in owner wording before anything is
+  generated or sent, and the setting's name is logged; the addresses are now
+  known (§14 U4) but are not yet defaults.
 - **No pre-sale warning at the till** and no offline refusal (§8, §11.1).
 - **Purchasing screens** still print `EGP` and purchase orders default to
   `EGP` for every tenant — a purchasing-domain gap, not a tax-invoice one.
