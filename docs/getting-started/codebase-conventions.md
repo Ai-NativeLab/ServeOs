@@ -46,7 +46,7 @@ ServeOs/
 | `inventory` | items, locations, lots, ledger, recipes, counts, product links, UoM |
 | `notifications` | in-app notifications, email outbox, worker, email events |
 | `onboarding` | tenant registration and applications |
-| `order-alerts` | new-order alerts: web push subscriptions and fan-out (`PushProvider`), per-user alert switch, the dashboard's new-order feed |
+| `order-alerts` | new-order alerts: web push subscriptions (one per browser across all tenants, bound to the session) and fan-out (`PushProvider`), per-user alert switch, the dashboard's new-order feed |
 | `ordering` | `placeOrder`, order state machine, payments confirmation, cancellation |
 | `payments` | offline payment methods (InstaPay, Vodafone Cash, mobile wallet) |
 | `platform` | super-admin operations: approvals, suspensions, subscriptions, platform `audit_logs` |
@@ -54,6 +54,7 @@ ServeOs/
 | `prescriptions` | prescription upload (private bucket) and review |
 | `purchasing` | suppliers, purchase orders, receiving, variance, reorder |
 | `rbac` | permission list, role → permission map, `authorize` |
+| `runtime` | `afterResponse()` — run work after the response via Next's `after()`, inline outside a request |
 | `realtime` | Supabase Realtime publish + tokens |
 | `subscription` | plans (seed), subscriptions |
 | `tenancy` | tenants, tenant settings, host resolution, PWA manifest |
