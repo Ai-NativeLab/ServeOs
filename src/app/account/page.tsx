@@ -10,6 +10,7 @@ import type { I18n, MessageKey } from "@/lib/i18n";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
 import { AccountForms } from "./AccountForms";
 import { ProfileForm } from "./ProfileForm";
+import { VerificationPanel } from "./VerificationPanel";
 import { customerSignOutAction } from "./actions";
 
 /** The storefront account page — tenant from the host, like every other
@@ -63,6 +64,16 @@ export default async function AccountPage() {
             <section>
               <h2 className="eyebrow mb-3 text-primary-ink">{t("account.profile")}</h2>
               <ProfileForm name={me.name} phone={me.phone} defaultAddressText={me.defaultAddressText} />
+            </section>
+
+            <section>
+              <h2 className="eyebrow mb-3 text-primary-ink">{t("account.verification")}</h2>
+              <VerificationPanel
+                email={me.email}
+                emailVerified={me.emailVerifiedAt !== null}
+                phone={me.phone}
+                phoneVerified={me.phoneVerifiedAt !== null}
+              />
             </section>
 
             <section>
