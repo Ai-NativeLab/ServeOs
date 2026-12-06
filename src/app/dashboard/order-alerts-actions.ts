@@ -32,7 +32,11 @@ export async function subscribePushAction(subscription: PushSubscriptionInput): 
   try {
     await savePushSubscription(
       ctx.tenantId, ctx.user.id,
-      { endpoint: subscription?.endpoint, keys: subscription?.keys, userAgent: (await headers()).get("user-agent") },
+      {
+        endpoint: subscription?.endpoint, keys: subscription?.keys,
+        applicationServerKey: subscription?.applicationServerKey,
+        userAgent: (await headers()).get("user-agent"),
+      },
       { sessionToken: await sessionToken(), audit: await actionAudit(ctx) },
     );
   } catch (e) {

@@ -12,7 +12,7 @@ import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents } from "@/lib/realtime-client";
 import { createChime, type Chime } from "@/lib/alert-sound";
 import {
-  alertNotification, alertPollMs, initialAlertState, nextAlertState, urlBase64ToUint8Array,
+  alertNotification, alertPollMs, initialAlertState, nextAlertState, subscribedWithKey, urlBase64ToUint8Array,
   type AlertFeed, type AlertNotification, type AlertOrder, type AlertState,
 } from "@/lib/order-alerts";
 import {
@@ -47,6 +47,47 @@ async function showBrowserNotification(n: AlertNotification): Promise<void> {
       shown.close();
     };
   } catch { /* the sound and the toast have already said it */ }
+}
+
+/**
+ * Subscribes this browser under `publicKey` and registers the result for the
+ * signed-in user. A subscription left over from an earlier VAPID key blocks a
+ * new one (and could never work again), so it is retired first — in the
+ * browser and on the server. Needs notification permission to be granted
+ * already; it never prompts.
+ */
+async function subscribeDevice(publicKey: string): Promise<{ error?: string }> {
+  await navigator.serviceWorker.register("/sw.js");
+  const registration = await navigator.serviceWorker.ready;
+  const existing = await registration.pushManager.getSubscription();
+  if (existing && !subscribedWithKey(existing.options?.applicationServerKey, publicKey)) {
+    await unsubscribePushAction(existing.endpoint).catch(() => {});
+    await existing.unsubscribe();
+  }
+  const options = { userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(publicKey) };
+  let subscription: PushSubscription;
+  try {
+    subscription = await registration.pushManager.subscribe(options);
+  } catch {
+    // A browser that hides the old key still refuses a second subscription.
+    const stale = await registration.pushManager.getSubscription();
+    if (stale) {
+      await unsubscribePushAction(stale.endpoint).catch(() => {});
+      await stale.unsubscribe();
+    }
+    subscription = await registration.pushManager.subscribe(options);
+  }
+  const json = subscription.toJSON();
+  const result = await subscribePushAction({
+    endpoint: json.endpoint ?? "",
+    keys: { p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" },
+    applicationServerKey: publicKey,
+  });
+  if (result?.error) {
+    await subscription.unsubscribe();
+    return { error: result.error };
+  }
+  return {};
 }
 
 /**
@@ -99,7 +140,14 @@ export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
       try {
         const registration = await navigator.serviceWorker.getRegistration();
         const subscription = await registration?.pushManager.getSubscription();
-        const mine = subscription ? await pushStatusAction(subscription.endpoint) : false;
+        let mine = subscription ? await pushStatusAction(subscription.endpoint) : false;
+        // The VAPID keys were rotated since this browser subscribed: its
+        // subscription can never deliver again. The user had push on and has
+        // already granted permission, so re-subscribe under the current key
+        // here, with no prompt — this is how a deliberate rotation heals.
+        if (mine && subscription && !subscribedWithKey(subscription.options?.applicationServerKey, pushPublicKey)) {
+          mine = readPermission() === "granted" && !(await subscribeDevice(pushPublicKey)).error;
+        }
         if (!cancelled) setPush(mine ? "on" : "off");
       } catch {
         if (!cancelled) setPush("off");
@@ -201,24 +249,8 @@ export function OrderAlerts({ enabled, realtime, pushPublicKey }: {
     setBusy(true);
     try {
       if ((await askPermission()) !== "granted") return;
-      await navigator.serviceWorker.register("/sw.js");
-      const registration = await navigator.serviceWorker.ready;
-      const options = { userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(pushPublicKey) };
-      let subscription: PushSubscription;
-      try {
-        subscription = await registration.pushManager.subscribe(options);
-      } catch {
-        // A subscription made under an older VAPID key blocks a new one.
-        await (await registration.pushManager.getSubscription())?.unsubscribe();
-        subscription = await registration.pushManager.subscribe(options);
-      }
-      const json = subscription.toJSON();
-      const result = await subscribePushAction({
-        endpoint: json.endpoint ?? "",
-        keys: { p256dh: json.keys?.p256dh ?? "", auth: json.keys?.auth ?? "" },
-      });
-      if (result?.error) {
-        await subscription.unsubscribe();
+      const result = await subscribeDevice(pushPublicKey);
+      if (result.error) {
         toast.error(result.error);
         return;
       }

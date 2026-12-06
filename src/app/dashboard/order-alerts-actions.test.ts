@@ -110,6 +110,18 @@ describe("order-alert actions — permission gate", () => {
   });
 });
 
+describe("subscribePushAction — what it records", () => {
+  it("records the session the device is used under and the VAPID key it subscribed with", async () => {
+    const s = await seed("oa-act-rec", ["owner"]);
+    current = s.ctx;
+    cookieJar.set("serveos_session", await createSession(s.user.id));
+    await subscribePushAction({ ...device, applicationServerKey: "BKey_used-by-this-browser" });
+    const [row] = await subs(s.tenantId);
+    expect(row.applicationServerKey).toBe("BKey_used-by-this-browser");
+    expect(row.sessionHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
 describe("sign-out", () => {
   it("removes the push subscription of the device being signed out of, and leaves the user's other devices", async () => {
     const s = await seed("oa-signout", ["owner"]);
