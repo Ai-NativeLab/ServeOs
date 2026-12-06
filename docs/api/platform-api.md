@@ -47,6 +47,9 @@ Customer cancellation. Returns `{ status }`; **422** `{ error, code }` when the 
 ### POST /api/prescriptions — customer session required
 Multipart form with `file`. Only on a storefront host (`x-surface: storefront`) whose vertical has the `prescriptionUpload` capability (pharmacy). The image goes to the **private** `prescriptions` storage bucket; the response is `{ id, status }` — never a URL. 401 when the customer is not signed in.
 
+### POST /api/payment-proof — no session; storefront host only
+Multipart form with `file` (and optionally `replaces`, the id of an earlier upload this one supersedes). For a shopper paying by an offline method (InstaPay, wallet, bank transfer). The request must carry a same-site `Origin` header; the body is capped at 4 MB whether or not it declares a length; the image must be a JPEG, PNG or WebP by its content, not just its label. Uploads are limited per client address and per store per hour (**429** beyond that) and refused (**404**) for a store with no enabled offline method. The image goes to the **private** `payment-proofs` storage bucket; the response is `{ id }` — never a URL or path. The id is sent as `paymentProofId` with `POST /api/orders`, and staff see the image in the payments queue through a signed URL that expires after five minutes. Uploads never attached to an order are deleted after 24 hours by the daily worker tick.
+
 ## Dashboard (staff session)
 
 | Route | Guard | Response |

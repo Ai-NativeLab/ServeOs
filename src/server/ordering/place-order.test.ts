@@ -873,20 +873,134 @@ describe("listAwaitingPaymentOrders", () => {
   });
 });
 
-describe("placeOrder paymentProofUrl sanitization", () => {
-  it("drops a javascript: proof URL (stored XSS) and stores null instead", async () => {
-    const { t, branch, pizza } = await setup("xss1");
+describe("placeOrder attaches the shopper's payment receipt", () => {
+  async function scene(slug: string) {
+    const ctx = await setup(slug);
     const { upsertOfflineMethod } = await import("@/server/payments/offline/methods");
-    await upsertOfflineMethod(t.id, { type: "instapay", label: "InstaPay", payToDetail: "a@instapay" });
+    await upsertOfflineMethod(ctx.t.id, { type: "instapay", label: "InstaPay", payToDetail: "a@instapay" });
+    return ctx;
+  }
+  async function receipt(tenantId: string, over: Record<string, unknown> = {}) {
+    const { paymentProofUploads } = await import("@/server/payments/offline/proof.schema");
+    const [row] = await withTenant(tenantId, (tx) => tx.insert(paymentProofUploads)
+      .values({ tenantId, path: `${tenantId}/${crypto.randomUUID()}.jpg`, contentType: "image/jpeg", sizeBytes: 1234, ...over }).returning());
+    return row;
+  }
+  const order = (ctx: Awaited<ReturnType<typeof scene>>, extra: Record<string, unknown>) => placeOrder(ctx.t.id, {
+    branchId: ctx.branch.id, fulfillmentType: "pickup", customerName: "A", customerPhone: "01000000001",
+    paymentMethod: "instapay", paymentReference: "IP-1",
+    lines: [{ productId: ctx.pizza.id, quantity: 1, selectedOptionIds: [] }], ...extra,
+  });
+  const read = async (tenantId: string, orderId: string) => (await import("./service")).getOrder(tenantId, orderId);
+  const proofRow = async (tenantId: string, id: string) => {
+    const { paymentProofUploads } = await import("@/server/payments/offline/proof.schema");
+    const [row] = await withTenant(tenantId, (tx) => tx.select().from(paymentProofUploads).where(eq(paymentProofUploads.id, id)));
+    return row;
+  };
+
+  it("stores the receipt's storage PATH on the order — never a URL — and marks the upload attached", async () => {
+    const ctx = await scene("proof-attach");
+    const proof = await receipt(ctx.t.id);
+    const res = await order(ctx, { paymentProofId: proof.id });
+
+    const placed = await read(ctx.t.id, res.orderId);
+    expect(placed.paymentProofPath).toBe(proof.path);
+    expect(placed.paymentProofPath).not.toMatch(/^https?:/);
+    expect(placed.paymentProofUrl).toBeNull();
+    const row = await proofRow(ctx.t.id, proof.id);
+    expect(row.orderId).toBe(res.orderId);
+    expect(row.attachedAt).toBeInstanceOf(Date);
+  });
+
+  it("writes the audit event when — and only when — a receipt is attached", async () => {
+    const ctx = await scene("proof-audit");
+    const { auditEvents } = await import("@/server/audit/schema");
+    const attached = () => withTenant(ctx.t.id, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.action, "payment.proof_attached")));
+
+    await order(ctx, {});
+    expect(await attached()).toHaveLength(0);
+
+    const proof = await receipt(ctx.t.id);
+    const res = await order(ctx, { paymentProofId: proof.id });
+    const events = await attached();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ entityType: "order", entityId: res.orderId, actorType: "customer" });
+    expect(events[0].metadata).toMatchObject({ proofId: proof.id, contentType: "image/jpeg", sizeBytes: 1234 });
+    // The path is personal-data-adjacent and already on the order; it stays out of the trail.
+    expect(JSON.stringify(events[0].metadata)).not.toContain(proof.path);
+  });
+
+  it("ignores another store's receipt", async () => {
+    const mine = await scene("proof-mine");
+    const [other] = await db.insert(tenants).values({ slug: "proof-other", name: "O", country: "EG" }).returning();
+    const theirs = await receipt(other.id);
+    const res = await order(mine, { paymentProofId: theirs.id });
+    expect((await read(mine.t.id, res.orderId)).paymentProofPath).toBeNull();
+    expect((await proofRow(other.id, theirs.id)).orderId).toBeNull();
+  });
+
+  it("will not attach one receipt to two orders", async () => {
+    const ctx = await scene("proof-once");
+    const proof = await receipt(ctx.t.id);
+    const first = await order(ctx, { paymentProofId: proof.id });
+    const second = await order(ctx, { paymentProofId: proof.id, customerPhone: "01000000002" });
+    expect((await read(ctx.t.id, first.orderId)).paymentProofPath).toBe(proof.path);
+    expect((await read(ctx.t.id, second.orderId)).paymentProofPath).toBeNull();
+    expect((await proofRow(ctx.t.id, proof.id)).orderId).toBe(first.orderId);
+  });
+
+  it("ignores a receipt that was replaced, or that sat unclaimed for more than a day", async () => {
+    const ctx = await scene("proof-stale");
+    const replaced = await receipt(ctx.t.id, { replacedAt: new Date() });
+    const old = await receipt(ctx.t.id, { createdAt: new Date(Date.now() - 25 * 60 * 60_000) });
+    const a = await order(ctx, { paymentProofId: replaced.id });
+    const b = await order(ctx, { paymentProofId: old.id, customerPhone: "01000000002" });
+    expect((await read(ctx.t.id, a.orderId)).paymentProofPath).toBeNull();
+    expect((await read(ctx.t.id, b.orderId)).paymentProofPath).toBeNull();
+  });
+
+  it("ignores an id that is not a UUID, or that names nothing, without failing the order", async () => {
+    const ctx = await scene("proof-junk");
+    const a = await order(ctx, { paymentProofId: "'; drop table orders; --" });
+    const b = await order(ctx, { paymentProofId: crypto.randomUUID(), customerPhone: "01000000002" });
+    expect((await read(ctx.t.id, a.orderId)).paymentProofPath).toBeNull();
+    expect((await read(ctx.t.id, b.orderId)).paymentProofPath).toBeNull();
+  });
+
+  it("attaches nothing to a cash order", async () => {
+    const ctx = await scene("proof-cash");
+    const proof = await receipt(ctx.t.id);
+    const res = await order(ctx, { paymentMethod: "cash", paymentReference: undefined, paymentProofId: proof.id });
+    expect((await read(ctx.t.id, res.orderId)).paymentProofPath).toBeNull();
+    expect((await proofRow(ctx.t.id, proof.id)).orderId).toBeNull();
+  });
+});
+
+describe("placeOrder with a bank transfer", () => {
+  it("accepts bank when the store has enabled it, pending the merchant's confirmation", async () => {
+    const { t, branch, pizza } = await setup("bank-ok");
+    const { upsertOfflineMethod } = await import("@/server/payments/offline/methods");
+    await upsertOfflineMethod(t.id, { type: "bank", label: "Bank transfer", payToDetail: "EG380019000500000000263180002", bankName: "National Bank of Egypt", accountHolder: "Roma Foods LLC" });
     const res = await placeOrder(t.id, {
       branchId: branch.id, fulfillmentType: "pickup", customerName: "A", customerPhone: "01000000001",
-      paymentMethod: "instapay", paymentReference: "IP-XSS",
-      paymentProofUrl: "javascript:alert(1)",
+      paymentMethod: "bank", paymentReference: "TRX-99",
       lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [] }],
     });
     const { getOrder } = await import("./service");
     const order = await getOrder(t.id, res.orderId);
-    expect(order.paymentProofUrl).toBeNull();
+    expect(order.paymentMethod).toBe("bank");
+    expect(order.paymentStatus).toBe("pending_verification");
+    expect(order.paymentReference).toBe("TRX-99");
+  });
+
+  it("refuses bank for a store that has not enabled it", async () => {
+    const { t, branch, pizza } = await setup("bank-off");
+    const { PaymentMethodNotEnabledError } = await import("@/server/payments/offline/errors");
+    await expect(placeOrder(t.id, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "A", customerPhone: "01000000001",
+      paymentMethod: "bank", paymentReference: "TRX-99",
+      lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [] }],
+    })).rejects.toThrow(PaymentMethodNotEnabledError);
   });
 });
 

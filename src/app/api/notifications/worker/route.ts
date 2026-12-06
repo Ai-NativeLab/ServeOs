@@ -3,6 +3,7 @@ import { activeEmailProvider } from "@/server/email";
 import { drainOutbox } from "@/server/notifications/worker";
 import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
+import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -26,5 +27,16 @@ export async function GET(req: NextRequest) {
   // off / alert) and the cron slot.
   const email = await drainOutbox(activeEmailProvider());
   const whatsapp = await drainWhatsappStatus(new CloudApiProvider());
-  return NextResponse.json({ email, whatsapp });
+  // Housekeeping on the same daily tick (the plan allows no further crons):
+  // payment receipts never attached to an order after 24h, or replaced by a
+  // newer upload, are deleted from storage. Guarded on its own — a storage
+  // hiccup here must not turn a successful mail drain into a failed run.
+  let paymentProofs: { deleted: number; failed: number } | { error: string };
+  try {
+    paymentProofs = await purgeStalePaymentProofs();
+  } catch (error) {
+    console.error("payment proof cleanup failed", error);
+    paymentProofs = { error: "cleanup_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs });
 }

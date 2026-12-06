@@ -14,7 +14,7 @@ C4Context
 
     System(serveos, "ServeOS", "Next.js app + Electron POS")
 
-    System_Ext(supabase, "Supabase", "Postgres, Storage (media + prescriptions buckets), Realtime")
+    System_Ext(supabase, "Supabase", "Postgres, Storage (public media bucket; private prescriptions and payment-proofs buckets), Realtime")
     System_Ext(vercel, "Vercel", "Hosting, builds, cron")
     System_Ext(r2, "Cloudflare R2", "Nightly database backups")
     System_Ext(resend, "Resend", "Transactional email + delivery webhooks")

@@ -7,6 +7,7 @@ import { CUSTOMER_COOKIE } from "@/server/customers/require-customer";
 import { validateCustomerSession } from "@/server/customers/service";
 import { DomainError } from "@/shared/errors";
 import { isUuid } from "@/lib/uuid";
+import { paymentMethodEnum } from "@/server/ordering/schema";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -65,9 +66,14 @@ export async function POST(req: NextRequest) {
     areaId: typeof body.areaId === "string" ? body.areaId : undefined,
     addressText: typeof body.addressText === "string" ? body.addressText : undefined,
     scheduledFor: typeof body.scheduledFor === "string" ? body.scheduledFor : undefined,
-    paymentMethod: body.paymentMethod === "instapay" || body.paymentMethod === "vodafone_cash" || body.paymentMethod === "mobile_wallet" ? body.paymentMethod : "cash",
+    // An allowlist against the order enum itself, so a method added there is
+    // orderable here without a second list to forget (that is how `bank` came
+    // to be configurable-but-not-orderable). Anything unknown is cash.
+    paymentMethod: paymentMethodEnum.enumValues.find((m) => m === body.paymentMethod) ?? "cash",
     paymentReference: typeof body.paymentReference === "string" ? body.paymentReference : undefined,
-    paymentProofUrl: typeof body.paymentProofUrl === "string" ? body.paymentProofUrl : undefined,
+    // The receipt is named by the id the upload endpoint returned — never by a
+    // URL or path of the client's choosing.
+    paymentProofId: isUuid(body.paymentProofId) ? body.paymentProofId : undefined,
     lines: Array.isArray(body.lines)
       ? (body.lines as unknown[]).map((l): PlaceOrderLine => {
           const line = (l ?? {}) as Record<string, unknown>;

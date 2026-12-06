@@ -9,7 +9,7 @@ The catalogs below are **generated from source** (route files and their exported
 
 ## 1. Conventions that actually hold
 
-- **Body format:** JSON, except `POST /api/media-upload` and `POST /api/prescriptions`, which take `multipart/form-data`.
+- **Body format:** JSON, except `POST /api/media-upload`, `POST /api/prescriptions` and `POST /api/payment-proof`, which take `multipart/form-data`.
 - **Errors:** handlers return `{ "error": string }` with the status code. Domain errors from the ordering service (`DomainError`) additionally carry a machine-readable `code` and are returned as **422** (`POST /api/orders`, `POST /api/orders/[token]/cancel`). There is no shared `details` field.
 - **Auth failures:** staff routes built on `resolveInventoryContext` / `resolvePurchasingContext` return **401** with no session and **403** without the permission. `requireAuditPermission` routes return 403 on a missing permission; an unauthenticated caller gets the `/login` redirect thrown by `requireDashboardUser`. POS routes return **401** for a bad device or cashier token and **403** (`PosForbiddenError`) for a missing permission.
 - **Dynamic params:** `params` is a `Promise` in this Next.js version and is awaited in every handler.
@@ -134,6 +134,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | GET | `/api/orders/[token]/status` | Public | — | Order status by status token |
 | POST | `/api/orders` | Public | — | Storefront checkout (`placeOrder`); attaches the signed-in customer if any |
 | POST | `/api/prescriptions` | Customer session | — | Customer uploads a prescription image (pharmacy storefronts only) |
+| POST | `/api/payment-proof` | None (storefront host, same-site `Origin` required) | — | Shopper uploads a payment receipt image for an offline payment: JPEG/PNG/WebP by content, max 4 MB, capped per address and per store per hour; stored in the private `payment-proofs` bucket; returns `{ id }` to send as `paymentProofId` |
 | GET | `/api/whatsapp/webhook` | Meta verify token | — | Meta subscription handshake (`hub.verify_token`) |
 | POST | `/api/whatsapp/webhook` | Meta HMAC signature | — | Inbound WhatsApp messages/statuses |
 

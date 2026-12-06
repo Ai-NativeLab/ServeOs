@@ -123,6 +123,8 @@ thing — the Supabase project also needs a one-time SQL policy, see
 ```
 SUPABASE_URL=https://<ref>.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=<service role key>
+# Storage buckets these two keys reach: `media` (public), `prescriptions` and
+# `payment-proofs` (both private). Without them uploads answer 501 locally.
 SUPABASE_JWT_SECRET=<project JWT secret>
 NEXT_PUBLIC_SUPABASE_URL=https://<ref>.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
