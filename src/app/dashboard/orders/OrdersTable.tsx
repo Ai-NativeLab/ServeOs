@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bike, ShoppingBag } from "lucide-react";
@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
+import { BulkActions } from "./BulkActions";
 
 /** #165: an offline payment awaiting verification blocks hand-over — make that
  * impossible to miss on a busy kitchen screen, not just red text. */
@@ -85,6 +86,19 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
     if (timer.current) clearTimeout(timer.current);
   }, []);
 
+  // Selection is by id and survives a refresh; an order that has left the page
+  // (moved to another status tab, paged away) simply drops out of `selected`.
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
+  const selected = useMemo(() => rows.filter((r) => selectedIds.has(r.id)), [rows, selectedIds]);
+  const allSelected = rows.length > 0 && selected.length === rows.length;
+  const toggle = (id: string) => setSelectedIds((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+  const toggleAll = () => setSelectedIds(allSelected ? new Set() : new Set(rows.map((r) => r.id)));
+  const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
+
   if (rows.length === 0) {
     return filtered ? (
       <EmptyState title="No orders match" description="Try a different search term, or clear some filters." />
@@ -95,13 +109,21 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
 
   return (
     <>
+      <BulkActions selected={selected} onDone={clearSelection} />
+
       {/* Mobile: order cards */}
       <ul className="md:hidden space-y-2">
         {rows.map((r) => (
-          <li key={r.id}>
+          <li key={r.id} className="flex items-stretch gap-2">
+            <label className="flex items-center px-1">
+              <input
+                type="checkbox" className="size-4" checked={selectedIds.has(r.id)} onChange={() => toggle(r.id)}
+                aria-label={`Select order ${r.orderNumber}`}
+              />
+            </label>
             <Link
               href={`/dashboard/orders/${r.id}`}
-              className={cn("block rounded-xl border bg-card p-4", r.status === "pending" && "bg-primary/5")}
+              className={cn("block min-w-0 flex-1 rounded-xl border bg-card p-4", r.status === "pending" && "bg-primary/5")}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-sm">{r.orderNumber}</span>
@@ -135,6 +157,9 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
         <Table>
           <TableHeader>
             <TableRow>
+              <TableHead className="w-8">
+                <input type="checkbox" className="size-4" checked={allSelected} onChange={toggleAll} aria-label="Select all orders on this page" />
+              </TableHead>
               <TableHead className="eyebrow">#</TableHead>
               <TableHead className="eyebrow">Placed</TableHead>
               <TableHead className="eyebrow">Customer</TableHead>
@@ -152,6 +177,12 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
                 onClick={() => router.push(`/dashboard/orders/${r.id}`)}
                 className={cn("cursor-pointer", r.status === "pending" && "bg-primary/5")}
               >
+                <TableCell onClick={(e) => e.stopPropagation()}>
+                  <input
+                    type="checkbox" className="size-4" checked={selectedIds.has(r.id)} onChange={() => toggle(r.id)}
+                    aria-label={`Select order ${r.orderNumber}`}
+                  />
+                </TableCell>
                 <TableCell className="font-mono text-sm">
                   <Link
                     href={`/dashboard/orders/${r.id}`}

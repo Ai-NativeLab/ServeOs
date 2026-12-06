@@ -157,3 +157,17 @@ export class TotalMismatchError extends Error {
     this.name = "TotalMismatchError";
   }
 }
+
+/** G7 bulk status change: more orders selected than one request will process. */
+export class BulkLimitExceededError extends DomainError {
+  readonly code = "bulk_limit_exceeded";
+  constructor(public readonly limit: number, public readonly requested: number) {
+    super(`Bulk action over the limit: ${requested} > ${limit}`);
+    this.name = "BulkLimitExceededError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? `يمكن تحديث ${this.limit} طلب كحد أقصى في المرة الواحدة — تم تحديد ${this.requested}`
+      : `At most ${this.limit} orders can be updated at once — ${this.requested} were selected`;
+  }
+}
