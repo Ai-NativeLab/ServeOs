@@ -1,0 +1,332 @@
+# Order Operations (G7) — Design
+
+**Date:** 2026-12-07 · **Status:** in implementation on `feat/227-order-operations`
+· **Issue:** #227 (work package G7 of #214) · **Plan:**
+`docs/moai/plans/2026-12-07-order-operations.md`
+
+**Done when:** a staff member can find, annotate, print and export fifty orders
+without opening each one.
+
+Every section states the decision taken and, where it is a judgement call, what
+would change it. Nothing here is a menu.
+
+---
+
+## 1. Verified starting point (origin/main, `dee83e9`)
+
+- `/dashboard/orders` renders `OrdersTable`: four client-side tabs over
+  `listOrders(limit 100)`, polled / realtime-refreshed through
+  `/api/dashboard/orders`.
+- `/dashboard/orders/history` filters **paid** sales by date, order number,
+  phone, amount and cashier id (`listSales`, offset pages of 50).
+- `orders` has three hand-appended indexes (migration 0037, not declared in the
+  Drizzle schema): `(tenant_id, branch_id, placed_at)`, `(tenant_id,
+  order_number)`, `(tenant_id, customer_phone)`.
+- A POS sale is an `orders` row that stays `status = 'pending'` with
+  `payment_status = 'paid'`; the status column is the fulfilment axis only.
+- Stock is **deducted at placement** (`deductForOrderLine`, FIFO ledger); there
+  is no separate reservation. Cancel/reject reverses the ledger rows
+  (`reverseOrderDeductions`, idempotent per ledger row).
+- The only note on an order is the customer's (`orders.notes`).
+- `users` is a control table (no RLS), read through the global `db`.
+
+## 2. Surfaces
+
+| Surface | Route | Gate |
+|---|---|---|
+| Order list: search, filters, pagination, selection, bulk bar, assignee column, WhatsApp link, export button | `/dashboard/orders` (replaces the client-filtered queue) | `orders:manage` |
+| Order detail: staff notes, assignee, edit entry point, print links, WhatsApp link, edit history | `/dashboard/orders/[id]` | `orders:manage` |
+| Edit an order | `/dashboard/orders/[id]/edit` | `orders:edit` |
+| Invoice / packing slip | `/dashboard/orders/[id]/print/invoice`, `/print/packing-slip` | `orders:manage` |
+| CSV export | `GET /api/dashboard/orders/export` | `orders:export` |
+
+`/dashboard/orders/history` and `/api/dashboard/orders` are left untouched.
+
+**One list, not two.** The live queue and the searchable list are the same
+page. The four quick tabs survive as server-side links (`?view=pending` …), the
+page stays live through `router.refresh()` on `orders.changed` / `sync.applied`
+realtime events with the same poll fallback as today. *Would change it:* a
+kitchen-display use case that needs sub-second card updates on a wall screen —
+that is a separate screen, not a reason to keep search client-side.
+
+## 3. Permissions
+
+| Permission | owner | manager | staff | pharmacist | Covers |
+|---|---|---|---|---|---|
+| `orders:manage` (existing) | yes | yes | yes | yes | list, search, bulk status change, staff notes, assign / unassign, print, WhatsApp link |
+| `orders:edit` (new) | yes | yes | no | no | edit an order's content |
+| `orders:export` (new) | yes | yes | no | no | CSV export |
+
+Bulk status change needs nothing new: it performs the single transition staff
+already perform, once per order. Assignment is open to everyone who can manage
+orders (a small shop self-organises; claiming and handing over are the same
+action). *Would change it:* a merchant asking that staff may only claim for
+themselves — that is an `orders:assign` permission and a one-line check.
+
+## 4. Data model (migration 0056)
+
+```
+orders
+  + assigned_user_id  uuid null  → users(id) ON DELETE SET NULL
+  + assigned_at       timestamptz null
+
+order_notes            (RLS, tenant-isolated)
+  id, tenant_id → tenants, order_id → orders ON DELETE CASCADE,
+  author_user_id uuid null → users ON DELETE SET NULL,
+  author_name text not null        -- snapshot: a deactivated/deleted author still reads
+  body text not null, created_at timestamptz
+
+order_edit_events      (RLS, tenant-isolated)
+  id, tenant_id → tenants, order_id → orders ON DELETE CASCADE,
+  edited_by_user_id uuid null → users ON DELETE SET NULL,
+  editor_name text not null,
+  changes jsonb not null           -- { before: OrderEditSnapshot, after: OrderEditSnapshot }
+  created_at timestamptz
+```
+
+- **Notes are append-only.** No edit, no delete: a note is a handover record,
+  and "who said what, when" is the point. *Would change it:* a privacy request
+  to remove a note — handled by a manager-gated delete with its own audit event.
+- **Notes live in their own table** and are read by exactly two things: the
+  dashboard order detail and the list's note count. No storefront query, receipt
+  DTO or print page selects from `order_notes`; a test pins that the customer
+  order payload, the POS receipt DTO and both print pages do not contain a note
+  body.
+- **Edit history is its own table**, not `order_status_events`: that table's
+  `to_status` is NOT NULL and means "the fulfilment status moved". The detail
+  page's History merges both, by time.
+- The **audit chain** gets `order.note_added`, `order.assigned`,
+  `order.unassigned`, `order.edited`, `data.exported`. Audit metadata carries
+  field names, ids and money — never a second copy of a name, phone, address or
+  note body (the rule `recordCustomerPiiView` already states). The full
+  before/after of an edit, including the address, lives in the tenant-scoped
+  `order_edit_events` row.
+
+### Indexes and why
+
+| Index | Serves |
+|---|---|
+| `orders_tenant_placed (tenant_id, placed_at DESC, id DESC)` | The list order and its keyset cursor; date-range filters; the bounded newest-first walk every text search and low-cardinality filter rides on. |
+| `orders_tenant_status_placed (tenant_id, status, placed_at DESC, id DESC)` | The status tabs and status filter — the pending queue is the hottest read on the dashboard and must not walk completed history to find five rows. |
+| `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at DESC) WHERE assigned_user_id IS NOT NULL` | "My orders". Partial: almost every historical row is unassigned. |
+| `order_notes_order (order_id, created_at)` | Notes on a detail page; per-order note counts for one list page. |
+| `order_edit_events_order (order_id, created_at)` | Edit history on a detail page. |
+| existing `orders_order_number (tenant_id, order_number)` | A numeric search term resolves the order number by equality. |
+| existing `orders_customer_phone (tenant_id, customer_phone)` | A full phone number resolves by equality (both stored forms). |
+
+**No dedicated index for channel, payment status, payment method, fulfilment
+type or branch.** Each has 2–6 values; an index per column on the hottest write
+table buys little, and combined filters could not all be served anyway. They
+filter rows on the `(tenant_id, placed_at)` walk, which stops at the page size.
+
+**Customer-name search is `ILIKE '%term%'` with no trigram index — decided, with
+a stated limit.** A contains-match cannot use a btree. The right index is a
+`pg_trgm` GIN, which needs `CREATE EXTENSION` inside a migration, and on this
+platform a deploy *is* a migration: an extension the production role cannot
+create fails the build. That is not a risk to take inside a feature package
+that cannot be tested against Supabase from a worktree. The query is instead
+bounded three ways — tenant, every other filter, and a newest-first walk that
+stops at the page size — and measured (section 10). *Would change it:* a tenant
+past roughly half a million orders, or a p95 search above 300 ms; the follow-up
+is "enable `pg_trgm` on prod and QA by hand, then add
+`orders_customer_name_trgm`" as its own migration.
+
+## 5. Search, filters, pagination
+
+`searchOrders(tenantId, filters, { cursor, limit })` in
+`src/server/ordering/search.ts`.
+
+- **Free text `q`:** digits only → order number equals **or** phone contains
+  the digits; a full phone (10+ digits) also matches its normalised form by
+  equality. Anything else → customer name contains (case-insensitive), with
+  `%`, `_` and `\` escaped.
+- **Filters:** status (multi), placed-date range (calendar days in the tenant's
+  timezone, inclusive), channel, payment status, payment method, fulfilment
+  type, branch, assignee (a user id, or `unassigned`). Unknown enum values are
+  dropped, never passed to SQL.
+- **Keyset pagination**, newest first, on `(placed_at, id)`; page size 50; the
+  query fetches one extra row to know whether an older page exists. **No total
+  count**: `COUNT(*)` over a filtered six-figure set costs more than the page
+  itself and nobody acts on "page 1 of 2,133". *Would change it:* a reporting
+  need for totals — that belongs in analytics, which already aggregates.
+- Filters live in the query string through a GET form (the admin-console
+  convention), so a filtered list is a shareable, exportable URL.
+
+## 6. Bulk status change
+
+`bulkTransitionStatus(tenantId, orderIds, to, userId, reason?, audit?)` in
+`src/server/ordering/bulk.ts`.
+
+- At most **100** orders per call, de-duplicated. More is refused outright
+  rather than silently truncated.
+- Each order is one call to the existing `transitionStatus`, in its own
+  transaction, in the order given: state machine, prescription gate,
+  unverified-payment gate, restock on cancel/reject, WhatsApp status queue,
+  status event, audit event, realtime publish — unchanged, one per order.
+  Fiscal documents are not created by a status transition today (they follow
+  payment), so there is nothing fiscal to add; whatever `transitionStatus`
+  grows later, bulk inherits.
+- A refusal (any `DomainError`) is recorded and the loop continues. A
+  non-domain error (a bug, a lost connection) is also recorded against that
+  order as `unexpected_error` and the loop continues — one poisoned order must
+  not hide the result of the other forty-nine.
+- Result: `{ succeeded: [{orderId, orderNumber}], refused: [{orderId,
+  orderNumber | null, code, message}] }`, shown in a dialog that lists every
+  refusal with its reason.
+- The UI offers the union of legal next statuses of the selected orders;
+  cancel/reject ask for confirmation.
+
+## 7. Staff notes and assignment
+
+- `addOrderNote(tenantId, orderId, { body }, actor)`: trimmed, 1–2000
+  characters. `listOrderNotes(tenantId, orderId)` oldest first.
+- `assignOrder(tenantId, orderId, assigneeUserId | null, actor)`: the assignee
+  must be an **active** user of this tenant holding `orders:manage` through one
+  of their roles; resolved through `db` **before** the tenant transaction opens
+  (the two-connections-in-one-request deadlock rule). Assigning to the current
+  assignee is a no-op with no event. Any status can be assigned — a completed
+  order may still need someone to chase a complaint.
+- The list shows the assignee and filters by assignee.
+
+## 8. Editing an order
+
+`editOrder(tenantId, orderId, patch, actor)` in `src/server/ordering/edit.ts`.
+
+### Which statuses are editable, precisely
+
+| Change | Editable while | Why |
+|---|---|---|
+| **Priced content** — item quantities, added/removed items, fulfilment type, delivery area | `pending` only | `pending` is the only state in which the merchant has not yet accepted the order. Confirmation is the commitment: it is what the WhatsApp status message announces, what ends the customer's right to self-cancel, and what the kitchen starts work from. Changing what was ordered after that is a different conversation (cancel and re-order, or a refund), not a silent edit. |
+| **Delivery address text, customer's note** | `pending`, `confirmed`, `preparing`, `ready` | They move no money and no stock, and a wrong flat number is most often discovered when the driver is about to leave. Closed from `out_for_delivery` on: the goods have left, and the record must say where they were sent. |
+| Anything | never in `completed`, `rejected`, `cancelled` | Terminal. |
+
+Additional refusals, each with its own error code and bilingual message:
+
+- **POS sales are never content-editable.** A POS sale carries tenders, a
+  receipt and shift cash accounting; it is corrected with a refund or a void at
+  the till. (It also sits in `pending` forever, so the status rule alone would
+  not protect it.)
+- **Confirmed payment → the total is frozen.** If `payment_status` is anything
+  but `unpaid` or `pending_verification`, a change that would produce a
+  different `total` is refused. A change that leaves the total identical is
+  allowed.
+- **Live fiscal document → priced content is frozen entirely.** If the order
+  has an ETA document that is not `rejected`, items, fulfilment type and area
+  cannot change at all, even if the total would come out equal: the document
+  lists the lines. Address text and the note stay editable.
+- **`pending_verification` is editable, with a warning.** The payment is not
+  confirmed, so the rule above does not apply; the edit screen says the
+  customer's transfer was made for the previous total, and the payments queue
+  shows the new one.
+- **Prescription orders:** items cannot change when `rx_review_status` is not
+  `not_required` (the pharmacist reviewed a script against that basket), and a
+  prescription-only product cannot be added to any order by an edit.
+- **At least one item must remain.** Emptying an order is a cancellation.
+
+### How money is recomputed
+
+- **Kept lines keep the price the customer was quoted.** A quantity change
+  reprices the line from its own snapshot (`unit_base_price` + modifier deltas)
+  through `computeLineTotal`; a line discount is kept and capped at the new
+  gross.
+- **Added lines are priced from the live catalog** by the same resolver
+  `placeOrder` uses (extracted to `src/server/ordering/line-resolution.ts` so
+  there is one implementation): published, available at the branch, branch
+  price override, variant, modifier rules, dimensional pricing.
+- **Order-level discount keeps its proportion** of the items subtotal. That is
+  exactly a trade-account percentage, and the only order-level discount a web
+  or WhatsApp order can carry today.
+- **Delivery fee:** unchanged area and type → the fee quoted at placement;
+  a different area or pickup→delivery → that area's live fee (the area must be
+  active and belong to the order's branch); delivery→pickup → zero and the
+  address is cleared.
+- **The area's minimum order is not enforced on an edit.** It exists to stop
+  tiny orders being *placed*; when staff remove an out-of-stock item the
+  merchant decides whether the smaller order is still worth delivering, and can
+  reject it. *Would change it:* merchants reporting staff using edits to get
+  round the minimum.
+- **VAT and service charge use the tenant's live pricing settings**, through
+  `computeOrderTotals` — an edit is a re-quote. The order stores only the VAT
+  rate, not `pricesIncludeVat` or the service-charge rate, so the placement
+  regime cannot be reconstructed exactly; live settings are the only source
+  that cannot drift from `src/lib/order-totals.ts`. Totals are recomputed
+  **only** when priced content changes, so fixing an address never moves money.
+
+### How stock is adjusted
+
+Through the inventory module only, on the edit's own transaction:
+
+- Removed line → `reverseOrderDeductions({ orderItemIds: [id] })`, then the
+  `order_items` row is deleted.
+- Quantity changed → reverse that line's deductions in full, then
+  `deductForOrderLine` for the new quantity against the same `order_items` id.
+  Reversal is idempotent per ledger row, so a later cancel reverses only the
+  second, live set of deductions.
+- Added line → insert the row, then `deductForOrderLine`.
+- Untouched lines are not touched in the ledger.
+- The tenant's `allowNegativeStock` policy applies exactly as at placement; a
+  retail shortfall throws `OutOfStockError` and the whole edit rolls back.
+
+### What is recorded
+
+One `order_edit_events` row per edit with `{ before, after }` snapshots (items
+with quantity and line total, fulfilment type, area, address, note, subtotal,
+VAT, service charge, delivery fee, discount, total), one `order.edited` audit
+event (changed field names, item ids and quantities, totals before/after), and
+an `orders.changed` realtime publish after commit. An edit that changes nothing
+writes nothing.
+
+Concurrency: the edit locks the order row (`SELECT … FOR UPDATE`) and re-reads
+status inside the transaction, so it cannot interleave with a confirm.
+
+## 9. Print, export, WhatsApp
+
+**Print.** Two server-rendered pages under the dashboard route, with a print
+stylesheet that hides the dashboard chrome and a "Print" button
+(`window.print()`). Language is the tenant's `default_locale`; the strings are
+a local EN/AR dictionary in `src/app/dashboard/orders/[id]/print/print-copy.ts`
+(the storefront dictionaries are not on this branch), with `dir="rtl"` for
+Arabic. The **invoice** shows seller, order number and date, customer, lines,
+subtotal, discount, service charge, VAT, delivery, total, payment method and
+status, and — when the order has a fiscal document — the ETA QR, UUID, long id
+and document type/status. The **packing slip** shows the delivery/pickup block,
+the customer's note and lines with quantities, and **no prices**. Neither shows
+staff notes. Opening either logs `customer.pii_viewed`, as the detail page does.
+
+**Export.** `GET /api/dashboard/orders/export` takes the same query string as
+the list. UTF-8 with a byte-order mark, CRLF rows, streamed in batches of 500
+by keyset. **Row cap 10,000**; when hit, the file ends with a notice row
+("Export stopped at 10,000 orders — narrow the filters…", in English and
+Arabic) and the response carries `X-Export-Truncated: true`; the list page
+states the cap next to the button. Every text cell beginning with `=`, `+`,
+`-`, `@`, tab or carriage return is prefixed with an apostrophe (so a phone
+exported as `+20…` reads `'+20…` — safety over prettiness). One `data.exported`
+audit event per export, written before the first byte, with the filters, the
+row cap and the exported field names. Staff notes are not exported.
+
+**WhatsApp.** `customerWhatsappLink(order, tenant)` builds a `wa.me`
+click-to-chat URL through the existing `whatsappChatLink`. The stored phone is
+converted to international digits by the tenant's country (EG `01…` → `201…`,
+SA `05…` → `9665…`; `+`/`00` prefixes and WhatsApp `wa_id`s pass through). The
+POS walk-in sentinel and unparseable numbers produce no link. The prefilled
+message names the store and the order number, in the tenant's default locale.
+
+## 10. Performance evidence
+
+Recorded in the plan's verification section once measured against the
+dedicated test database with a synthetic tenant.
+
+## 11. Out of scope
+
+- Trigram index for name search (section 4).
+- Editing after confirmation, substitutions with customer approval, partial
+  fulfilment, splitting or merging orders.
+- Editing a POS sale; changing the customer's name or phone; changing the
+  branch or the scheduled time.
+- Editing or deleting a staff note; @mentions; notifications on assignment.
+- PDF generation, thermal-printer layouts, batch printing of several orders in
+  one job, per-tenant invoice branding beyond name and address.
+- Excel (`.xlsx`) output, scheduled exports, exporting line items.
+- Sending WhatsApp messages through the Cloud API from the dashboard (this is a
+  click-to-chat link only).
+- Changes to the POS app, the POS API or `/dashboard/orders/history`.
