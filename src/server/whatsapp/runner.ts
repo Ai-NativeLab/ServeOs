@@ -11,6 +11,7 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { computeCartTotals } from "@/lib/order-totals";
 import { getCheckoutPricing } from "@/server/tenancy/settings";
+import { getUsage, meterUsage } from "@/server/entitlements/service";
 import { reduce, type CatalogSlice } from "./reducer";
 import { whatsappConversations, whatsappOrderReceipts, type WhatsappAccount, type CartLine } from "./schema";
 import type { InboundMessage } from "./payload";
@@ -54,6 +55,23 @@ export async function handleInbound(
     const stale = conv.updatedAt.getTime() < Date.now() - CONVERSATION_TTL_MS;
     if (stale && conv.state !== "idle") {
       conv = { ...conv, state: "idle", cart: [], branchId: null, customerName: null };
+    }
+
+    // The plan's monthly message limit (issue #217). It is applied ONLY where a
+    // conversation would START: a shopper already part-way through an order is
+    // always answered to the end, because an order must never be refused
+    // mid-checkout over the merchant's plan. A new conversation past the limit
+    // and its grace band is not walked into the bot; it gets one message with
+    // the storefront link, so the shopper can still order.
+    const starting = conv.state === "idle" || conv.state === "placed";
+    if (starting && (await getUsage(tenantId, "messages")).state === "exceeded") {
+      await tx.update(whatsappConversations)
+        .set({ lastInboundAt: new Date(msg.timestamp * 1000), updatedAt: new Date(), profileName: msg.profileName ?? conv.profileName })
+        .where(eq(whatsappConversations.id, conv.id));
+      const tenant = await getTenantById(tenantId);
+      return tenant
+        ? [{ kind: "text" as const, body: `You can place your order here:\n${buildTenantUrl(tenant.slug)}` }]
+        : [];
     }
 
     const branches = (await listBranches(tenantId)).map((b) => ({ id: b.id, name: b.name }));
@@ -117,7 +135,34 @@ export async function handleInbound(
 
   for (const m of outbound) {
     await provider.send(account, msg.waId, m);
+    await countMessage(tenantId);
   }
+}
+
+/** Meters one sent message against the plan's monthly limit. The message has
+ *  already gone, so a metering failure is logged rather than thrown. */
+async function countMessage(tenantId: string): Promise<void> {
+  try {
+    await meterUsage(tenantId, "messages");
+  } catch (err) {
+    console.error(`[entitlements] message metering failed for tenant ${tenantId}`, err);
+  }
+}
+
+/**
+ * Whether this shopper is part-way through an order: a conversation that is past
+ * its start, not finished, and not gone stale (past the TTL handleInbound
+ * restarts it anyway). The rule that an order in progress is always finished
+ * hangs on this — both here, for the message limit, and in ingest, which would
+ * otherwise drop the shopper's next message the moment WhatsApp ordering leaves
+ * the merchant's plan.
+ */
+export async function conversationInProgress(tenantId: string, waId: string): Promise<boolean> {
+  const [conv] = await withTenant(tenantId, (tx) => tx.select().from(whatsappConversations)
+    .where(and(eq(whatsappConversations.tenantId, tenantId), eq(whatsappConversations.waId, waId)))
+    .limit(1));
+  if (!conv || conv.state === "idle" || conv.state === "placed") return false;
+  return conv.updatedAt.getTime() >= Date.now() - CONVERSATION_TTL_MS;
 }
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];

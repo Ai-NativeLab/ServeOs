@@ -1,4 +1,4 @@
-import { eq, and, or, ilike, desc, sql , gte , lte} from "drizzle-orm";
+import { eq, and, or, ilike, desc, sql , gte , lte, gt } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tenants } from "@/server/tenancy/schema";
 import { onboardingApplications } from "@/server/onboarding/schema";
@@ -14,6 +14,12 @@ import { branches } from "@/server/branches/schema";
 import { products } from "@/server/catalog/schema";
 import { orders } from "@/server/ordering/schema";
 import { invoices } from "@/server/billing/schema";
+import { settleNewestOpenInvoiceInTx } from "@/server/billing/service";
+import { grantSubscriptionPeriodInTx } from "@/server/subscription/service";
+import { withTenant } from "@/db/with-tenant";
+import type { AuditActorInput } from "@/server/audit/service";
+import { emptyFingerprint } from "@/server/audit/fingerprint";
+import { addTermMonths } from "@/shared/billing-terms";
 
 export async function listPendingApplications() {
   return db
@@ -290,25 +296,6 @@ export async function listTenantOptions(): Promise<TenantOption[]> {
     .orderBy(tenants.name);
 }
 
-async function setSubscriptionStatus(
-  tenantId: string,
-  status: Subscription["status"],
-  adminUserId: string,
-  action: string,
-): Promise<void> {
-  await db.transaction(async (tx) => {
-    const [sub] = await tx
-      .update(subscriptions)
-      .set({ status })
-      .where(eq(subscriptions.tenantId, tenantId))
-      .returning();
-    if (!sub) throw new Error("Subscription not found");
-    await tx
-      .insert(auditLogs)
-      .values({ tenantId, actorUserId: adminUserId, action, target: sub.id });
-  });
-}
-
 export async function activateTenant(
   tenantId: string,
   adminUserId: string,
@@ -333,59 +320,97 @@ export async function cancelSubscription(
   tenantId: string,
   adminUserId: string,
 ): Promise<void> {
-  await setSubscriptionStatus(
-    tenantId,
-    "canceled",
-    adminUserId,
-    "tenant.subscription.canceled",
-  );
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    const [sub] = await tx
+      .update(subscriptions)
+      // A cancellation also drops any plan change that was waiting.
+      .set({ status: "canceled", pendingPlanId: null, pendingTermMonths: null, pendingPeriodEnd: null })
+      .where(eq(subscriptions.tenantId, tenantId))
+      .returning();
+    if (!sub) throw new Error("Subscription not found");
+    // The paid period ends with the cancellation: close it on the invoice, which
+    // is the history platform MRR is read from.
+    await tx
+      .update(invoices)
+      .set({ periodEnd: now })
+      .where(
+        and(
+          eq(invoices.tenantId, tenantId),
+          eq(invoices.status, "paid"),
+          gt(invoices.periodEnd, now),
+        ),
+      );
+    await tx.insert(auditLogs).values({
+      tenantId,
+      actorUserId: adminUserId,
+      action: "tenant.subscription.canceled",
+      target: sub.id,
+    });
+  });
 }
 
+/** The platform admin as an actor on the tenant's own audit trail. */
+const adminAudit = (adminUserId: string): AuditActorInput => ({
+  actorUserId: adminUserId,
+  actorType: "user",
+  roleKey: "platform_admin",
+  fingerprint: emptyFingerprint(),
+});
+
+/**
+ * Admin override: the subscription is active WITHOUT a payment, until a real
+ * date — one month from now, or the date the admin supplies. It used to flip
+ * `status` and nothing else, leaving a subscription whose status said active
+ * while its dates said lapsed (so entitlements still served the Free plan) and
+ * which the lifecycle job could neither remind nor expire. Not revenue: no
+ * invoice is written, so platform MRR does not count it.
+ */
 export async function forceSubscriptionActive(
   tenantId: string,
   adminUserId: string,
+  opts: { until?: Date } = {},
 ): Promise<void> {
-  await setSubscriptionStatus(
-    tenantId,
-    "active",
-    adminUserId,
-    "tenant.subscription.forced_active",
-  );
+  const now = new Date();
+  const until = opts.until ?? addTermMonths(now, 1);
+  await withTenant(tenantId, async (tx) => {
+    const sub = await grantSubscriptionPeriodInTx(tx, tenantId, until, adminAudit(adminUserId), now);
+    await tx.insert(auditLogs).values({
+      tenantId,
+      actorUserId: adminUserId,
+      action: "tenant.subscription.forced_active",
+      target: sub.id,
+      metadata: { until: until.toISOString() },
+    });
+  });
 }
 
+/**
+ * Admin override: the newest open invoice is settled without payment proof.
+ *
+ * ONE TRANSACTION. The invoice is settled through the BillingProvider and the
+ * subscription activated on the same transaction as the platform audit row
+ * (billing.settleNewestOpenInvoiceInTx), so "paid" and "active for the term it
+ * bought" cannot come apart. With no open invoice there is nothing to settle,
+ * and the tenant is granted one month as "force active" would.
+ */
 export async function markSubscriptionPaid(
   tenantId: string,
   adminUserId: string,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const [inv] = await tx
-      .select()
-      .from(invoices)
-      .where(and(eq(invoices.tenantId, tenantId), eq(invoices.status, "open")))
-      .orderBy(desc(invoices.createdAt))
-      .limit(1);
-    if (inv) {
-      await tx
-        .update(invoices)
-        .set({
-          status: "paid",
-          method: "admin",
-          markedBy: adminUserId,
-          paidAt: new Date(),
-        })
-        .where(eq(invoices.id, inv.id));
-    }
-    const [sub] = await tx
-      .update(subscriptions)
-      .set({ status: "active" })
-      .where(eq(subscriptions.tenantId, tenantId))
-      .returning();
+  const now = new Date();
+  await withTenant(tenantId, async (tx) => {
+    const settled = await settleNewestOpenInvoiceInTx(tx, tenantId, adminUserId);
+    const [sub] = settled?.planId
+      ? await tx.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId)).limit(1)
+      : [await grantSubscriptionPeriodInTx(tx, tenantId, addTermMonths(now, 1), adminAudit(adminUserId), now)];
     if (!sub) throw new Error("Subscription not found");
     await tx.insert(auditLogs).values({
       tenantId,
       actorUserId: adminUserId,
       action: "tenant.subscription.marked_paid",
       target: sub.id,
+      metadata: { invoiceId: settled?.id ?? null },
     });
   });
 }

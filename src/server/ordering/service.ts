@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
-import { requireFeature, incrementUsage } from "@/server/entitlements/service";
+import { requireFeature, meterUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
 import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
@@ -726,10 +726,21 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     return placed;
   });
 
-  // Meter usage (control table, outside the tenant tx). By design (spec §2)
-  // there is NO hard cap in v1 — orders/month is recorded for visibility only,
-  // so checkUsage is intentionally not enforced at placement.
-  await incrementUsage(tenantId, "orders");
+  // Meter usage (control table, outside the tenant tx). The monthly order cap
+  // is NEVER enforced here: a shopper's order must not be refused mid-checkout
+  // because of the merchant's plan. The cap's consequence lands on the merchant
+  // instead — `checkUsage(tenantId, "orders")` in createProduct / createBranch /
+  // createStaff stops the store growing once the cap and its grace band are
+  // used up — and meterUsage tells the owner at 80%, at the cap, and at the end
+  // of the grace band.
+  //
+  // The order is already committed, so a metering failure is logged, not
+  // thrown: an error here would tell a shopper their placed order had failed.
+  try {
+    await meterUsage(tenantId, "orders");
+  } catch (err) {
+    console.error(`[entitlements] order metering failed for tenant ${tenantId}`, err);
+  }
   // Outside the transaction, after it commits: a broadcast for an order that
   // then rolled back would send every subscriber to refetch a row that never
   // existed. A replayed sale is silent here — its batch publishes once, in

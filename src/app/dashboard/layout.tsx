@@ -6,6 +6,18 @@ import { dashboardNavItems } from "@/components/dashboard/nav-items";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Topbar } from "@/components/dashboard/Topbar";
 import { Toaster } from "@/components/ui/sonner";
+import { PlanNotices } from "@/components/dashboard/PlanNotices";
+import { getPlanNotices, type PlanNotice } from "@/server/entitlements";
+
+/** The upgrade prompt must never take the dashboard down with it: a tenant with
+ *  no subscription row at all simply has no notices. */
+async function planNotices(tenantId: string): Promise<PlanNotice[]> {
+  try {
+    return await getPlanNotices(tenantId);
+  } catch {
+    return [];
+  }
+}
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   // The shell lets blocked statuses through so it can render the lockout
@@ -16,9 +28,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const { user, tenantId, tenant, roleKeys } = await requireDashboardUser({
     allowStatus: ["onboarding", "suspended", "rejected"],
   });
-  const [pending, unread] = await Promise.all([
+  const [pending, unread, notices] = await Promise.all([
     pendingOrderCount(tenantId),
     unreadNotificationCount(tenantId, user.id, roleKeys),
+    planNotices(tenantId),
   ]);
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant?.vertical as VerticalId));
   const items = dashboardNavItems(roleKeys, terms.catalogNoun.en, tenant?.country);
@@ -35,7 +48,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
           items={items}
           restaurantName={tenant?.name ?? "Restaurant"}
         />
-        <main className="flex-1 p-4 md:p-6 max-w-5xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 md:p-6 max-w-5xl w-full mx-auto">
+          <PlanNotices notices={notices} />
+          {children}
+        </main>
       </div>
       <Toaster richColors position="top-right" />
     </div>

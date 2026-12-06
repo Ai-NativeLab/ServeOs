@@ -7,6 +7,14 @@ export class QuotaExceededError extends DomainError {
     this.name = "QuotaExceededError";
   }
   messageFor(locale: Locale): string {
+    // The monthly order cap is not something the merchant "has too many of":
+    // it is why adding to the store is paused, and the message has to say so —
+    // "you've reached your orders limit" on a New product form explains nothing.
+    if (this.resource === "orders") {
+      return locale === "ar"
+        ? "استهلكت حصة الطلبات الشهرية في باقتك بما فيها الزيادة المسموحة، لذلك لا يمكن إضافة منتجات أو فروع حتى الشهر القادم. رقِّ باقتك من الإعدادات ← الفوترة."
+        : "You've used this month's order allowance on your plan, including the extra on top, so products and branches can't be added until next month. Upgrade in Settings → Billing.";
+    }
     return locale === "ar"
       ? `لقد وصلت إلى الحد الأقصى لـ ${this.resource}. يرجى ترقية باقتك.`
       : `You've reached your ${this.resource} limit. Please upgrade your plan.`;

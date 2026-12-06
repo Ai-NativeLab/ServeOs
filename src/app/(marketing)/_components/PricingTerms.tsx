@@ -29,8 +29,8 @@ export function PricingTerms({ plans, locale }: { plans: Plan[]; locale: Locale 
                 : "rounded-full px-4 py-1.5 text-sm text-muted-foreground hover:text-foreground"}
             >
               {t.terms[option.key]}
-              {option.discount > 0 ? (
-                <span className="ms-2 text-[11px] opacity-80">{t.save} {pct.format(option.discount)}</span>
+              {option.discountBps > 0 ? (
+                <span className="ms-2 text-[11px] opacity-80">{t.save} {pct.format(option.discountBps / 10_000)}</span>
               ) : null}
             </button>
           );

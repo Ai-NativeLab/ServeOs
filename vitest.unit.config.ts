@@ -22,6 +22,8 @@ export default defineConfig({
       "src/app/subscribe/**/*.test.ts",
       "src/app/register/**/*.test.ts",
       "src/app/_components/**/*.test.ts",
+      "src/shared/**/*.test.ts",
+      "src/components/dashboard/plan-notice-copy.test.ts",
     ],
     env: { NODE_ENV: "test" },
   },

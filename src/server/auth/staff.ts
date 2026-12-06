@@ -8,6 +8,7 @@ import { hashPassword } from "./password";
 import { emailMatches, normalizeEmail } from "./email";
 import { StaffContactTakenError } from "./errors";
 import { getOrCreateRole } from "./roles";
+import { checkQuota } from "@/server/entitlements/service";
 
 export type StaffRoleKey = "manager" | "staff";
 export type StaffMember = {
@@ -43,6 +44,17 @@ export async function createStaff(tenantId: string, input: CreateStaffInput, aud
     email ? emailMatches(users.email, email) : null,
     phone ? eq(users.phone, phone) : null,
   ].filter((c): c is NonNullable<typeof c> => c !== null);
+
+  // The plan's staff limit. Seats are ACTIVE non-owner users: deactivating
+  // someone frees their seat.
+  //
+  // Deliberately NOT subject to the monthly order cap's merchant-side
+  // consequence (which stops products and branches being added): staff are how
+  // the merchant serves the orders it already has, replacing someone who left
+  // cannot wait for next month, and nothing here tells a replacement from a new
+  // hire. The staff limit above is the only plan rule on staffing.
+  const seats = (await listStaff(tenantId)).filter((m) => m.status === "active").length;
+  await checkQuota(tenantId, "staff", seats);
 
   // withTenant (not db.transaction): control tables have no RLS, so the writes
   // are unaffected, and the audit insert now has app.tenant_id.

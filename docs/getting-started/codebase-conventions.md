@@ -7,7 +7,7 @@ Where things live, and the patterns the existing code follows.
 ```text
 ServeOs/
 ├── .github/workflows/   # ci, deploy-watch, vercel-deploy, db-backup, db-restore-drill,
-│                        # demo-reset, inventory-backfill, reorder-check, pos-release
+│                        # demo-reset, inventory-backfill, reorder-check, pos-release, fiscal-worker, billing-worker
 ├── apps/pos/            # Electron POS (Vite + React renderer, electron/ main process, electron/_offline/ SQLite store)
 ├── docs/                # this documentation, ROADMAP.md, PRDs, references/, per-agent specs
 ├── drizzle/             # 46 SQL migrations + meta/ (journal and snapshots)
@@ -19,7 +19,7 @@ ServeOs/
 │   ├── db/              # pg client, withTenant, schema barrel, migration runner, test harness
 │   ├── lib/             # client-safe helpers: order-totals, money, datetime, order-status, realtime client…
 │   ├── server/          # 27 domain modules (below)
-│   ├── shared/          # errors (DomainError), plans
+│   ├── shared/          # errors (DomainError), plans, billing-terms
 │   ├── proxy.ts         # Next 16 Proxy: host → surface routing
 │   ├── middleware-routing.ts, marketing-locale.ts
 ├── tests/e2e/           # Playwright specs
@@ -35,14 +35,14 @@ ServeOs/
 | `audit` | hash-chained `audit_events`, chain verification, fingerprints, coverage list |
 | `auth` | users, sessions, password hashing (scrypt), dashboard/admin context, staff management, roles |
 | `banners` | storefront banners |
-| `billing` | subscription invoices behind the `BillingProvider` interface (manual provider) |
+| `billing` | subscription invoices (per term, in the tenant's currency) behind the `BillingProvider` interface (manual provider) |
 | `branches` | branches, delivery areas, opening hours, orderability, scheduling slots |
 | `catalog` | categories, products, variants, modifiers, units of measure, dimensional pricing, catalog version |
 | `customers` | storefront customer accounts and sessions, trade accounts |
 | `demo` | demo-tenant sessions for the marketing page |
 | `email` | `EmailProvider` (Resend, fake), sender, webhook parsing |
 | `enquiries` | marketing plan enquiries |
-| `entitlements` | plan quota/feature checks and usage counters |
+| `entitlements` | the plan a tenant is entitled to (falls back to Free when unpaid), quota/feature checks, monthly usage caps with a grace band, merchant plan notices |
 | `inventory` | items, locations, lots, ledger, recipes, counts, product links, UoM |
 | `notifications` | in-app notifications, email outbox, worker, email events |
 | `onboarding` | tenant registration and applications |
@@ -54,7 +54,7 @@ ServeOs/
 | `purchasing` | suppliers, purchase orders, receiving, variance, reorder |
 | `rbac` | permission list, role → permission map, `authorize` |
 | `realtime` | Supabase Realtime publish + tokens |
-| `subscription` | plans (seed), subscriptions |
+| `subscription` | plans and per-currency prices (seed), subscriptions, the daily lifecycle job (reminders, expiry, dunning) |
 | `tenancy` | tenants, tenant settings, host resolution, PWA manifest |
 | `verticals` | vertical descriptors and capabilities |
 | `whatsapp` | Cloud API provider, webhook ingest, conversation reducer/runner, handoff, status updates |

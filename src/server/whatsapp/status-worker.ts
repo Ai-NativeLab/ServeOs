@@ -6,6 +6,7 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { whatsappStatusQueue, whatsappConversations, whatsappMessages, type WhatsappStatusQueueRow } from "./schema";
 import { resolveAccountForTenant } from "./routing";
+import { getUsage, meterUsage } from "@/server/entitlements/service";
 import type { WhatsAppProvider } from "./provider";
 
 export const STATUS_MAX_ATTEMPTS = 3;
@@ -56,12 +57,24 @@ export async function drainWhatsappStatus(
     if (claimed.length === 0) continue;
 
     const account = await resolveAccountForTenant(t.id);
+    // The plan's monthly message limit (issue #217): past the limit and its
+    // grace band, status messages are skipped rather than sent. Re-read after
+    // every send, so a batch stops exactly where the allowance runs out.
+    let overLimit = await messageLimitReached(t.id);
     const skipAll = account === null ? "account_unlinked" : null;
 
     for (const row of claimed) {
       if (skipAll) {
         await withTenant(t.id, (tx) => tx.update(whatsappStatusQueue)
           .set({ status: "skipped", skipReason: skipAll })
+          .where(eq(whatsappStatusQueue.id, row.id)));
+        skipped++;
+        continue;
+      }
+
+      if (overLimit) {
+        await withTenant(t.id, (tx) => tx.update(whatsappStatusQueue)
+          .set({ status: "skipped", skipReason: "plan_message_limit" })
           .where(eq(whatsappStatusQueue.id, row.id)));
         skipped++;
         continue;
@@ -107,6 +120,16 @@ export async function drainWhatsappStatus(
           );
         });
         sent++;
+        // A recovered row (it already carried a wamid) was counted when it was
+        // first sent — or never was, which under-counts by one, in the tenant's
+        // favour.
+        if (!row.wamid) {
+          try {
+            overLimit = (await meterUsage(t.id, "messages")).state === "exceeded";
+          } catch (err) {
+            console.error(`[entitlements] message metering failed for tenant ${t.id}`, err);
+          }
+        }
       } catch (e) {
         const attempts = row.attempts + 1;
         await withTenant(t.id, (tx) => tx.update(whatsappStatusQueue)
@@ -123,4 +146,15 @@ export async function drainWhatsappStatus(
   }
 
   return { sent, skipped, failed };
+}
+
+/** Whether the tenant has used up its monthly message limit and grace band. A
+ *  tenant with no plan at all is treated as not limited: this worker's job is to
+ *  deliver, and "no plan" is a data problem for someone else to surface. */
+async function messageLimitReached(tenantId: string): Promise<boolean> {
+  try {
+    return (await getUsage(tenantId, "messages")).state === "exceeded";
+  } catch {
+    return false;
+  }
 }

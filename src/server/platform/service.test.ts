@@ -24,6 +24,14 @@ import {
   markSubscriptionPaid,
 } from "./service";
 
+import { plans } from "@/server/subscription/schema";
+import { invoices } from "@/server/billing/schema";
+import { createPlanInvoice } from "@/server/billing/service";
+import { getPlatformMrr } from "@/server/analytics/platform";
+import { addTermMonths } from "@/shared/billing-terms";
+import { hasFeature } from "@/server/entitlements";
+import { runSubscriptionLifecycle } from "@/server/subscription/lifecycle";
+
 async function admin() {
   const [a] = await db
     .insert(users)
@@ -241,5 +249,81 @@ describe("platform pagination", () => {
     });
     expect(rows.length).toBe(1);
     expect(total).toBe(2);
+  });
+});
+
+describe("marking a subscription paid from the admin console", () => {
+  it("settles the open invoice for its term: plan, period and MRR all follow", async () => {
+    await seedDefaultPlans();
+    const adminUser = await admin();
+    const { tenantId } = await registerTenant({
+      restaurantName: "Paid Co", slug: "paid-co", country: "EG", ownerName: "O", email: "o@paid.co", password: "x", vertical: "restaurant",
+    });
+    const [pro] = await db.select().from(plans).where(eq(plans.key, "pro")).limit(1);
+    const invoice = await createPlanInvoice(tenantId, pro.id, { term: "annual" });
+
+    await markSubscriptionPaid(tenantId, adminUser.id);
+
+    const [sub] = await db.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId));
+    expect(sub).toMatchObject({ status: "active", planId: pro.id, termMonths: 12 });
+    expect(sub.currentPeriodEnd!.getTime()).toBe(addTermMonths(sub.currentPeriodStart!, 12).getTime());
+    const [paid] = await db.select().from(invoices).where(eq(invoices.id, invoice.id));
+    expect(paid).toMatchObject({ status: "paid", method: "admin", markedBy: adminUser.id });
+    expect(paid.periodEnd!.getTime()).toBe(sub.currentPeriodEnd!.getTime());
+    expect(await getPlatformMrr()).toBeCloseTo(4790 / 12, 2);
+  });
+});
+
+describe("forcing a subscription active grants a real period", () => {
+  async function tenantOnPro(slug: string) {
+    await seedDefaultPlans();
+    const { tenantId } = await registerTenant({
+      restaurantName: slug, slug, country: "EG", ownerName: "O", email: `o@${slug}.co`, password: "x", vertical: "restaurant",
+    });
+    const [pro] = await db.select().from(plans).where(eq(plans.key, "pro")).limit(1);
+    await db.update(subscriptions)
+      .set({ planId: pro.id, status: "suspended", currentPeriodEnd: new Date(Date.now() - 40 * 86_400_000) })
+      .where(eq(subscriptions.tenantId, tenantId));
+    return tenantId;
+  }
+  const read = async (tenantId: string) => (await db.select().from(subscriptions).where(eq(subscriptions.tenantId, tenantId)))[0];
+
+  it("sets the period to one month from now by default, so entitlement and the job agree with the status", async () => {
+    const adminUser = await admin();
+    const tenantId = await tenantOnPro("force-default");
+    expect(await hasFeature(tenantId, "whatsapp")).toBe(false);
+
+    await forceSubscriptionActive(tenantId, adminUser.id);
+
+    const sub = await read(tenantId);
+    expect(sub.status).toBe("active");
+    expect(sub.currentPeriodEnd!.getTime()).toBe(addTermMonths(sub.currentPeriodStart!, 1).getTime());
+    expect(Math.abs(sub.currentPeriodStart!.getTime() - Date.now())).toBeLessThan(5000);
+    expect(await hasFeature(tenantId, "whatsapp")).toBe(true);
+    // The job leaves it alone now, and will remind and expire it like any other period.
+    expect(await runSubscriptionLifecycle()).toMatchObject({ lapsed: 0, suspended: 0, errors: 0 });
+    expect((await runSubscriptionLifecycle(new Date(sub.currentPeriodEnd!.getTime() + 1000))).lapsed).toBe(1);
+    // Granted, not paid: it is not revenue.
+    expect(await getPlatformMrr()).toBe(0);
+  });
+
+  it("uses the end date the admin supplies, and refuses one in the past", async () => {
+    const adminUser = await admin();
+    const tenantId = await tenantOnPro("force-until");
+    const until = new Date(Date.now() + 75 * 86_400_000);
+
+    await forceSubscriptionActive(tenantId, adminUser.id, { until });
+
+    expect((await read(tenantId)).currentPeriodEnd!.getTime()).toBe(until.getTime());
+    await expect(forceSubscriptionActive(tenantId, adminUser.id, { until: new Date(Date.now() - 1000) })).rejects.toThrow(/future/);
+  });
+
+  it("marks paid with no invoice to settle by granting one month, not a bare status", async () => {
+    const adminUser = await admin();
+    const tenantId = await tenantOnPro("paid-no-invoice");
+    await markSubscriptionPaid(tenantId, adminUser.id);
+    const sub = await read(tenantId);
+    expect(sub.status).toBe("active");
+    expect(sub.currentPeriodEnd!.getTime()).toBe(addTermMonths(sub.currentPeriodStart!, 1).getTime());
   });
 });

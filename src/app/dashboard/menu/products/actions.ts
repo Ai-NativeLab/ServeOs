@@ -14,18 +14,28 @@ import {
 } from "@/server/catalog/service";
 import { upsertVariant, deleteVariant, setProductStock } from "@/server/catalog/variants";
 import { actionAudit } from "@/server/audit/action-context";
+import { QuotaExceededError } from "@/server/entitlements";
+import { domainErrorValue } from "../../action-errors";
 
 export async function createProductAction(formData: FormData) {
   const ctx = await requireMenuPermission();
-  await createProduct(ctx.tenantId, {
-    categoryId: String(formData.get("categoryId")),
-    nameEn: String(formData.get("nameEn")),
-    nameAr: String(formData.get("nameAr")),
-    basePrice: String(formData.get("basePrice")),
-    descriptionEn: formData.get("descriptionEn") ? String(formData.get("descriptionEn")) : undefined,
-    descriptionAr: formData.get("descriptionAr") ? String(formData.get("descriptionAr")) : undefined,
-    imageUrl: formData.get("imageUrl") ? String(formData.get("imageUrl")) : undefined,
-  }, await actionAudit(ctx));
+  try {
+    await createProduct(ctx.tenantId, {
+      categoryId: String(formData.get("categoryId")),
+      nameEn: String(formData.get("nameEn")),
+      nameAr: String(formData.get("nameAr")),
+      basePrice: String(formData.get("basePrice")),
+      descriptionEn: formData.get("descriptionEn") ? String(formData.get("descriptionEn")) : undefined,
+      descriptionAr: formData.get("descriptionAr") ? String(formData.get("descriptionAr")) : undefined,
+      imageUrl: formData.get("imageUrl") ? String(formData.get("imageUrl")) : undefined,
+    }, await actionAudit(ctx));
+  } catch (e) {
+    // A plan limit (products, or the monthly order cap) is the merchant's to
+    // act on: return its message for the form to show. Anything else rethrows.
+    if (e instanceof QuotaExceededError) return domainErrorValue(e);
+    throw e;
+  }
+  // Outside the try: redirect() works by throwing.
   revalidatePath("/dashboard/menu");
   redirect("/dashboard/menu");
 }

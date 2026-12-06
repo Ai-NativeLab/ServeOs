@@ -1,6 +1,6 @@
 import { and, count, eq, inArray, isNull, or } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
-import { checkQuota } from "@/server/entitlements/service";
+import { checkQuota, checkUsage } from "@/server/entitlements/service";
 import { getTenantById } from "@/server/tenancy";
 import { requireCapability, type VerticalId } from "@/server/verticals";
 import {
@@ -165,6 +165,8 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
     tx.select({ value: count() }).from(products).where(eq(products.tenantId, tenantId)),
   );
   await checkQuota(tenantId, "products", Number(value));
+  // The monthly order cap's merchant-side consequence (see placeOrder).
+  await checkUsage(tenantId, "orders");
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.insert(products).values({ ...input, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, audit), {

@@ -6,7 +6,7 @@ import { parseWebhook } from "./payload";
 import { eq } from "drizzle-orm";
 import { resolveAccount, recordInbound } from "./routing";
 import { whatsappMessages } from "./schema";
-import { handleInbound } from "./runner";
+import { conversationInProgress, handleInbound } from "./runner";
 import { CloudApiProvider } from "./cloud-api-provider";
 import type { WhatsAppProvider } from "./provider";
 
@@ -48,7 +48,13 @@ export async function ingestWebhook(
 
     const tenant = await getTenantById(account.tenantId);
     if (!tenant || !isTenantServable(tenant)) { skipped++; continue; }
-    if (!(await hasFeature(account.tenantId, "whatsapp"))) { skipped++; continue; }
+    // WhatsApp ordering is a plan feature — but a plan can lapse (a trial ends,
+    // a period goes unpaid) between two messages of the same order. A shopper
+    // already part-way through checkout is answered to the end: an order is
+    // never refused mid-checkout because of the merchant's plan. Only a NEW
+    // conversation is turned away.
+    if (!(await hasFeature(account.tenantId, "whatsapp"))
+      && !(await conversationInProgress(account.tenantId, msg.waId))) { skipped++; continue; }
 
     const fresh = await withTenant(account.tenantId, (tx) => recordInbound(account, msg, tx));
     if (fresh) {

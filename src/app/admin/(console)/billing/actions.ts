@@ -11,7 +11,7 @@ export async function confirmInvoiceAction(invoiceId: string, tenantId: string) 
 }
 
 export async function rejectInvoiceAction(invoiceId: string, tenantId: string) {
-  await requireSuperAdmin();
-  await rejectInvoice(tenantId, invoiceId);
+  const admin = await requireSuperAdmin();
+  await rejectInvoice(tenantId, invoiceId, admin.id);
   revalidatePath("/admin/billing");
 }

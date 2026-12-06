@@ -3,6 +3,7 @@ import { ArrowLeft } from "lucide-react";
 import { requireMenuPermission } from "../../../menu-permission";
 import { listCategories } from "@/server/catalog/service";
 import { createProductAction } from "../actions";
+import { InlineErrorForm } from "@/components/dashboard/InlineErrorForm";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { ImageInput } from "@/components/dashboard/ImageInput";
@@ -25,7 +26,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
       </Link>
       <PageHeader eyebrow="Catalog" title="New product" />
       <Card className="p-5 max-w-2xl">
-        <form action={createProductAction} className="grid gap-4">
+        <InlineErrorForm action={createProductAction} className="grid gap-4">
           <div className="grid gap-1.5">
             <Label htmlFor="categoryId">Category</Label>
             <select id="categoryId" name="categoryId" defaultValue={categoryId ?? ""} required className={selectClass}>
@@ -60,7 +61,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
             <ImageInput name="imageUrl" type="product" aspect="square" />
           </div>
           <div><SubmitButton>Create product</SubmitButton></div>
-        </form>
+        </InlineErrorForm>
       </Card>
     </>
   );

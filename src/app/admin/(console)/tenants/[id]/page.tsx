@@ -8,7 +8,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton";
-import { activateTenantAction, cancelSubscriptionAction, forceActiveAction, markPaidAction, suspendTenantAction } from "./actions";
+import { activateTenantAction, cancelSubscriptionAction, forceActiveAction, forceActiveUntilAction, markPaidAction, suspendTenantAction } from "./actions";
+import { ToastForm } from "@/components/dashboard/ToastForm";
+import { SubmitButton } from "@/components/dashboard/SubmitButton";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 export default async function TenantDetailPage({ params }: { params: Promise<{ id: string }> }) {
   await requireSuperAdminOrRedirect();
@@ -79,13 +83,28 @@ export default async function TenantDetailPage({ params }: { params: Promise<{ i
                 <div><span className="text-muted-foreground">Plan:</span> {plan ? `${plan.name} (${plan.priceMonthly} ${plan.currency}/mo)` : "—"}</div>
                 <div><span className="text-muted-foreground">Subscription status:</span> <Badge variant="outline">{subscription?.status ?? "none"}</Badge></div>
                 <div><span className="text-muted-foreground">Trial ends:</span> {subscription?.trialEndsAt ? subscription.trialEndsAt.toISOString().slice(0, 10) : "—"}</div>
+                <div><span className="text-muted-foreground">Period ends:</span> {subscription?.currentPeriodEnd ? subscription.currentPeriodEnd.toISOString().slice(0, 10) : "—"}</div>
               </div>
+              {/* "Force active" grants a real period — one month by default,
+                  or to the date chosen here — so the status, what the tenant is
+                  entitled to and the lifecycle job all agree. */}
+              <ToastForm
+                action={forceActiveUntilAction.bind(null, id)}
+                successMessage="Subscription set active until the chosen date"
+                className="flex flex-wrap items-end gap-2"
+              >
+                <div className="grid gap-1.5">
+                  <Label htmlFor="until">Active without payment until</Label>
+                  <Input id="until" name="until" type="date" required className="w-44" />
+                </div>
+                <SubmitButton variant="outline" size="sm">Set end date</SubmitButton>
+              </ToastForm>
               <div className="flex flex-wrap gap-2">
                 <ConfirmActionButton
                   action={() => forceActiveAction(id)}
                   label="Force active"
                   title="Force subscription active"
-                  description="Set this tenant's subscription to active regardless of trial state."
+                  description="Set this tenant's subscription active without payment for one month from today. To choose another end date, use the date field above."
                   confirmLabel="Force active"
                   variant="default"
                   successMessage="Subscription set to active"

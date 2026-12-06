@@ -12,8 +12,8 @@ import { users } from "@/server/auth/schema";
 import {
   getPlatformSignups,
   getTenantsByStatus,
-  getPlatformMrr,
-  getPlatformMrrTrend,
+  getPlatformMrrByCurrency,
+  getPlatformMrrTrends,
   getTrialsEndingSoon,
 } from "@/server/analytics/platform";
 import { SignupChart, MrrChart, StatusChart } from "@/components/admin/charts";
@@ -31,12 +31,12 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 
 export default async function AdminOverview() {
   await requireSuperAdminOrRedirect();
-  const [byStatus, signups, mrr, mrrTrend, trialsSoon, pending, recent] =
+  const [byStatus, signups, mrr, mrrTrends, trialsSoon, pending, recent] =
     await Promise.all([
       getTenantsByStatus(),
       getPlatformSignups(30),
-      getPlatformMrr(),
-      getPlatformMrrTrend(30),
+      getPlatformMrrByCurrency(),
+      getPlatformMrrTrends(30),
       getTrialsEndingSoon(7),
       listPendingApplications(),
       db
@@ -78,12 +78,18 @@ export default async function AdminOverview() {
           value={byStatus.find((r) => r.status === "suspended")?.count ?? 0}
         />
         <Stat label="Pending" value={pending.length} />
-        <Stat label="MRR" value={`${mrr.toLocaleString()}`} />
+        {/* Paid, active subscriptions only, normalised to a month — and one
+            figure per currency, because riyals and pounds do not add up. */}
+        {(mrr.length > 0 ? mrr : [{ currency: "EGP", mrr: 0 }]).map((m) => (
+          <Stat key={m.currency} label={`MRR (${m.currency})`} value={m.mrr.toLocaleString()} />
+        ))}
         <Stat label="Trials ≤7d" value={trialsSoon} />
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-6">
         <SignupChart data={signups} />
-        <MrrChart data={mrrTrend} />
+        {mrrTrends.map((trend) => (
+          <MrrChart key={trend.currency} data={trend.points} currency={trend.currency} />
+        ))}
         <StatusChart data={byStatus} />
       </div>
       <Card>
