@@ -26,7 +26,7 @@ export async function setTradeApprovalAction(
  * Disable a registered customer (they are signed out and cannot sign back in)
  * or enable them again. Gated by `customers:manage` and audited under the
  * staff member. Returns `{ error }` rather than throwing so the form can show
- * the message.
+ * a message — one of a fixed set, never an exception's own text.
  */
 export async function setCustomerStatusAction(formData: FormData): Promise<void | { error: string }> {
   const ctx = await requireCustomersPermission();
@@ -37,7 +37,11 @@ export async function setCustomerStatusAction(formData: FormData): Promise<void 
   try {
     await setCustomerStatus(ctx.tenantId, customerId, status, await actionAudit(ctx));
   } catch (e) {
-    return { error: e instanceof Error ? e.message : "Could not update the customer." };
+    // Only a message this action knows to be safe reaches the browser. Anything
+    // else — a database error, say — is logged here and answered generically.
+    if (e instanceof Error && e.message === "Customer not found") return { error: "Customer not found" };
+    console.error("[customers] could not change a customer's status", e);
+    return { error: "Could not update the customer. Please try again." };
   }
   revalidatePath("/dashboard/customers");
   revalidatePath(`/dashboard/customers/${customerId}`);

@@ -123,6 +123,10 @@ describe("searching the customer directory", () => {
       expect(await names(shop, typed), typed).toEqual(["Mona Hassan"]);
     }
     expect(await names(shop, "011 1234 5678")).toEqual(["Omar"]);
+    // International spellings that keep the trunk zero, complete or partial.
+    for (const typed of ["+20 010 1234 5678", "0020 010 1234 5678", "+20 010 12", "+20 101 23"]) {
+      expect(await names(shop, typed), typed).toEqual(["Mona Hassan"]);
+    }
     // A fragment both numbers share finds both.
     expect(await names(shop, "2345678")).toEqual(["Mona Hassan", "Omar"]);
     expect(await names(shop, "01055555555")).toEqual(["Ahmed Ali"]);
@@ -180,6 +184,21 @@ describe("paging the customer directory", () => {
     expect(odd.entries).toHaveLength(1);
   });
 
+  it("answers an absurd page number with an empty page, not an error", async () => {
+    const shop = await seedShop("dir-21b");
+    await order(shop, { name: "Mona", phone: "01012345678" });
+    for (const page of [1e308, Number.MAX_SAFE_INTEGER, Infinity, -Infinity]) {
+      const result = await listCustomerDirectory(shop.tenantId, { page, pageSize: 25 });
+      expect(result.total, String(page)).toBe(1);
+      expect(Number.isSafeInteger(result.page), String(page)).toBe(true);
+    }
+    for (const page of [NaN, 0, 1.9]) {
+      expect((await listCustomerDirectory(shop.tenantId, { page })).entries, String(page)).toHaveLength(1);
+    }
+    const sizes = await listCustomerDirectory(shop.tenantId, { pageSize: NaN });
+    expect(sizes.pageSize).toBe(25);
+  });
+
   it("pages a search, not the whole list", async () => {
     const shop = await seedShop("dir-22");
     for (let i = 1; i <= 3; i++) await order(shop, { name: `Mona ${i}`, phone: `0101234560${i}`, placedAt: daysAgo(i) });
@@ -190,7 +209,54 @@ describe("paging the customer directory", () => {
   });
 });
 
+describe("how the directory describes a phone number", () => {
+  it("keeps 'verified on the handset' and 'confirmed by the account holder' apart", async () => {
+    const shop = await seedShop("dir-25");
+    const mk = (n: string) => registerCustomer(shop.tenantId, { name: n, email: `${n}@x.com`, password: "secret-123", phone: "01012345678" });
+    const [handset, holder, both] = [await mk("handset"), await mk("holder"), await mk("both")];
+    await mk("neither");
+    const { customers } = await import("./schema");
+    const { eq } = await import("drizzle-orm");
+    const set = (id: string, v: object) => withTenant(shop.tenantId, (tx) => tx.update(customers).set(v).where(eq(customers.id, id)));
+    await set(handset.id, { phoneVerifiedAt: new Date() });
+    await set(holder.id, { phoneConfirmedAt: new Date() });
+    await set(both.id, { phoneVerifiedAt: new Date(), phoneConfirmedAt: new Date() });
+
+    const { entries } = await listCustomerDirectory(shop.tenantId);
+    expect(Object.fromEntries(entries.map((e) => [e.name, e.phoneCheck]))).toEqual({
+      handset: "verified", both: "verified", holder: "confirmed_by_account_holder", neither: "none",
+    });
+    await order(shop, { name: "Guest", phone: "01112345678" });
+    const guest = (await listCustomerDirectory(shop.tenantId, { search: "Guest" })).entries[0];
+    expect(guest.phoneCheck).toBe("none");
+  });
+});
+
 describe("a customer's detail", () => {
+  it("pages through a long order history while the totals cover all of it", async () => {
+    const shop = await seedShop("dir-29");
+    const ahmed = await registerCustomer(shop.tenantId, { name: "Ahmed", email: "ahmed@x.com", password: "secret-123" });
+    for (let i = 1; i <= 5; i++) {
+      await order(shop, { name: "Ahmed", phone: "01012345678", total: "10", customerId: ahmed.id, placedAt: daysAgo(i) });
+      await order(shop, { name: "Mona", phone: "01112345678", total: "20", placedAt: daysAgo(i) });
+    }
+    const guestRef = (await listCustomerDirectory(shop.tenantId, { search: "Mona" })).entries[0].ref;
+
+    const pages = [1, 2, 3, 4].map((page) => ({ page, pageSize: 2 }));
+    const registered = await Promise.all(pages.map((p) => getRegisteredCustomerDetail(shop.tenantId, ahmed.id, p)));
+    expect(registered.map((d) => d!.orders.map((o) => o.orderNumber))).toEqual([[1, 3], [5, 7], [9], []]);
+    expect(registered[0]).toMatchObject({ totals: { orderCount: 5, orderValue: "50.00" }, orderPage: { page: 1, pageSize: 2, pageCount: 3 } });
+    expect(registered[3]!.totals.orderCount).toBe(5);
+
+    const guest = await Promise.all(pages.map((p) => getGuestCustomerDetail(shop.tenantId, guestRef, p)));
+    expect(guest.map((d) => d!.orders.length)).toEqual([2, 2, 1, 0]);
+    expect(guest[2]).toMatchObject({ totals: { orderCount: 5, orderValue: "100.00" }, orderPage: { page: 3, pageCount: 3 }, guest: { name: "Mona" } });
+    // Nonsense paging is clamped, not an error.
+    const odd = await getRegisteredCustomerDetail(shop.tenantId, ahmed.id, { page: 1e308, pageSize: 1e9 });
+    expect(odd!.orders).toEqual([]);
+    expect(odd!.orderPage.pageSize).toBeLessThanOrEqual(100);
+  });
+
   it("shows a registered customer's orders, newest first, with totals", async () => {
     const shop = await seedShop("dir-30");
     const ahmed = await registerCustomer(shop.tenantId, { name: "Ahmed", email: "ahmed@x.com", password: "secret-123", phone: "01012345678" });

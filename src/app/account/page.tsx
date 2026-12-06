@@ -35,7 +35,8 @@ export default async function AccountPage() {
 
   const me = await currentCustomer(tenant.id);
   // A code they asked for and have not entered yet: keep the code box on screen.
-  const phoneCodePending = me !== null && me.phoneVerifiedAt === null && (await hasLivePhoneCode(tenant.id, me.id));
+  const phoneCheck = me?.phoneVerifiedAt ? "verified" : me?.phoneConfirmedAt ? "confirmed" : "none";
+  const phoneCodePending = me !== null && phoneCheck === "none" && (await hasLivePhoneCode(tenant.id, me.id));
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -75,7 +76,7 @@ export default async function AccountPage() {
                 email={me.email}
                 emailVerified={me.emailVerifiedAt !== null}
                 phone={me.phone}
-                phoneVerified={me.phoneVerifiedAt !== null}
+                phoneCheck={phoneCheck}
                 phoneCodePending={phoneCodePending}
               />
             </section>

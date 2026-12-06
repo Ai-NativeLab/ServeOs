@@ -117,3 +117,35 @@ export function toWhatsappId(raw: string | null | undefined, country: CountryCod
   if (normalized.startsWith("+") || normalized.startsWith("00") || digits !== key) return digits;
   return `${country === "SA" ? "966" : "20"}${key}`;
 }
+
+/**
+ * What to look for inside stored phone keys when someone types a number — or
+ * part of one — into a search box. Returns digit runs; a key matches if it
+ * contains any of them.
+ *
+ * A stored key has no country code and no trunk zero, but people type both,
+ * sometimes together ("+20 010 1234 5678"), and often stop half-way. So a
+ * leading +20 / +966 (or 0020 / 00966) is dropped along with the zero after
+ * it. Without a "+" or "00" the same digits might be a country code or just
+ * the middle of a number, so both readings are searched. Fewer than three
+ * digits is too little to search on.
+ */
+export function phoneSearchFragments(query: string): string[] {
+  const normalized = normalizePhone(query);
+  const typed = normalized.replace(/\D/g, "");
+  const international = normalized.startsWith("+") || typed.startsWith("00");
+  const digits = typed.replace(/^0+/, "");
+  const fragments = new Set<string>();
+
+  for (const countryCode of ["20", "966"]) {
+    if (!digits.startsWith(countryCode)) continue;
+    const national = digits.slice(countryCode.length).replace(/^0+/, "");
+    if (national.length >= 3) fragments.add(national);
+  }
+  // As typed — unless it was explicitly international and its country code was
+  // recognised, in which case the country code is known not to be in any key.
+  if (digits.length >= 3 && !(international && fragments.size > 0) && !(international && /^(?:20|966)/.test(digits))) {
+    fragments.add(digits);
+  }
+  return [...fragments];
+}

@@ -91,14 +91,16 @@ describe("a customer updating their own profile", () => {
     const { tenantId } = await seedShop("prof-2");
     const c = await registerCustomer(tenantId, { name: "Ahmed", email: "ahmed@x.com", password: "secret-123", phone: "01012345678" });
     await withTenant(tenantId, (tx) => tx.update(customers)
-      .set({ phoneVerifiedAt: new Date(), phoneVerifiedVia: "email" }).where(eq(customers.id, c.id)));
+      .set({ phoneVerifiedAt: new Date(), phoneConfirmedAt: new Date() }).where(eq(customers.id, c.id)));
 
     const respelled = await updateCustomerProfile(tenantId, c.id, { name: "Ahmed", phone: "+20 101 234 5678", defaultAddressText: null });
     expect(respelled.phoneVerifiedAt).toBeInstanceOf(Date);
+    expect(respelled.phoneConfirmedAt).toBeInstanceOf(Date);
 
+    // Neither kind of proof carries over to a different number.
     const changed = await updateCustomerProfile(tenantId, c.id, { name: "Ahmed", phone: "01199999999", defaultAddressText: null });
     expect(changed.phoneVerifiedAt).toBeNull();
-    expect(changed.phoneVerifiedVia).toBeNull();
+    expect(changed.phoneConfirmedAt).toBeNull();
   });
 
   it("is audited by field name, never by value", async () => {

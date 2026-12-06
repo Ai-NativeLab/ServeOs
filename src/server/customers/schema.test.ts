@@ -3,7 +3,7 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { sql } from "drizzle-orm";
-import { customers, customerTokens, customerOtpCodes } from "./schema";
+import { customers, customerTokens, customerOtpCodes, customerRateEvents } from "./schema";
 
 async function seed(slug: string) {
   const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG", vertical: "restaurant" }).returning();
@@ -76,6 +76,19 @@ describe("customer_otp_codes schema", () => {
     expect(await withTenant(a, (tx) => tx.select().from(customerOtpCodes))).toHaveLength(1);
     expect(await db.select().from(customerOtpCodes)).toHaveLength(0);
     await expect(withTenant(b, (tx) => tx.insert(customerOtpCodes).values(row))).rejects.toThrow();
+  });
+});
+
+describe("customer_rate_events schema", () => {
+  it("is invisible outside its tenant (FORCE RLS), and a row cannot be written for another tenant", async () => {
+    const a = await seed("rate-a");
+    const b = await seed("rate-b");
+    const row = { tenantId: a, kind: "password_reset", ip: "1.1.1.1", targetHash: "h" };
+    await withTenant(a, (tx) => tx.insert(customerRateEvents).values(row));
+    expect(await withTenant(b, (tx) => tx.select().from(customerRateEvents))).toHaveLength(0);
+    expect(await withTenant(a, (tx) => tx.select().from(customerRateEvents))).toHaveLength(1);
+    expect(await db.select().from(customerRateEvents)).toHaveLength(0);
+    await expect(withTenant(b, (tx) => tx.insert(customerRateEvents).values(row))).rejects.toThrow();
   });
 });
 

@@ -3,14 +3,14 @@
  * verification, and the merchant's customer directory.
  */
 export {
-  customers, customerSessions, customerTokens, customerOtpCodes,
+  customers, customerSessions, customerTokens, customerOtpCodes, customerRateEvents,
   type Customer, type CustomerSession,
 } from "./schema";
 export {
-  CustomerAuthError,
+  CustomerAuthError, CustomerLoginThrottledError, CustomerRateLimitError,
   registerCustomer, authenticateCustomer,
   createCustomerSession, validateCustomerSession, invalidateCustomerSession,
-  listCustomerOrders, listCustomers,
+  listCustomerOrders,
   setTradeApproval, setCustomerStatus, updateCustomerProfile,
 } from "./service";
 export {
@@ -27,8 +27,10 @@ export {
 } from "./phone-verification";
 export {
   listCustomerDirectory, getRegisteredCustomerDetail, getGuestCustomerDetail,
-  DIRECTORY_PAGE_SIZE, DETAIL_ORDER_LIMIT,
-  type DirectoryEntry, type DirectoryPage, type CustomerProfile, type CustomerOrderSummary,
+  DIRECTORY_PAGE_SIZE, DETAIL_ORDER_PAGE_SIZE,
+  type DirectoryEntry, type DirectoryPage, type CustomerProfile, type CustomerOrderSummary, type OrderPage, type PhoneCheck,
   type CustomerTotals, type RegisteredCustomerDetail, type GuestCustomerDetail,
 } from "./directory";
 export { PASSWORD_RESET_TTL_MS, EMAIL_VERIFICATION_TTL_MS } from "./limits";
+export { type RequestOrigin } from "./self-audit";
+export { purgeCustomerSecurityData } from "./purge";

@@ -6,7 +6,8 @@ import { getTenantBySlug, isTenantServable } from "@/server/tenancy";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
 import {
   registerCustomer, authenticateCustomer, createCustomerSession,
-  invalidateCustomerSession, updateCustomerProfile, CustomerAuthError,
+  invalidateCustomerSession, updateCustomerProfile,
+  CustomerAuthError, CustomerLoginThrottledError, CustomerRateLimitError, type RequestOrigin,
   requestPasswordReset, resetPasswordWithToken,
   sendEmailVerification, verifyEmailWithToken,
   startPhoneVerification, confirmPhoneVerification,
@@ -43,6 +44,12 @@ async function validateCustomerPhone(phone: string): Promise<string | null> {
   return null;
 }
 
+/** Where this request came from — what the limits count by, and what the audit trail records. */
+async function requestOrigin(): Promise<RequestOrigin> {
+  const { ip, userAgent } = headersFingerprint(await headers());
+  return { ip, userAgent };
+}
+
 async function setSessionCookie(token: string): Promise<void> {
   (await cookies()).set(CUSTOMER_COOKIE, token, {
     httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production",
@@ -69,12 +76,13 @@ export async function customerRegisterAction(
   }
 
   let customerId: string;
-  const h = await headers();
+  const origin = await requestOrigin();
   try {
-    const customer = await registerCustomer(tenantId, { name, email, password, phone: phone || undefined });
+    const customer = await registerCustomer(tenantId, { name, email, password, phone: phone || undefined }, origin);
     customerId = customer.id;
-    await setSessionCookie(await createCustomerSession(tenantId, customer.id, h.get("user-agent") ?? undefined));
+    await setSessionCookie(await createCustomerSession(tenantId, customer.id, origin.userAgent ?? undefined));
   } catch (e) {
+    if (e instanceof CustomerRateLimitError) return { error: t("account.errTooManyRequests") };
     // The service's messages are English. The one a customer can act on —
     // the address is taken — is translated; anything else is the generic line.
     if (e instanceof Error && e.message === "An account with this email already exists") {
@@ -85,9 +93,8 @@ export async function customerRegisterAction(
   // The confirmation email goes out AFTER the response: the account is usable
   // immediately, and a slow or failing mail provider must not hold up — let
   // alone fail — a registration that has already succeeded.
-  const ip = headersFingerprint(h).ip;
   after(async () => {
-    await sendEmailVerification(tenantId, customerId, { ip, locale });
+    await sendEmailVerification(tenantId, customerId, { ...origin, locale });
   });
   revalidatePath("/account");
   return {};
@@ -104,10 +111,13 @@ export async function customerLoginAction(
   const password = String(formData.get("password") ?? "");
 
   try {
-    const customer = await authenticateCustomer(tenantId, email, password);
-    const h = await headers();
-    await setSessionCookie(await createCustomerSession(tenantId, customer.id, h.get("user-agent") ?? undefined));
+    const origin = await requestOrigin();
+    const customer = await authenticateCustomer(tenantId, email, password, origin);
+    await setSessionCookie(await createCustomerSession(tenantId, customer.id, origin.userAgent ?? undefined));
   } catch (e) {
+    // The pause applies to any address after enough wrong passwords, account
+    // or not, so saying so gives nothing away.
+    if (e instanceof CustomerLoginThrottledError) return { error: t("account.errLoginThrottled") };
     if (e instanceof CustomerAuthError) return { error: t("account.errCredentials") };
     throw e;
   }
@@ -143,7 +153,9 @@ export async function customerUpdateProfileAction(
     if (phoneError) return { error: phoneError };
   }
 
-  await updateCustomerProfile(tenantId, me.id, { name, phone: phone || null, defaultAddressText: defaultAddressText || null });
+  await updateCustomerProfile(
+    tenantId, me.id, { name, phone: phone || null, defaultAddressText: defaultAddressText || null }, await requestOrigin(),
+  );
   revalidatePath("/account");
   return { saved: true };
 }
@@ -169,9 +181,9 @@ export async function customerRequestPasswordResetAction(
   const email = String(formData.get("email") ?? "").trim();
   if (!email) return { error: t("account.errEmailRequired") };
 
-  const ip = headersFingerprint(await headers()).ip;
+  const origin = await requestOrigin();
   after(async () => {
-    await requestPasswordReset(tenantId, email, { ip, locale });
+    await requestPasswordReset(tenantId, email, { ...origin, locale });
   });
   return { message: t("account.forgot.sent", { duration: formatDuration(i18n, PASSWORD_RESET_TTL_MS) }) };
 }
@@ -187,7 +199,7 @@ export async function customerResetPasswordAction(
   const token = String(formData.get("token") ?? "");
   const password = String(formData.get("password") ?? "");
 
-  const result = await resetPasswordWithToken(tenantId, token, password);
+  const result = await resetPasswordWithToken(tenantId, token, password, await requestOrigin());
   if (!result.ok) {
     return { error: t(result.code === "weak_password" ? "account.errPasswordShort" : "account.reset.invalid") };
   }
@@ -209,7 +221,7 @@ export async function customerVerifyEmailAction(
   const tenantId = await storefrontTenantId();
   if (!tenantId) return { error: t("account.errWrongHost") };
 
-  const result = await verifyEmailWithToken(tenantId, String(formData.get("token") ?? ""));
+  const result = await verifyEmailWithToken(tenantId, String(formData.get("token") ?? ""), await requestOrigin());
   if (!result.ok) return { error: t("account.verify.invalid") };
   revalidatePath("/account");
   return { done: true };
@@ -220,6 +232,7 @@ const SEND_ERRORS: Record<string, MessageKey> = {
   rate_limited: "account.errTooManyRequests",
   cooldown: "account.errCodeWait",
   no_phone: "account.phoneMissing",
+  email_unverified: "account.phoneNeedsEmail",
   send_failed: "account.errSendFailed",
   not_found: "account.errSignInFirst",
 };
@@ -232,7 +245,7 @@ export async function customerResendVerificationAction(): Promise<{ error?: stri
   const me = await currentCustomer(tenantId);
   if (!me) return { error: t("account.errSignInFirst") };
 
-  const result = await sendEmailVerification(tenantId, me.id, { ip: headersFingerprint(await headers()).ip, locale });
+  const result = await sendEmailVerification(tenantId, me.id, { ...(await requestOrigin()), locale });
   if (!result.ok) return { error: t(SEND_ERRORS[result.code]) };
   return { message: t("account.verificationSent") };
 }
@@ -246,7 +259,7 @@ export async function customerStartPhoneVerificationAction(): Promise<{ error?: 
   const me = await currentCustomer(tenantId);
   if (!me) return { error: t("account.errSignInFirst") };
 
-  const result = await startPhoneVerification(tenantId, me.id, { locale });
+  const result = await startPhoneVerification(tenantId, me.id, { ...(await requestOrigin()), locale });
   if (!result.ok) return { error: t(SEND_ERRORS[result.code]) };
   return {
     message: t(result.channel === "whatsapp" ? "account.phoneCodeSentWhatsapp" : "account.phoneCodeSentEmail", {
@@ -272,7 +285,7 @@ export async function customerConfirmPhoneAction(
   const me = await currentCustomer(tenantId);
   if (!me) return { error: t("account.errSignInFirst") };
 
-  const result = await confirmPhoneVerification(tenantId, me.id, String(formData.get("code") ?? ""));
+  const result = await confirmPhoneVerification(tenantId, me.id, String(formData.get("code") ?? ""), await requestOrigin());
   if (!result.ok) return { error: t(CODE_ERRORS[result.code]) };
   revalidatePath("/account");
   return { done: true };

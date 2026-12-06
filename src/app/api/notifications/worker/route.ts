@@ -4,6 +4,7 @@ import { drainOutbox } from "@/server/notifications/worker";
 import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
+import { purgeCustomerSecurityData } from "@/server/customers/purge";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -38,5 +39,14 @@ export async function GET(req: NextRequest) {
     console.error("payment proof cleanup failed", error);
     paymentProofs = { error: "cleanup_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs });
+  // Same tick, same guard: expired customer links and codes, and limit records
+  // (with the client addresses they hold) older than any limit still counts.
+  let customerSecurity: Awaited<ReturnType<typeof purgeCustomerSecurityData>> | { error: string };
+  try {
+    customerSecurity = await purgeCustomerSecurityData();
+  } catch (error) {
+    console.error("customer security data purge failed", error);
+    customerSecurity = { error: "purge_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity });
 }

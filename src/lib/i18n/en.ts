@@ -319,6 +319,9 @@ export const en = {
   "account.errNameRequired": "Name is required.",
   "account.errEmailRequired": "Please enter your email address.",
   "account.errTooManyRequests": "Too many requests. Please try again later.",
+  "account.errLoginThrottled": "Too many sign-in attempts. Please wait a few minutes and try again, or reset your password.",
+  "account.phoneNeedsEmail": "Confirm your email address first, then you can confirm your phone number.",
+  "account.phoneVerifiedHandset": "Phone number verified",
   "account.errSendFailed": "We couldn't send that just now. Please try again in a moment.",
   // password reset
   "account.forgotLink": "Forgot your password?",

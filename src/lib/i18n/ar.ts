@@ -342,6 +342,9 @@ export const ar: ArabicMessages = {
   "account.errNameRequired": "الاسم مطلوب.",
   "account.errEmailRequired": "يرجى إدخال بريدك الإلكتروني.",
   "account.errTooManyRequests": "طلبات كثيرة. يرجى المحاولة لاحقاً.",
+  "account.errLoginThrottled": "محاولات دخول كثيرة. يرجى الانتظار بضع دقائق ثم المحاولة مجدداً، أو إعادة تعيين كلمة المرور.",
+  "account.phoneNeedsEmail": "أكّد بريدك الإلكتروني أولاً، ثم يمكنك تأكيد رقم هاتفك.",
+  "account.phoneVerifiedHandset": "تم التحقق من رقم الهاتف",
   "account.errSendFailed": "تعذّر الإرسال الآن. يرجى المحاولة بعد قليل.",
   // إعادة تعيين كلمة المرور
   "account.forgotLink": "نسيت كلمة المرور؟",

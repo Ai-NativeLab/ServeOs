@@ -6,25 +6,60 @@ import { isUuid } from "@/lib/uuid";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
+import { RATE_RULES } from "./limits";
+import { isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "./rate-limits";
 import { customers, customerSessions, type Customer } from "./schema";
+import { customerAudit, type RequestOrigin } from "./self-audit";
 
 /** One generic message for every auth failure — no account-existence oracle. */
 export class CustomerAuthError extends Error {
-  constructor() { super("Invalid email or password"); }
+  constructor(message = "Invalid email or password") { super(message); }
+}
+
+/**
+ * Sign-in is paused for this address or this client after too many wrong
+ * passwords. Raised BEFORE the password is looked at, for addresses with and
+ * without an account alike — so the pause itself says nothing about whether
+ * an account exists, and guessing cannot continue during it.
+ */
+export class CustomerLoginThrottledError extends CustomerAuthError {
+  constructor() { super("Too many sign-in attempts"); }
+}
+
+/** A limit on how often something may be asked for was reached. */
+export class CustomerRateLimitError extends Error {
+  constructor() { super("Too many requests"); }
 }
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-const auditCtx = (tenantId: string) =>
-  ({ tenantId, actorUserId: null, fingerprint: emptyFingerprint() });
-
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
+/**
+ * Creates an account. Unverified by design (guest checkout is the default and
+ * an account is a convenience), which is exactly why it is limited: anyone
+ * can type anyone's address here. Attempts are capped per client address, and
+ * every attempt counts — including one for an address that is already taken —
+ * so the "already exists" answer cannot be used to sweep a list of addresses.
+ * The check runs before the password is hashed.
+ */
 export async function registerCustomer(
   tenantId: string,
   input: { name: string; email: string; password: string; phone?: string },
+  origin: RequestOrigin & { now?: Date } = { ip: null },
 ): Promise<Customer> {
   const email = normalizeEmail(input.email);
+  const now = origin.now ?? new Date();
+
+  const allowed = await withTenant(tenantId, async (tx) => {
+    await lockRateLimits(tx, tenantId);
+    const attempt: RateSubject = { tenantId, kind: "registration", ip: origin.ip, target: email, customerId: null, now };
+    if (!(await isWithinLimits(tx, attempt, RATE_RULES.registration))) return false;
+    await recordRateEvent(tx, attempt);
+    return true;
+  });
+  if (!allowed) throw new CustomerRateLimitError();
+
   const passwordHash = await hashPassword(input.password);
 
   return withTenant(tenantId, async (tx) => {
@@ -36,7 +71,7 @@ export async function registerCustomer(
       tenantId, name: input.name.trim(), email, phone: input.phone ?? null, passwordHash,
     }).returning();
 
-    await recordAuditEvent(auditCtx(tenantId), {
+    await recordAuditEvent(customerAudit(tenantId, origin), {
       action: "customer.registered",
       entityType: "customer",
       entityId: customer.id,
@@ -48,38 +83,65 @@ export async function registerCustomer(
   });
 }
 
-export async function authenticateCustomer(tenantId: string, email: string, password: string): Promise<Customer> {
+/** A real hash of nothing anyone knows, checked when there is no account to check against. */
+let decoyHash: Promise<string> | null = null;
+const decoyPasswordHash = () => (decoyHash ??= hashPassword(randomBytes(32).toString("hex")));
+
+/**
+ * Checks an email and password.
+ *
+ * Wrong guesses are counted per address and per client address
+ * (`RATE_RULES.login_failed`); past the limit, sign-in pauses with
+ * `CustomerLoginThrottledError` until the window passes. When there is no
+ * usable account the password is still run through the slow hash, against a
+ * decoy, so a wrong address and a wrong password take the same time.
+ */
+export async function authenticateCustomer(
+  tenantId: string,
+  email: string,
+  password: string,
+  origin: RequestOrigin & { now?: Date } = { ip: null },
+): Promise<Customer> {
   const normalized = normalizeEmail(email);
+  const now = origin.now ?? new Date();
+  const attempt: RateSubject = { tenantId, kind: "login_failed", ip: origin.ip, target: normalized, customerId: null, now };
+
+  const open = await withTenant(tenantId, (tx) => isWithinLimits(tx, attempt, RATE_RULES.login_failed));
+  if (!open) throw new CustomerLoginThrottledError();
+
   const result = await withTenant(tenantId, async (tx) => {
     const [customer] = await tx.select().from(customers)
       .where(and(eq(customers.tenantId, tenantId), eq(customers.email, normalized))).limit(1);
 
-    const ok = customer
-      && customer.status === "active"
-      && (await verifyPassword(password, customer.passwordHash));
-    if (!ok) return { customer: null, failedId: customer?.id ?? normalized };
+    const usable = customer && customer.status === "active" ? customer : null;
+    const matches = await verifyPassword(password, usable?.passwordHash ?? await decoyPasswordHash());
+    if (!usable || !matches) return { customer: null, failedId: customer?.id ?? normalized };
 
-    await recordAuditEvent(auditCtx(tenantId), {
+    await recordAuditEvent(customerAudit(tenantId, origin), {
       action: "customer.login",
       entityType: "customer",
-      entityId: customer.id,
-      summary: `Customer ${customer.name} signed in`,
+      entityId: usable.id,
+      summary: `Customer ${usable.name} signed in`,
       actorType: "customer",
     }, tx);
-    return { customer, failedId: null };
+    return { customer: usable, failedId: null };
   });
 
   if (!result.customer) {
     // Audited per D1 — failed customer logins are auth events too. Recorded in
     // its OWN transaction: throwing inside the check's tx would roll the audit
-    // row back with it. Entity id is the email tried when no row exists.
-    await withTenant(tenantId, (tx) => recordAuditEvent(auditCtx(tenantId), {
-      action: "customer.login_failed",
-      entityType: "customer",
-      entityId: result.failedId!,
-      summary: `Failed customer login for ${normalized}`,
-      actorType: "customer",
-    }, tx));
+    // row back with it. Entity id is the email tried when no row exists. The
+    // failure is counted toward the throttle in the same transaction.
+    await withTenant(tenantId, async (tx) => {
+      await recordRateEvent(tx, attempt);
+      await recordAuditEvent(customerAudit(tenantId, origin), {
+        action: "customer.login_failed",
+        entityType: "customer",
+        entityId: result.failedId!,
+        summary: `Failed customer login for ${normalized}`,
+        actorType: "customer",
+      }, tx);
+    });
     throw new CustomerAuthError();
   }
 
@@ -146,13 +208,6 @@ export async function listCustomerOrders(tenantId: string, customerId: string, l
       .where(and(eq(orders.tenantId, tenantId), eq(orders.customerId, customerId)))
       .orderBy(desc(orders.placedAt))
       .limit(limit));
-}
-
-export async function listCustomers(tenantId: string, limit = 100): Promise<Customer[]> {
-  const { desc } = await import("drizzle-orm");
-  return withTenant(tenantId, (tx) =>
-    tx.select().from(customers).where(eq(customers.tenantId, tenantId))
-      .orderBy(desc(customers.createdAt)).limit(limit));
 }
 
 /**
@@ -245,14 +300,15 @@ export async function setCustomerStatus(
 
 /**
  * The customer editing their own details from the storefront. Changing the
- * phone NUMBER (not merely how it is spelled) clears its verification — the
- * proof was for the old number. Audited by field name only: the trail records
+ * phone NUMBER (not merely how it is spelled) clears both its verification and
+ * its confirmation — whatever was proved was proved about the old number. Audited by field name only: the trail records
  * that the phone changed, never what it changed to.
  */
 export async function updateCustomerProfile(
   tenantId: string,
   customerId: string,
   input: { name: string; phone: string | null; defaultAddressText: string | null },
+  origin?: RequestOrigin,
 ): Promise<Customer> {
   return withTenant(tenantId, async (tx) => {
     const [current] = await tx.select().from(customers)
@@ -266,11 +322,12 @@ export async function updateCustomerProfile(
     const [updated] = await tx.update(customers)
       .set({
         name: input.name, phone: input.phone, defaultAddressText: input.defaultAddressText,
-        ...(numberChanged ? { phoneVerifiedAt: null, phoneVerifiedVia: null } : {}),
+        // Neither proof — of the handset, or the holder's own say-so — is about the new number.
+        ...(numberChanged ? { phoneVerifiedAt: null, phoneConfirmedAt: null } : {}),
       })
       .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).returning();
 
-    await recordAuditEvent(auditCtx(tenantId), {
+    await recordAuditEvent(customerAudit(tenantId, origin), {
       action: "customer.profile_updated",
       entityType: "customer",
       entityId: customerId,

@@ -111,7 +111,10 @@ test("a new account works straight away and shows that its email is not confirme
   await expect(page.getByRole("heading", { name: "Your orders" })).toBeVisible();
   const emailRow = page.getByTestId("email-verification");
   await expect(emailRow.getByText("Your email isn't confirmed yet. You can keep ordering as usual.")).toBeVisible();
-  await expect(page.getByTestId("phone-verification").getByText("Your phone number isn't confirmed yet.")).toBeVisible();
+  // The phone comes second: no code is sent from an account whose email nobody has confirmed.
+  const phoneRow = page.getByTestId("phone-verification");
+  await expect(phoneRow.getByText("Confirm your email address first, then you can confirm your phone number.")).toBeVisible();
+  await expect(phoneRow.getByRole("button", { name: "Send me a code" })).toBeDisabled();
 
   // The resend the page offers really sends.
   await emailRow.getByRole("button", { name: "Resend confirmation email" }).click();
@@ -152,7 +155,7 @@ test("the customer confirms their phone number with a one-time code", async ({ p
   // inbox this test can read. It replaces the code the button just sent.
   const inbox = new FakeEmailProvider();
   const started = await startPhoneVerification(tenantId, await customerId(), {
-    locale: "en", provider: new EmailOtpProvider(inbox), now: new Date(Date.now() + 61_000),
+    ip: null, locale: "en", provider: new EmailOtpProvider(inbox), now: new Date(Date.now() + 61_000),
   });
   expect(started.ok).toBe(true);
   const code = />(\d{6})</.exec(inbox.sent[0].html)![1];

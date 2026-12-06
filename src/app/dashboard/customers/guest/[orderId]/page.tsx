@@ -15,14 +15,18 @@ import { CustomerOrdersTable, CustomerTotalsCards } from "../../CustomerOrders";
  * number. The page is addressed by one of those orders, never by the number,
  * so the number stays out of URLs, browser history and access logs.
  */
-export default async function GuestCustomerPage({ params }: { params: Promise<{ orderId: string }> }) {
+export default async function GuestCustomerPage({ params, searchParams }: {
+  params: Promise<{ orderId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { orderId } = await params;
+  const pageParam = (await searchParams).page;
   const ctx = await requireCustomersPermission();
-  const detail = await getGuestCustomerDetail(ctx.tenantId, orderId);
+  const detail = await getGuestCustomerDetail(ctx.tenantId, orderId, { page: Number(Array.isArray(pageParam) ? pageParam[0] : pageParam) });
   if (!detail) notFound();
   await recordCustomerProfileView(ctx.tenantId, { kind: "guest", ref: orderId }, await actionAudit(ctx));
 
-  const { guest, orders, totals, account } = detail;
+  const { guest, orders, orderPage, totals, account } = detail;
   const timezone = ctx.tenant.timezone ?? "Africa/Cairo";
 
   return (
@@ -51,7 +55,10 @@ export default async function GuestCustomerPage({ params }: { params: Promise<{ 
 
       <CustomerTotalsCards totals={totals} timezone={timezone} />
       <h2 className="eyebrow mb-3 text-primary">Orders</h2>
-      <CustomerOrdersTable orders={orders} totalCount={totals.orderCount} timezone={timezone} />
+      <CustomerOrdersTable
+        orders={orders} totalCount={totals.orderCount} orderPage={orderPage}
+        basePath={`/dashboard/customers/guest/${orderId}`} timezone={timezone}
+      />
     </>
   );
 }

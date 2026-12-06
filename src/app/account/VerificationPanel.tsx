@@ -17,8 +17,11 @@ type Notice = { error?: string; message?: string };
  * and finishes whichever is not. Nothing here gates ordering — it is a status
  * and two optional chores.
  */
-export function VerificationPanel({ email, emailVerified, phone, phoneVerified, phoneCodePending }: {
-  email: string; emailVerified: boolean; phone: string | null; phoneVerified: boolean;
+export function VerificationPanel({ email, emailVerified, phone, phoneCheck, phoneCodePending }: {
+  email: string; emailVerified: boolean; phone: string | null;
+  /** "verified": a code reached the number itself. "confirmed": the customer
+   *  confirmed it with a code sent to their email. Shown under different words. */
+  phoneCheck: "verified" | "confirmed" | "none";
   /** A code was already sent and is still waiting to be entered. */
   phoneCodePending: boolean;
 }) {
@@ -29,6 +32,7 @@ export function VerificationPanel({ email, emailVerified, phone, phoneVerified, 
   const [resending, startResend] = useTransition();
   const [sendingCode, startSendCode] = useTransition();
   const [confirmState, confirmAction, confirming] = useActionState(customerConfirmPhoneAction, undefined);
+  const phoneDone = phoneCheck !== "none";
 
   const resend = () => startResend(async () => setEmailNotice(await customerResendVerificationAction()));
   const sendCode = () => startSendCode(async () => {
@@ -62,18 +66,27 @@ export function VerificationPanel({ email, emailVerified, phone, phoneVerified, 
           <>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span dir="ltr" className="font-mono text-sm text-ink">{phone}</span>
-              {phoneVerified
-                ? <span className={`${badge} bg-status-ready/15 text-status-ready-fg`}>{t("account.phoneVerified")}</span>
+              {phoneDone
+                ? (
+                  <span className={`${badge} bg-status-ready/15 text-status-ready-fg`}>
+                    {phoneCheck === "verified" ? t("account.phoneVerifiedHandset") : t("account.phoneVerified")}
+                  </span>
+                )
                 : (
-                  <button type="button" onClick={sendCode} disabled={sendingCode} className={quietButton}>
+                  // A code is only sent once the email is confirmed.
+                  <button type="button" onClick={sendCode} disabled={sendingCode || !emailVerified} className={quietButton}>
                     {sendingCode ? t("account.sending") : t("account.sendPhoneCode")}
                   </button>
                 )}
             </div>
-            {!phoneVerified && <p className="text-xs text-muted-foreground">{t("account.phoneUnverified")}</p>}
+            {!phoneDone && (
+              <p className="text-xs text-muted-foreground">
+                {emailVerified ? t("account.phoneUnverified") : t("account.phoneNeedsEmail")}
+              </p>
+            )}
             {phoneNotice.message && <p role="status" className="text-sm text-ink">{phoneNotice.message}</p>}
             {phoneNotice.error && <p role="alert" className="text-sm text-status-danger-fg">{phoneNotice.error}</p>}
-            {!phoneVerified && codeRequested && (
+            {!phoneDone && codeRequested && (
               <form action={confirmAction} className="flex flex-wrap items-end gap-2">
                 <div className="min-w-0 flex-1">
                   <label htmlFor="phone-code" className={label}>{t("account.phoneCode")}</label>

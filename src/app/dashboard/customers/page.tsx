@@ -12,6 +12,7 @@ import {
   Table, TableHeader, TableBody, TableRow, TableHead, TableCell,
 } from "@/components/ui/table";
 import { TradeApprovalForm } from "./TradeApprovalForm";
+import { PHONE_CHECK_LABEL } from "./CustomerOrders";
 
 const inputCls =
   "min-w-0 flex-1 rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-ink placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
@@ -32,7 +33,7 @@ export default async function CustomersPage({
     return Array.isArray(v) ? v[0] : v;
   };
   const q = (first("q") ?? "").trim();
-  const directory = await listCustomerDirectory(ctx.tenantId, { search: q, page: Number(first("page")) || 1 });
+  const directory = await listCustomerDirectory(ctx.tenantId, { search: q, page: Number(first("page")) });
   const { entries, total, page, pageSize, pageCount } = directory;
   // This page puts names, phone numbers and emails on screen: log that it was
   // viewed, and whether it was searched — never the search text itself.
@@ -97,7 +98,12 @@ export default async function CustomersPage({
                         {e.status === "disabled" && <Badge variant="destructive">Disabled</Badge>}
                       </div>
                     </TableCell>
-                    <TableCell className="font-mono text-sm">{e.phone ?? "—"}</TableCell>
+                    <TableCell>
+                      <div className="font-mono text-sm">{e.phone ?? "—"}</div>
+                      {e.kind === "registered" && e.phone && e.phoneCheck !== "none" && (
+                        <div className="text-xs text-muted-foreground">{PHONE_CHECK_LABEL[e.phoneCheck]}</div>
+                      )}
+                    </TableCell>
                     <TableCell>{e.email ?? "—"}</TableCell>
                     <TableCell className="text-right font-mono text-sm">{e.orderCount}</TableCell>
                     <TableCell className="text-right font-mono text-sm">{Number(e.orderValue).toFixed(2)}</TableCell>

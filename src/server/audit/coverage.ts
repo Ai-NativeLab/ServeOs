@@ -51,6 +51,11 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/customers/email-verification.ts",
   "src/server/customers/phone-verification.ts",
   "src/server/customers/tokens.ts",
+  // The limit ledger's one writer is allowlisted below (a counter, not a
+  // domain event). The scheduled purge emits one summary per store.
+  "src/server/customers/rate-limits.ts",
+  "src/server/customers/purge.ts",
+  "src/server/customers/send-failures.ts",
   // Payment receipts (R4). The anonymous upload deliberately emits NOTHING —
   // see its allowlist entries below — and the audit event is written where a
   // receipt becomes part of an order (ordering/service.ts, on placeOrder's tx).
@@ -271,6 +276,10 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // and has no meaning on its own: the domain event is the caller's, written
   // on that same transaction. Listed one by one so that a NEW writer added to
   // tokens.ts has to be justified rather than inheriting a blanket exemption.
+  // One row per ALLOWED attempt, written beside the event for the attempt
+  // itself (registered / link sent / code sent / login failed). Emitting a
+  // second event per row would double the trail for no new fact.
+  "rate-limits.recordRateEvent": "limit counter written on the caller's transaction, beside that caller's own audit event",
   "tokens.issueCustomerToken": "customer.password_reset_requested / customer.email_verification_sent emitted by the issuing caller on the same transaction",
   "tokens.consumeCustomerToken": "customer.password_reset / customer.email_verified emitted by the consuming caller on the same transaction",
   "tokens.retireCustomerTokens": "bookkeeping beside an issue or a reset, both of which emit on the same transaction",

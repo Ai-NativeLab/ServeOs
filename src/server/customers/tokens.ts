@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, count, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, ne } from "drizzle-orm";
 import type { Tx } from "@/db/with-tenant";
 import { isUuid } from "@/lib/uuid";
 import { customerTokens, type CustomerToken, type CustomerTokenPurpose } from "./schema";
@@ -28,7 +28,7 @@ function parseToken(raw: string): { id: string; secret: string } | null {
 /** Stores a new token for the customer and returns the raw value for the link. */
 export async function issueCustomerToken(
   tx: Tx,
-  input: { tenantId: string; customerId: string; purpose: CustomerTokenPurpose; ttlMs: number; ip: string | null; now: Date },
+  input: { tenantId: string; customerId: string; purpose: CustomerTokenPurpose; ttlMs: number; now: Date },
 ): Promise<{ id: string; raw: string }> {
   const id = randomUUID();
   const secret = randomBytes(32).toString("base64url");
@@ -38,7 +38,6 @@ export async function issueCustomerToken(
     customerId: input.customerId,
     purpose: input.purpose,
     tokenHash: sha256(secret).toString("hex"),
-    requestIp: input.ip,
     expiresAt: new Date(input.now.getTime() + input.ttlMs),
     createdAt: input.now,
   });
@@ -82,43 +81,27 @@ export async function consumeCustomerToken(
   return spent ?? null;
 }
 
-/** Retires every unspent token of this purpose the customer still holds. */
+/**
+ * Retires every unspent token of this purpose the customer still holds —
+ * except `keepId`, the one just issued. Called only once the new link's email
+ * has been accepted for delivery: until then the older link is the only one
+ * the customer actually has.
+ */
 export async function retireCustomerTokens(
   tx: Tx,
   customerId: string,
   purpose: CustomerTokenPurpose,
   now: Date,
+  keepId?: string,
 ): Promise<void> {
   await tx.update(customerTokens).set({ usedAt: now })
-    .where(and(eq(customerTokens.customerId, customerId), eq(customerTokens.purpose, purpose), isNull(customerTokens.usedAt)));
+    .where(and(
+      eq(customerTokens.customerId, customerId), eq(customerTokens.purpose, purpose), isNull(customerTokens.usedAt),
+      keepId ? ne(customerTokens.id, keepId) : undefined,
+    ));
 }
 
-/**
- * Serialises token issuing for one store, so a limit check and the row that
- * counts toward it cannot interleave: concurrent requests must not each see
- * "under the limit" and all get through. Held to the end of the transaction.
- */
-export async function lockTokenIssuing(tx: Tx, tenantId: string): Promise<void> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`customer_tokens:${tenantId}`}, 0))`);
-}
-
-/** How many tokens of this purpose were issued since `since` — to one customer, or from one client address. */
-export async function countRecentTokens(
-  tx: Tx,
-  purpose: CustomerTokenPurpose,
-  since: Date,
-  by: { customerId: string } | { ip: string | null },
-): Promise<number> {
-  const scope = "customerId" in by
-    ? eq(customerTokens.customerId, by.customerId)
-    // IS NOT DISTINCT FROM: requests with no address are one bucket, not a bypass.
-    : sql`${customerTokens.requestIp} IS NOT DISTINCT FROM ${by.ip}`;
-  const [row] = await tx.select({ n: count() }).from(customerTokens)
-    .where(and(eq(customerTokens.purpose, purpose), gt(customerTokens.createdAt, since), scope));
-  return row?.n ?? 0;
-}
-
-/** Withdraws a token whose email never left — it should not count against the customer. */
+/** Withdraws a token whose email never left: a link nobody received must not exist. */
 export async function discardCustomerToken(tx: Tx, tokenId: string): Promise<void> {
   await tx.delete(customerTokens).where(eq(customerTokens.id, tokenId));
 }

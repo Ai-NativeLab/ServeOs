@@ -3,7 +3,9 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
+import { auditEvents } from "@/server/audit/schema";
 import { customers, customerTokens } from "@/server/customers/schema";
+import { LOGIN_FAILURES_PER_ACCOUNT, REGISTRATION_PER_IP_HOURLY } from "@/server/customers/limits";
 import { authenticateCustomer, registerCustomer } from "@/server/customers/service";
 import { CUSTOMER_COOKIE } from "@/server/customers/require-customer";
 import type { EmailMessage } from "@/server/email";
@@ -210,11 +212,27 @@ describe("confirming an email address", () => {
 describe("confirming a phone number", () => {
   const codeIn = (html: string) => />(\d{6})</.exec(html)![1];
 
-  it("a signed-in customer asks for a code and confirms their number with it", async () => {
-    const tenantId = await seedShop("rec-20");
+  /** Signs Sara up and has her confirm her email from the link, leaving an empty outbox. */
+  async function saraWithConfirmedEmail() {
+    await customerRegisterAction(undefined, form({ name: "Sara", email: "sara@x.com", password: "secret-123", phone: "01012345678" }));
+    await afterResponse();
+    await customerVerifyEmailAction(undefined, form({ token: linkToken(mockState.outbox[0].html, "verify") }));
+    mockState.outbox.length = 0;
+  }
+
+  it("asks for the email to be confirmed first, and sends no code until it is", async () => {
+    await seedShop("rec-19");
     await customerRegisterAction(undefined, form({ name: "Sara", email: "sara@x.com", password: "secret-123", phone: "01012345678" }));
     await afterResponse();
     mockState.outbox.length = 0;
+    const started = await customerStartPhoneVerificationAction();
+    expect(started.error).toMatch(/confirm your email/i);
+    expect(mockState.outbox).toHaveLength(0);
+  });
+
+  it("a signed-in customer asks for a code and confirms their number with it", async () => {
+    const tenantId = await seedShop("rec-20");
+    await saraWithConfirmedEmail();
 
     const started = await customerStartPhoneVerificationAction();
     expect(started.error).toBeUndefined();
@@ -225,25 +243,63 @@ describe("confirming a phone number", () => {
     expect((await customerConfirmPhoneAction(undefined, form({ code: code === "000000" ? "000001" : "000000" }))).error)
       .toMatch(/isn't right/i);
     expect(await customerConfirmPhoneAction(undefined, form({ code }))).toEqual({ done: true });
-    expect((await reload(tenantId, "sara@x.com")).phoneVerifiedAt).toBeInstanceOf(Date);
+    // An emailed code: the holder's confirmation, not proof of the handset.
+    const sara = await reload(tenantId, "sara@x.com");
+    expect(sara.phoneConfirmedAt).toBeInstanceOf(Date);
+    expect(sara.phoneVerifiedAt).toBeNull();
   });
 
   it("changing the number in the profile un-confirms it", async () => {
     const tenantId = await seedShop("rec-21");
-    await customerRegisterAction(undefined, form({ name: "Sara", email: "sara@x.com", password: "secret-123", phone: "01012345678" }));
-    await afterResponse();
-    mockState.outbox.length = 0;
+    await saraWithConfirmedEmail();
     await customerStartPhoneVerificationAction();
     await customerConfirmPhoneAction(undefined, form({ code: codeIn(mockState.outbox[0].html) }));
 
     const saved = await customerUpdateProfileAction(undefined, form({ name: "Sara", phone: "01199999999" }));
     expect(saved.saved).toBe(true);
-    expect((await reload(tenantId, "sara@x.com")).phoneVerifiedAt).toBeNull();
+    expect((await reload(tenantId, "sara@x.com")).phoneConfirmedAt).toBeNull();
   });
 
   it("is not available to a visitor who is not signed in", async () => {
     await seedShop("rec-22");
     expect((await customerStartPhoneVerificationAction()).error).toMatch(/sign in/i);
     expect((await customerConfirmPhoneAction(undefined, form({ code: "123456" }))).error).toMatch(/sign in/i);
+  });
+});
+
+describe("limits a visitor runs into", () => {
+  it("sign-up from one client address stops after a few accounts, with a message that says to wait", async () => {
+    await seedShop("rec-30");
+    for (let i = 0; i < REGISTRATION_PER_IP_HOURLY; i++) {
+      mockState.cookies.clear();
+      expect((await customerRegisterAction(undefined, form({ name: `C${i}`, email: `c${i}@x.com`, password: "secret-123" }))).error).toBeUndefined();
+    }
+    const refused = await customerRegisterAction(undefined, form({ name: "One more", email: "more@x.com", password: "secret-123" }));
+    expect(refused.error).toMatch(/too many requests/i);
+  });
+
+  it("sign-in pauses after too many wrong passwords and says so, the same for any address", async () => {
+    const tenantId = await seedShop("rec-31");
+    await registerCustomer(tenantId, { name: "Ahmed", email: "ahmed@x.com", password: "secret-123" });
+    for (const email of ["ahmed@x.com", "ghost@x.com"]) {
+      for (let i = 0; i < LOGIN_FAILURES_PER_ACCOUNT; i++) {
+        mockState.headers.set("x-forwarded-for", `10.0.${email.length}.${i}`);
+        await customerLoginAction(undefined, form({ email, password: "wrong-password" }));
+      }
+      const paused = await customerLoginAction(undefined, form({ email, password: "secret-123" }));
+      expect(paused.error, email).toMatch(/too many sign-in attempts/i);
+    }
+    expect(mockState.cookies.has(CUSTOMER_COOKIE)).toBe(false);
+  });
+
+  it("stamps what the customer did with their client address and browser", async () => {
+    const tenantId = await seedShop("rec-32");
+    mockState.headers.set("user-agent", "Phone Browser");
+    await customerRegisterAction(undefined, form({ name: "Sara", email: "sara@x.com", password: "secret-123" }));
+    await afterResponse();
+    const trail = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    const mine = trail.filter((a) => a.action === "customer.registered" || a.action === "customer.email_verification_sent");
+    expect(mine).toHaveLength(2);
+    for (const event of mine) expect(event.fingerprint).toMatchObject({ ip: "203.0.113.9", userAgent: "Phone Browser" });
   });
 });

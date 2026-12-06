@@ -80,4 +80,16 @@ describe("disabling a customer from the dashboard", () => {
     expect(await setCustomerStatusAction(form({ customerId: customer.id, status: "banned" }))).toEqual({ error: "Unknown status" });
     expect(await statusOf(tenantId, customer.id)).toBe("active");
   });
+
+  it("never passes an unexpected failure's own text to the browser", async () => {
+    const { customer } = await seedShop("dca-4", "owner");
+    const service = await import("@/server/customers/service");
+    const failing = vi.spyOn(service, "setCustomerStatus")
+      .mockRejectedValueOnce(new Error('relation "customers" at 10.0.0.5:5432 password=hunter2'));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await setCustomerStatusAction(form({ customerId: customer.id, status: "disabled" })))
+      .toEqual({ error: "Could not update the customer. Please try again." });
+    failing.mockRestore();
+    logged.mockRestore();
+  });
 });

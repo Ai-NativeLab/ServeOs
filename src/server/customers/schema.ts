@@ -29,15 +29,21 @@ export const customers = pgTable("customers", {
    */
   emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
   /**
-   * R7: set when a one-time code sent for THIS phone number was confirmed.
-   * Cleared whenever the number changes. `phoneVerifiedVia` records the channel
-   * the code travelled on, because the two do not prove the same thing:
-   * `whatsapp` proves possession of the handset; `email` proves only that the
-   * account holder (who controls the mailbox) confirmed the number. Anything
-   * that needs proof of the handset must check the channel, not just the date.
+   * R7: PROOF OF THE HANDSET. Set only when a one-time code delivered TO THE
+   * NUMBER ITSELF (WhatsApp) was entered. Cleared when the number changes.
+   * Anything that needs to trust a phone number — a message sent to it, a
+   * loyalty balance tied to it — reads this column and no other.
    */
   phoneVerifiedAt: timestamp("phone_verified_at", { withTimezone: true }),
-  phoneVerifiedVia: text("phone_verified_via"),
+  /**
+   * R7: NOT proof of the handset. Set when the holder of an account with a
+   * verified email entered a code that was sent to that email, saying "yes,
+   * this is my number". It records the account holder's own confirmation and
+   * nothing more: the code never touched the phone. Kept in its own column so
+   * it can never be mistaken for `phoneVerifiedAt`. Cleared when the number
+   * changes.
+   */
+  phoneConfirmedAt: timestamp("phone_confirmed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("customers_tenant_email").on(t.tenantId, t.email),
@@ -70,9 +76,9 @@ export const customerTokenPurposeEnum = pgEnum("customer_token_purpose", ["passw
  * compared in constant time after the row is found by its id — so neither a
  * database read nor a timing probe yields a usable link. `usedAt` makes a
  * token single-use; issuing a newer token of the same purpose retires the
- * older ones by stamping it. `requestIp` exists for the per-address request
- * limit and nothing else. Rows are also the rate-limit ledger: the limits
- * count them by `createdAt`.
+ * older ones by stamping it — after the newer one's email was accepted for
+ * delivery, never before. Request limits are counted from
+ * `customer_rate_events`, not from these rows.
  */
 export const customerTokens = pgTable("customer_tokens", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -80,13 +86,11 @@ export const customerTokens = pgTable("customer_tokens", {
   customerId: uuid("customer_id").notNull().references(() => customers.id, { onDelete: "cascade" }),
   purpose: customerTokenPurposeEnum("purpose").notNull(),
   tokenHash: text("token_hash").notNull(),
-  requestIp: text("request_ip"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   usedAt: timestamp("used_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   index("customer_tokens_customer_purpose_created").on(t.customerId, t.purpose, t.createdAt),
-  index("customer_tokens_tenant_purpose_created").on(t.tenantId, t.purpose, t.createdAt),
 ]);
 
 /**
@@ -97,8 +101,8 @@ export const customerTokens = pgTable("customer_tokens", {
  * read. `attempts` is the wrong-guess counter that locks a code after a few
  * tries; `destination` is the normalised number the code was issued for, so a
  * code cannot confirm a number the customer switched to afterwards; `channel`
- * is how it was delivered ("email" | "whatsapp"). Rows double as the send
- * ledger the resend cooldown and hourly cap count.
+ * is how it was delivered ("email" | "whatsapp"), which decides WHICH of the
+ * customer's two phone columns a correct code sets.
  */
 export const customerOtpCodes = pgTable("customer_otp_codes", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -115,7 +119,35 @@ export const customerOtpCodes = pgTable("customer_otp_codes", {
   index("customer_otp_codes_customer_created").on(t.customerId, t.createdAt),
 ]);
 
+/**
+ * The ledger every customer-facing limit counts (R7): one row per attempt to
+ * register, to send a verification email, a reset email or a phone code, and
+ * per failed sign-in. FORCE RLS.
+ *
+ * A row is written when the attempt is ALLOWED, before anything is sent, and
+ * is never removed when the send fails — a failing provider must not turn
+ * into unlimited retries. `targetHash` is sha256 of the normalised email or
+ * phone the attempt was aimed at, so limits hold per target ACROSS accounts
+ * without this table becoming a second copy of anyone's address. `ip` is the
+ * client address, kept only for the limit; the scheduled purge deletes rows
+ * (and with them the addresses) once they are older than the longest window.
+ */
+export const customerRateEvents = pgTable("customer_rate_events", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  kind: text("kind").notNull(),
+  ip: text("ip"),
+  targetHash: text("target_hash"),
+  customerId: uuid("customer_id").references(() => customers.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  index("customer_rate_events_target").on(t.tenantId, t.kind, t.targetHash, t.createdAt),
+  index("customer_rate_events_ip").on(t.tenantId, t.kind, t.ip, t.createdAt),
+  index("customer_rate_events_customer").on(t.customerId, t.kind, t.createdAt),
+]);
+
 export type Customer = typeof customers.$inferSelect;
+export type CustomerRateEvent = typeof customerRateEvents.$inferSelect;
 export type CustomerToken = typeof customerTokens.$inferSelect;
 export type CustomerTokenPurpose = (typeof customerTokenPurposeEnum.enumValues)[number];
 export type CustomerOtpCode = typeof customerOtpCodes.$inferSelect;

@@ -6,11 +6,12 @@ import { tenants } from "@/server/tenancy/schema";
 import { auditEvents } from "@/server/audit/schema";
 import { verifyChain } from "@/server/audit/verifier";
 import { FakeEmailProvider } from "@/server/email";
+import { auditLogs } from "@/server/platform/audit.schema";
 import { customers, customerTokens } from "./schema";
 import { registerCustomer, authenticateCustomer } from "./service";
 import { sendEmailVerification, verifyEmailWithToken } from "./email-verification";
 import { resetPasswordWithToken } from "./password-reset";
-import { EMAIL_VERIFICATION_TTL_MS, VERIFICATION_PER_CUSTOMER_HOURLY } from "./limits";
+import { EMAIL_VERIFICATION_TTL_MS, VERIFICATION_PER_CUSTOMER_HOURLY, VERIFICATION_PER_IP_HOURLY } from "./limits";
 
 async function seedShop(slug: string) {
   const [t] = await db.insert(tenants).values({ slug, name: "Roma Pizza", country: "EG", vertical: "restaurant" }).returning();
@@ -111,15 +112,55 @@ describe("email verification", () => {
     expect(mail.sent[0].html).toContain("خلال 24 ساعة");
   });
 
-  it("reports a failed send and does not count it against the customer", async () => {
+  it("when a resend fails: says so, keeps the earlier link working, counts the attempt, and reports it", async () => {
     const { tenantId, customer, mail } = await registered("ev-9");
-    mail.failNext = new Error("provider down");
+    await sendEmailVerification(tenantId, customer.id, { ip: null, locale: "en", provider: mail });
+    const earlier = tokenIn(mail.sent[0].html);
+
+    mail.failNext = new Error("Resend send failed: 503");
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await sendEmailVerification(tenantId, customer.id, { ip: null, locale: "en", provider: mail }))
       .toEqual({ ok: false, code: "send_failed" });
-    expect(await withTenant(tenantId, (tx) => tx.select().from(customerTokens))).toHaveLength(0);
-    expect(String(logged.mock.calls[0][0])).not.toContain("ahmed@x.com");
+    const logLines = logged.mock.calls.map((c) => String(c[0]));
     logged.mockRestore();
+
+    // Only the link that was actually delivered exists, and it still works.
+    expect(await withTenant(tenantId, (tx) => tx.select().from(customerTokens))).toHaveLength(1);
+    // The failed attempt used up one of the hour's sends.
+    const results = [];
+    for (let i = 0; i < VERIFICATION_PER_CUSTOMER_HOURLY; i++) {
+      results.push(await sendEmailVerification(tenantId, customer.id, { ip: null, locale: "en", provider: mail }));
+    }
+    expect(results.filter((r) => r.ok)).toHaveLength(VERIFICATION_PER_CUSTOMER_HOURLY - 2);
+
+    const audits = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    expect(audits.filter((a) => a.action === "customer.message_send_failed")).toHaveLength(1);
+    const alerts = await db.select().from(auditLogs);
+    expect(alerts.map((a) => a.target)).toEqual(["email: Resend send failed: 503"]);
+    expect(JSON.stringify([alerts, logLines])).not.toContain("ahmed@x.com");
+    expect(earlier).toBeTruthy();
+  });
+
+  it("the earlier link survives a failed resend", async () => {
+    const { tenantId, customer, mail } = await registered("ev-9b");
+    await sendEmailVerification(tenantId, customer.id, { ip: null, locale: "en", provider: mail });
+    mail.failNext = new Error("provider down");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await sendEmailVerification(tenantId, customer.id, { ip: null, locale: "en", provider: mail });
+    logged.mockRestore();
+    expect(await verifyEmailWithToken(tenantId, tokenIn(mail.sent[0].html))).toEqual({ ok: true });
+  });
+
+  it("limits how many verification emails one client address can cause across accounts", async () => {
+    const tenantId = await seedShop("ev-9c");
+    const mail = new FakeEmailProvider();
+    const results = [];
+    for (let i = 0; i < VERIFICATION_PER_IP_HOURLY + 2; i++) {
+      const c = await registerCustomer(tenantId, { name: `C${i}`, email: `c${i}@x.com`, password: "secret-123" });
+      results.push(await sendEmailVerification(tenantId, c.id, { ip: "6.6.6.6", locale: "en", provider: mail }));
+    }
+    expect(results.filter((r) => r.ok)).toHaveLength(VERIFICATION_PER_IP_HOURLY);
+    expect(results.at(-1)).toEqual({ ok: false, code: "rate_limited" });
   });
 
   it("records the send and the verification in the audit trail without the link", async () => {

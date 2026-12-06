@@ -6,7 +6,8 @@ import { eq } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { auditEvents } from "@/server/audit/schema";
 import { verifyChain } from "@/server/audit/verifier";
-import { customers, customerTokens } from "./schema";
+import { auditLogs } from "@/server/platform/audit.schema";
+import { customers, customerTokens, customerRateEvents } from "./schema";
 import {
   registerCustomer, authenticateCustomer, CustomerAuthError,
   createCustomerSession, validateCustomerSession,
@@ -204,15 +205,23 @@ describe("password reset by email", () => {
     expect(mail.sent).toHaveLength(RESET_PER_IP_HOURLY + 1);
   });
 
-  it("gives requests with no client address one shared allowance, not a free pass", async () => {
+  it("limits requests that carry no client address per account, so one account cannot use up everyone's allowance", async () => {
     const tenantId = await seedShop("pr-17");
     const mail = new FakeEmailProvider();
     const people = RESET_PER_IP_HOURLY + 1;
     for (let i = 0; i < people; i++) {
       await registerCustomer(tenantId, { name: `C${i}`, email: `c${i}@x.com`, password: "old-secret-1" });
+    }
+    // One account is hammered with address-less requests…
+    for (let i = 0; i < RESET_PER_CUSTOMER_HOURLY + 3; i++) {
+      await requestPasswordReset(tenantId, "c0@x.com", { ip: null, locale: "en", provider: mail });
+    }
+    expect(mail.sent).toHaveLength(RESET_PER_CUSTOMER_HOURLY);
+    // …and every other address-less customer can still get their link.
+    for (let i = 1; i < people; i++) {
       await requestPasswordReset(tenantId, `c${i}@x.com`, { ip: null, locale: "en", provider: mail });
     }
-    expect(mail.sent).toHaveLength(RESET_PER_IP_HOURLY);
+    expect(mail.sent).toHaveLength(RESET_PER_CUSTOMER_HOURLY + people - 1);
   });
 
   it("writes the email in Arabic, right to left, for a customer reading the store in Arabic", async () => {
@@ -228,17 +237,71 @@ describe("password reset by email", () => {
     expect(tokenIn(message.html)).toBeTruthy();
   });
 
-  it("does not fail when the email provider does, and frees the allowance it would have used", async () => {
-    const tenantId = await seedShop("pr-19");
+  describe("when the email cannot be sent", () => {
+    async function failingSecondRequest(slug: string) {
+      const asked = await askedForReset(slug);
+      asked.mail.failNext = new Error("Resend send failed: 500");
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const outcome = await requestPasswordReset(asked.tenantId, "ahmed@x.com", {
+        ip: "1.1.1.1", userAgent: "vitest", locale: "en", provider: asked.mail,
+      });
+      const logLines = logged.mock.calls.map((c) => String(c[0]));
+      logged.mockRestore();
+      return { ...asked, outcome, logLines };
+    }
+
+    it("answers as usual, and the link the customer already has keeps working", async () => {
+      const { tenantId, token, outcome } = await failingSecondRequest("pr-19");
+      expect(outcome).toBeUndefined();
+      // The failed request left no link of its own behind…
+      expect(await withTenant(tenantId, (tx) => tx.select().from(customerTokens))).toHaveLength(1);
+      // …and did not kill the earlier one.
+      expect(await resetPasswordWithToken(tenantId, token, "new-secret-2")).toEqual({ ok: true });
+    });
+
+    it("still counts the attempt, so a failing provider is not an unlimited retry", async () => {
+      const { tenantId, mail } = await failingSecondRequest("pr-20");
+      for (let i = 0; i < 5; i++) {
+        await requestPasswordReset(tenantId, "ahmed@x.com", { ip: "1.1.1.1", locale: "en", provider: mail });
+      }
+      // One before the failure, the failure itself, then only what is left of the hour's allowance.
+      expect(mail.sent).toHaveLength(RESET_PER_CUSTOMER_HOURLY - 1);
+      const counted = await withTenant(tenantId, (tx) => tx.select().from(customerRateEvents).where(eq(customerRateEvents.kind, "password_reset")));
+      expect(counted).toHaveLength(RESET_PER_CUSTOMER_HOURLY);
+    });
+
+    it("records the failure in the store's audit trail and raises one platform alert, without the address", async () => {
+      const { tenantId, customer, mail, logLines } = await failingSecondRequest("pr-21");
+      mail.failNext = new Error("Resend send failed: 500");
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      await requestPasswordReset(tenantId, "ahmed@x.com", { ip: "1.1.1.1", locale: "en", provider: mail });
+      quiet.mockRestore();
+
+      const audits = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+      const failures = audits.filter((a) => a.action === "customer.message_send_failed");
+      expect(failures).toHaveLength(2);
+      expect(failures[0]).toMatchObject({
+        entityId: customer.id, actorType: "system",
+        metadata: { what: "password_reset_email", channel: "email", cause: "Resend send failed: 500" },
+      });
+      // Two failures, one cause, one alert.
+      const alerts = await db.select().from(auditLogs);
+      expect(alerts).toHaveLength(1);
+      expect(alerts[0]).toMatchObject({ action: "alert.customer_message_send_failed", target: "email: Resend send failed: 500", tenantId });
+      expect(JSON.stringify([failures, alerts, logLines])).not.toContain("ahmed@x.com");
+      expect((await verifyChain(tenantId)).ok).toBe(true);
+    });
+  });
+
+  it("stamps the customer's own events with the client address and user agent, as staff events are", async () => {
+    const tenantId = await seedShop("pr-22");
     await registerCustomer(tenantId, { name: "Ahmed", email: "ahmed@x.com", password: "old-secret-1" });
     const mail = new FakeEmailProvider();
-    mail.failNext = new Error("provider down");
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(requestPasswordReset(tenantId, "ahmed@x.com", { ip: null, locale: "en", provider: mail })).resolves.toBeUndefined();
-    expect(await withTenant(tenantId, (tx) => tx.select().from(customerTokens))).toHaveLength(0);
-    // The failure is logged for whoever watches the logs — without the address.
-    expect(logged).toHaveBeenCalledTimes(1);
-    expect(String(logged.mock.calls[0][0])).not.toContain("ahmed@x.com");
-    logged.mockRestore();
+    await requestPasswordReset(tenantId, "ahmed@x.com", { ip: "203.0.113.9", userAgent: "Phone Browser", locale: "en", provider: mail });
+    await resetPasswordWithToken(tenantId, tokenIn(mail.sent[0].html), "new-secret-2", { ip: "203.0.113.9", userAgent: "Phone Browser" });
+    const audits = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    const mine = audits.filter((a) => a.action.startsWith("customer.password_reset"));
+    expect(mine).toHaveLength(2);
+    for (const event of mine) expect(event.fingerprint).toMatchObject({ ip: "203.0.113.9", userAgent: "Phone Browser" });
   });
 });

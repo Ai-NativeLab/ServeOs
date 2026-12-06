@@ -7,12 +7,13 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { activeEmailProvider, defaultSender, type EmailProvider } from "@/server/email";
 import { tenants } from "@/server/tenancy/schema";
 import { passwordResetEmail } from "./emails";
-import { PASSWORD_RESET_TTL_MS, RATE_WINDOW_MS, RESET_PER_CUSTOMER_HOURLY, RESET_PER_IP_HOURLY } from "./limits";
+import { PASSWORD_RESET_TTL_MS, RATE_RULES } from "./limits";
+import { isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "./rate-limits";
 import { customers, customerSessions } from "./schema";
-import { customerAudit } from "./self-audit";
+import { customerAudit, type RequestOrigin } from "./self-audit";
+import { recordSendFailure } from "./send-failures";
 import {
-  consumeCustomerToken, countRecentTokens, discardCustomerToken, findCustomerToken,
-  issueCustomerToken, lockTokenIssuing, retireCustomerTokens,
+  consumeCustomerToken, discardCustomerToken, findCustomerToken, issueCustomerToken, retireCustomerTokens,
 } from "./tokens";
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
@@ -20,9 +21,7 @@ const normalizeEmail = (email: string) => email.trim().toLowerCase();
 /** The same minimum the registration form enforces. */
 export const MIN_PASSWORD_LENGTH = 8;
 
-export type PasswordResetRequestOptions = {
-  /** The client address the proxy reported, or null when it reported none. */
-  ip: string | null;
+export type PasswordResetRequestOptions = RequestOrigin & {
   /** The language the customer is reading the storefront in. */
   locale: Locale;
   /** Test seams. */
@@ -36,10 +35,14 @@ export type PasswordResetRequestOptions = {
  * limit was hit, and whether or not the email could be sent — the caller
  * learns nothing about which addresses have accounts.
  *
- * Limits: a few emails per account per hour (so nobody can flood a mailbox),
- * and a cap per client address per hour across all accounts (so one visitor
- * cannot mail the whole customer list). The check and the token that counts
- * toward it are one transaction under a per-store lock.
+ * Limits (`./limits`): per address per hour and day, so nobody can flood a
+ * mailbox, and per client address across all accounts, so one visitor cannot
+ * mail the whole customer list. The attempt is counted when it is allowed and
+ * stays counted if the send then fails.
+ *
+ * The customer's EARLIER link is retired only once the new email has been
+ * accepted for delivery. Until then it is the only link they hold, and a
+ * provider failure must not leave them with none.
  */
 export async function requestPasswordReset(
   tenantId: string,
@@ -47,33 +50,32 @@ export async function requestPasswordReset(
   opts: PasswordResetRequestOptions,
 ): Promise<void> {
   const now = opts.now ?? new Date();
+  const origin: RequestOrigin = { ip: opts.ip, userAgent: opts.userAgent };
+
   const issued = await withTenant(tenantId, async (tx) => {
     const [customer] = await tx.select({ id: customers.id, email: customers.email, status: customers.status }).from(customers)
       .where(and(eq(customers.tenantId, tenantId), eq(customers.email, normalizeEmail(email)))).limit(1);
     if (!customer || customer.status !== "active") return null;
-
-    await lockTokenIssuing(tx, tenantId);
-    const since = new Date(now.getTime() - RATE_WINDOW_MS);
-    if (await countRecentTokens(tx, "password_reset", since, { customerId: customer.id }) >= RESET_PER_CUSTOMER_HOURLY) return null;
-    if (await countRecentTokens(tx, "password_reset", since, { ip: opts.ip }) >= RESET_PER_IP_HOURLY) return null;
-
     const [tenant] = await tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants)
       .where(eq(tenants.id, tenantId)).limit(1);
     if (!tenant) return null;
-    // Only the newest link works: a customer who asks twice has one live link,
-    // and a link sitting in an old email is dead.
-    await retireCustomerTokens(tx, customer.id, "password_reset", now);
+
+    await lockRateLimits(tx, tenantId);
+    const attempt: RateSubject = { tenantId, kind: "password_reset", ip: opts.ip, target: customer.email, customerId: customer.id, now };
+    if (!(await isWithinLimits(tx, attempt, RATE_RULES.password_reset))) return null;
+    await recordRateEvent(tx, attempt);
+
     const token = await issueCustomerToken(tx, {
-      tenantId, customerId: customer.id, purpose: "password_reset", ttlMs: PASSWORD_RESET_TTL_MS, ip: opts.ip, now,
+      tenantId, customerId: customer.id, purpose: "password_reset", ttlMs: PASSWORD_RESET_TTL_MS, now,
     });
-    await recordAuditEvent(customerAudit(tenantId), {
+    await recordAuditEvent(customerAudit(tenantId, origin), {
       action: "customer.password_reset_requested",
       entityType: "customer",
       entityId: customer.id,
       summary: "Password reset link requested",
       actorType: "customer",
     }, tx);
-    return { token, to: customer.email, tenant };
+    return { token, customerId: customer.id, to: customer.email, tenant };
   });
   if (!issued) return;
 
@@ -86,13 +88,16 @@ export async function requestPasswordReset(
       from: defaultSender(), to: issued.to, subject: message.subject, html: message.html,
       idempotencyKey: issued.token.id,
     });
-  } catch (e) {
-    // The customer got nothing, so the link is withdrawn and the attempt does
-    // not count against them. Logged by token id only: never the address, the
-    // link, or the provider's raw response.
+  } catch (error) {
+    // Nobody received this link, so it must not exist; the earlier one stays
+    // live. The failure goes to the audit trail and the platform, not to the
+    // requester, whose answer is the same as ever.
     await withTenant(tenantId, (tx) => discardCustomerToken(tx, issued.token.id));
-    console.error(`[customers] password reset email not sent (token ${issued.token.id}): ${e instanceof Error ? e.message : "unknown error"}`);
+    await recordSendFailure(tenantId, { customerId: issued.customerId, what: "password_reset_email", channel: "email", error, origin, now });
+    return;
   }
+  // Delivered to the provider: from here only the newest link works.
+  await withTenant(tenantId, (tx) => retireCustomerTokens(tx, issued.customerId, "password_reset", now, issued.token.id));
 }
 
 export type PasswordResetResult = { ok: true } | { ok: false; code: "invalid_token" | "weak_password" };
@@ -111,7 +116,7 @@ export async function resetPasswordWithToken(
   tenantId: string,
   token: string,
   newPassword: string,
-  opts: { now?: Date } = {},
+  opts: Partial<RequestOrigin> & { now?: Date } = {},
 ): Promise<PasswordResetResult> {
   const now = opts.now ?? new Date();
   if (newPassword.length < MIN_PASSWORD_LENGTH) return { ok: false, code: "weak_password" };
@@ -136,7 +141,7 @@ export async function resetPasswordWithToken(
 
     await tx.delete(customerSessions).where(eq(customerSessions.customerId, customer.id));
     await retireCustomerTokens(tx, customer.id, "password_reset", now);
-    await recordAuditEvent(customerAudit(tenantId), {
+    await recordAuditEvent(customerAudit(tenantId, { ip: opts.ip ?? null, userAgent: opts.userAgent }), {
       action: "customer.password_reset",
       entityType: "customer",
       entityId: customer.id,

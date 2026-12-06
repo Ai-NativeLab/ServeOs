@@ -9,22 +9,24 @@ import { actionAudit } from "@/server/audit/action-context";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { CustomerOrdersTable, CustomerTotalsCards } from "../CustomerOrders";
+import { CustomerOrdersTable, CustomerTotalsCards, PHONE_CHECK_LABEL } from "../CustomerOrders";
 import { CustomerStatusForm } from "../CustomerStatusForm";
 import { TradeApprovalForm } from "../TradeApprovalForm";
 
-const VERIFIED_VIA: Record<string, string> = { email: "code sent by email", whatsapp: "code sent on WhatsApp" };
-
-export default async function CustomerDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function CustomerDetailPage({ params, searchParams }: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
+  const pageParam = (await searchParams).page;
   const ctx = await requireCustomersPermission();
-  const detail = await getRegisteredCustomerDetail(ctx.tenantId, id);
+  const detail = await getRegisteredCustomerDetail(ctx.tenantId, id, { page: Number(Array.isArray(pageParam) ? pageParam[0] : pageParam) });
   if (!detail) notFound();
   // One customer's contact details and whole order history on one screen —
   // logged as a sensitive read, the way the order detail page logs its own.
   await recordCustomerProfileView(ctx.tenantId, { kind: "registered", ref: detail.customer.id }, await actionAudit(ctx));
 
-  const { customer, orders, totals, guestOrders } = detail;
+  const { customer, orders, orderPage, totals, guestOrders, phoneCheck } = detail;
   const timezone = ctx.tenant.timezone ?? "Africa/Cairo";
   const caps = getCapabilities(selectStorefrontTemplate(ctx.tenant.vertical as VerticalId));
 
@@ -58,13 +60,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
             <div className="flex flex-wrap items-center gap-2">
               <dt className="sr-only">Phone</dt>
               <dd className="font-mono">{customer.phone ?? "No phone number"}</dd>
-              {customer.phone && (
-                <Badge variant="outline">
-                  {customer.phoneVerifiedAt
-                    ? `Phone confirmed (${VERIFIED_VIA[customer.phoneVerifiedVia ?? ""] ?? "by code"})`
-                    : "Phone not confirmed"}
-                </Badge>
-              )}
+              {customer.phone && <Badge variant="outline">{PHONE_CHECK_LABEL[phoneCheck]}</Badge>}
             </div>
             {customer.defaultAddressText && (
               <div>
@@ -110,7 +106,10 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
 
       <CustomerTotalsCards totals={totals} timezone={timezone} />
       <h2 className="eyebrow mb-3 text-primary">Orders</h2>
-      <CustomerOrdersTable orders={orders} totalCount={totals.orderCount} timezone={timezone} />
+      <CustomerOrdersTable
+        orders={orders} totalCount={totals.orderCount} orderPage={orderPage}
+        basePath={`/dashboard/customers/${customer.id}`} timezone={timezone}
+      />
     </>
   );
 }

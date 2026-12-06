@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { phoneKey, toWhatsappId } from "@/lib/phone";
+import { phoneKey, phoneSearchFragments, toWhatsappId } from "@/lib/phone";
 
 /**
  * A buyer is "the same person" to a merchant when the number is the same, and
@@ -59,5 +59,35 @@ describe("toWhatsappId", () => {
   it("is empty when there is no usable number", () => {
     expect(toWhatsappId(null, "EG")).toBe("");
     expect(toWhatsappId("000000000", "EG")).toBe("");
+  });
+});
+
+describe("phoneSearchFragments", () => {
+  // What a merchant types into the search box → what to look for inside stored keys.
+  it("reduces a full number to its key, however the country code and trunk zero were typed", () => {
+    for (const typed of ["01012345678", "+201012345678", "+20 010 1234 5678", "0020 010 1234 5678", "0020 101 234 5678"]) {
+      expect(phoneSearchFragments(typed), typed).toContain("1012345678");
+    }
+    for (const typed of ["0512345678", "+966512345678", "+966 05 1234 5678", "00966 0512345678"]) {
+      expect(phoneSearchFragments(typed), typed).toContain("512345678");
+    }
+  });
+
+  it("handles a number that is only partly typed, with or without its country code", () => {
+    expect(phoneSearchFragments("+20 101 23")).toEqual(["10123"]);
+    expect(phoneSearchFragments("+20 010 12")).toEqual(["1012"]);
+    expect(phoneSearchFragments("+966 05 12")).toEqual(["512"]);
+    expect(phoneSearchFragments("0101234")).toEqual(["101234"]);
+  });
+
+  it("keeps both readings when digits could be a country code or the middle of a number", () => {
+    expect(phoneSearchFragments("20101234").sort()).toEqual(["101234", "20101234"]);
+  });
+
+  it("leaves a foreign number as typed, and gives nothing for too little to go on", () => {
+    expect(phoneSearchFragments("+1 415 555 0100")).toEqual(["14155550100"]);
+    expect(phoneSearchFragments("+20")).toEqual([]);
+    expect(phoneSearchFragments("12")).toEqual([]);
+    expect(phoneSearchFragments("Mona")).toEqual([]);
   });
 });

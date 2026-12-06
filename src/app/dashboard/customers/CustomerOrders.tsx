@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { DETAIL_ORDER_LIMIT, type CustomerOrderSummary, type CustomerTotals } from "@/server/customers";
+import type { CustomerOrderSummary, CustomerTotals, OrderPage, PhoneCheck } from "@/server/customers";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { Card } from "@/components/ui/card";
@@ -9,6 +9,16 @@ import {
 import { formatDayTime } from "@/lib/datetime";
 
 const CHANNEL: Record<CustomerOrderSummary["channel"], string> = { web: "Storefront", pos: "Till", whatsapp: "WhatsApp" };
+
+/**
+ * How a phone number's status reads to a merchant. Two different facts get two
+ * different sentences: only "verified" means a code reached the handset.
+ */
+export const PHONE_CHECK_LABEL: Record<PhoneCheck, string> = {
+  verified: "Phone verified (code sent to the number)",
+  confirmed_by_account_holder: "Confirmed by account holder via emailed code — not proof of the handset",
+  none: "Phone not confirmed",
+};
 
 /** The three numbers a merchant asks about a customer. */
 export function CustomerTotalsCards({ totals, timezone }: { totals: CustomerTotals; timezone: string }) {
@@ -31,12 +41,17 @@ export function CustomerTotalsCards({ totals, timezone }: { totals: CustomerTota
 }
 
 /** A person's orders, newest first, each opening the order's own page. */
-export function CustomerOrdersTable({ orders, totalCount, timezone }: {
-  orders: CustomerOrderSummary[]; totalCount: number; timezone: string;
+export function CustomerOrdersTable({ orders, totalCount, orderPage, basePath, timezone }: {
+  orders: CustomerOrderSummary[]; totalCount: number; orderPage: OrderPage;
+  /** This customer's page, to which `?page=N` is added. */
+  basePath: string; timezone: string;
 }) {
-  if (orders.length === 0) {
+  if (totalCount === 0) {
     return <EmptyState title="No orders yet" description="Orders this customer places will appear here." />;
   }
+  const { page, pageSize, pageCount } = orderPage;
+  const pageHref = (n: number) => (n > 1 ? `${basePath}?page=${n}` : basePath);
+  const first = (page - 1) * pageSize + 1;
   return (
     <>
       <Card className="p-0">
@@ -67,10 +82,23 @@ export function CustomerOrdersTable({ orders, totalCount, timezone }: {
           </TableBody>
         </Table>
       </Card>
-      {totalCount > orders.length && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          Showing the {DETAIL_ORDER_LIMIT} most recent of {totalCount} orders. The totals above cover all of them.
-        </p>
+      {pageCount > 1 && (
+        <nav aria-label="Order pages" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
+          <span>
+            {orders.length === 0
+              ? `No orders on this page — ${totalCount} in total`
+              : `Showing ${first}–${first + orders.length - 1} of ${totalCount} orders`}
+          </span>
+          <span className="flex items-center gap-3">
+            {page > 1
+              ? <Link href={pageHref(Math.min(page - 1, pageCount))} className="font-medium text-ink hover:underline">Newer</Link>
+              : <span aria-disabled="true">Newer</span>}
+            <span>Page {page} of {pageCount}</span>
+            {page < pageCount
+              ? <Link href={pageHref(page + 1)} className="font-medium text-ink hover:underline">Older</Link>
+              : <span aria-disabled="true">Older</span>}
+          </span>
+        </nav>
       )}
     </>
   );
