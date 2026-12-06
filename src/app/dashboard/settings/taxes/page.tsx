@@ -2,6 +2,7 @@ import { requireFulfillmentPermission } from "../fulfillment-permission";
 import { getTenantById, getCheckoutPricing } from "@/server/tenancy";
 import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import { saveTaxSettingsAction } from "./actions";
+import { saudiVatWarning } from "./saudi-vat";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -18,6 +19,11 @@ export default async function TaxesSettingsPage() {
   return (
     <>
       <PageHeader eyebrow="Settings" title="Taxes & charges" />
+      {saudiVatWarning(tenant?.country, pricing) && (
+        <div role="alert" className="mb-4 max-w-2xl rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-400">
+          {saudiVatWarning(tenant?.country, pricing)}
+        </div>
+      )}
       <Card className="p-5 max-w-2xl">
         <ToastForm action={saveTaxSettingsAction} successMessage="Tax settings saved" className="grid gap-4">
           <label className="flex items-center gap-2 text-sm">

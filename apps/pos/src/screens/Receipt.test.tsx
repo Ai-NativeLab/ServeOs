@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Receipt, type ReceiptData, type ReceiptFiscal } from "./Receipt";
+import { Receipt, ReprintTotals, ZatcaTotals, type ReceiptData, type ReceiptFiscal } from "./Receipt";
 
 /**
  * The receipt renders to a string with `react-dom/server` — the renderer has no
@@ -239,5 +239,192 @@ describe("the QR image source", () => {
       expect(html, src).toContain("Fiscal receipt pending");
     }
     expect(render(fiscal())).toContain(`src="${QR}"`);
+  });
+});
+
+/**
+ * Saudi Arabia (ZATCA). The sale's fiscal record carries a `zatca` block, and
+ * the receipt becomes a SIMPLIFIED TAX INVOICE: bilingual title, the seller's
+ * tax identity, the invoice number and issue time, bilingual tax totals, and
+ * the QR.
+ */
+describe("a Saudi simplified tax invoice", () => {
+  const SELLER = {
+    nameAr: "مطعم الاختبار", nameEn: "Test Diner", vatNumber: "399999999900003",
+    address: { street: "الأمير سلطان", buildingNumber: "2322", district: "المربع", city: "الرياض", postalCode: "23333" },
+  };
+  const zatca = (over: Partial<NonNullable<ReceiptFiscal["zatca"]>> = {}, qr: string | null = QR): ReceiptFiscal => ({
+    docType: "e_receipt", status: "accepted", etaUuid: null, etaLongId: null, qrImageDataUrl: qr,
+    zatca: { state: "issued", invoiceNumber: "1042", issuedAt: "2026-12-06T21:30:15.000Z", seller: SELLER, ...over },
+  });
+
+  it("is titled as a simplified tax invoice in Arabic and English", () => {
+    const html = render(zatca());
+    expect(html).toContain("فاتورة ضريبية مبسطة");
+    expect(html).toContain("Simplified Tax Invoice");
+  });
+
+  it("names the seller, its VAT number and its address", () => {
+    const html = render(zatca());
+    expect(html).toContain("مطعم الاختبار");
+    expect(html).toContain("Test Diner");
+    expect(html).toContain("الرقم الضريبي / VAT No.");
+    expect(html).toContain("399999999900003");
+    expect(html).toContain("2322 الأمير سلطان، المربع، الرياض 23333");
+  });
+
+  it("shows the invoice number and the issue date and time in Saudi time", () => {
+    const html = render(zatca());
+    expect(html).toContain("رقم الفاتورة / Invoice No.");
+    expect(html).toContain("1042");
+    // 21:30:15 UTC on the 6th is 00:30:15 on the 7th in Riyadh.
+    expect(html).toContain("2026-12-07 00:30:15");
+  });
+
+  it("labels the totals bilingually, in SAR: excluding VAT, VAT 15%, including VAT", () => {
+    const html = render(zatca());
+    expect(html).toContain("الإجمالي غير شامل الضريبة / Total excl. VAT");
+    expect(html).toContain("ضريبة القيمة المضافة / VAT");
+    expect(html).toContain("الإجمالي شامل الضريبة / Total incl. VAT (SAR)");
+    // The amounts are the sale's own: 157.25 total, 19.31 VAT, 137.94 before VAT.
+    expect(html).toContain("137.94");
+    expect(html).toContain("19.31");
+    expect(html).toContain("157.25");
+  });
+
+  it("prints the signed invoice's own VAT and net figures when the server sends them", () => {
+    // e.g. a delivery fee whose VAT sits inside it: the invoice states more VAT than the sale line.
+    const html = render(zatca({ totals: { totalExclVat: "136.74", vatTotal: "20.51", totalWithVat: "157.25", rounding: "0.00", payable: "157.25" } }));
+    expect(html).toContain("136.74");
+    expect(html).toContain("20.51");
+    expect(html).not.toContain("19.31");
+  });
+
+  it("prints the QR", () => {
+    expect(render(zatca())).toContain(`<img src="${QR}" alt="ZATCA tax invoice QR"`);
+  });
+
+  it("says the invoice is on its way while pending — no QR, no reason", () => {
+    const html = render(zatca({ state: "pending", invoiceNumber: null, issuedAt: null }, null));
+    expect(html).toContain("الفاتورة الضريبية قيد الإصدار");
+    expect(html).toContain("Tax invoice pending — it will be issued automatically");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("Invoice No.");
+  });
+
+  it("says so plainly when the invoice could not be issued — no QR, no reason", () => {
+    const html = render(zatca({ state: "not_issued", invoiceNumber: null, issuedAt: null }, null));
+    expect(html).toContain("تعذر إصدار الفاتورة الضريبية");
+    expect(html).toContain("Tax invoice could not be issued — the store has been notified");
+    expect(html).not.toContain("<img");
+  });
+
+  it("shows one consistent set of figures when the invoice total and the amount paid differ by rounding", () => {
+    const html = render(zatca({ totals: { totalExclVat: "136.74", vatTotal: "20.52", totalWithVat: "157.26", rounding: "-0.01", payable: "157.25" } }));
+    // excl. VAT + VAT = total incl. VAT; + rounding = amount due.
+    for (const figure of ["136.74", "20.52", "157.26", "-0.01", "157.25"]) expect(html).toContain(figure);
+    expect(html).toContain("التقريب / Rounding");
+    expect(html).toContain("المبلغ المستحق / Amount due (SAR)");
+  });
+
+  it("shows no rounding line when there is none", () => {
+    const html = render(zatca({ totals: { totalExclVat: "137.94", vatTotal: "19.31", totalWithVat: "157.25", rounding: "0.00", payable: "157.25" } }));
+    expect(html).not.toContain("Rounding");
+    expect(html).toContain("الإجمالي شامل الضريبة / Total incl. VAT (SAR)");
+  });
+
+  it("says the tax invoice is pending when the till has no fiscal record yet — fetching, offline, or paused", () => {
+    const waiting = (fetching: boolean) => renderToStaticMarkup(
+      <Receipt data={SALE} fiscal={null} fiscalFetching={fetching} taxInvoice="issuing" onPrint={() => {}} onNewOrder={() => {}} />,
+    );
+    for (const html of [waiting(true), waiting(false)]) {
+      expect(html).toContain("الفاتورة الضريبية قيد الإصدار");
+      expect(html).toContain("Tax invoice pending — it will be issued automatically");
+      expect(html).not.toMatch(/ETA|Fetching fiscal code/);
+    }
+    const paused = renderToStaticMarkup(
+      <Receipt data={SALE} fiscal={null} taxInvoice="paused" onPrint={() => {}} onNewOrder={() => {}} />,
+    );
+    expect(paused).toContain("Tax invoice pending — it will be issued automatically");
+  });
+
+  it("tells the cashier, off the printed slip, when tax invoicing is paused for the store", () => {
+    const paused = renderToStaticMarkup(
+      <Receipt data={SALE} fiscal={null} taxInvoice="paused" onPrint={() => {}} onNewOrder={() => {}} />,
+    );
+    expect(paused).toContain("Tax invoices are paused for this store");
+    // On screen only: it is inside the no-print strip, not the receipt.
+    expect(paused.indexOf("Tax invoices are paused")).toBeGreaterThan(paused.indexOf('class="no-print'));
+    const issuing = renderToStaticMarkup(
+      <Receipt data={SALE} fiscal={null} taxInvoice="issuing" onPrint={() => {}} onNewOrder={() => {}} />,
+    );
+    expect(issuing).not.toContain("Tax invoices are paused");
+  });
+
+  it("leaves a non-Saudi receipt with no fiscal record exactly as it was", () => {
+    expect(renderToStaticMarkup(<Receipt data={SALE} fiscal={null} taxInvoice="off" onPrint={() => {}} onNewOrder={() => {}} />)).toBe(baseline);
+  });
+
+  it("never shows ETA wording on a Saudi receipt", () => {
+    expect(render(zatca())).not.toMatch(/ETA|Fiscal receipt/);
+  });
+
+  it("leaves a receipt with no zatca block exactly as it was", () => {
+    expect(render(fiscal())).not.toContain("Simplified Tax Invoice");
+    expect(withoutFooter(render(fiscal()))).toBe(baseline);
+  });
+});
+
+describe("the Saudi totals on a reprint slip", () => {
+  const totals = { totalExclVat: "100.00", vatTotal: "15.00", totalWithVat: "115.00", rounding: "0.00", payable: "115.00" };
+
+  it("prints the VAT total — which a simplified tax invoice must show — from the invoice's own figures", () => {
+    const html = renderToStaticMarkup(<ZatcaTotals totals={totals} />);
+    expect(html).toContain("الإجمالي غير شامل الضريبة / Total excl. VAT");
+    expect(html).toContain("ضريبة القيمة المضافة / VAT");
+    for (const figure of ["100.00", "15.00", "115.00"]) expect(html).toContain(figure);
+  });
+
+  it("prints nothing when the server sent no figures", () => {
+    expect(renderToStaticMarkup(<ZatcaTotals totals={null} />)).toBe("");
+  });
+});
+
+describe("the totals block of a reprint slip", () => {
+  const count = (html: string, needle: string) => html.split(needle).length - 1;
+
+  it("is the one TOTAL line it always was when there is no Saudi invoice", () => {
+    for (const zatcaTotals of [undefined, null]) {
+      expect(renderToStaticMarkup(<ReprintTotals total="115" zatcaTotals={zatcaTotals} />)).toBe(
+        '<div class="flex justify-between font-bold"><span>TOTAL</span><span>115.00</span></div>',
+      );
+    }
+  });
+
+  it("states a Saudi invoice's total once — as the total including VAT, not a second TOTAL line", () => {
+    const html = renderToStaticMarkup(
+      <ReprintTotals total="115" zatcaTotals={{ totalExclVat: "100.00", vatTotal: "15.00", totalWithVat: "115.00", rounding: "0.00", payable: "115.00" }} />,
+    );
+    expect(html).not.toContain("TOTAL");
+    expect(count(html, "115.00")).toBe(1);
+    expect(html).toContain('<p class="flex justify-between font-bold text-ink"><span>الإجمالي شامل الضريبة / Total incl. VAT (SAR)</span><span>115.00</span></p>');
+  });
+
+  it("ends on the amount due when the invoice total and the amount paid differ by rounding", () => {
+    const html = renderToStaticMarkup(
+      <ReprintTotals total="1.72" zatcaTotals={{ totalExclVat: "1.50", vatTotal: "0.23", totalWithVat: "1.73", rounding: "-0.01", payable: "1.72" }} />,
+    );
+    expect(html).not.toContain("TOTAL");
+    for (const figure of ["1.50", "0.23", "1.73", "-0.01"]) expect(count(html, figure)).toBe(1);
+    expect(html).toContain('<p class="flex justify-between font-bold text-ink"><span>المبلغ المستحق / Amount due (SAR)</span><span>1.72</span></p>');
+    expect(count(html, "font-bold")).toBe(1);
+  });
+
+  it("reads an older server's figures (no rounding, no amount payable) as an invoice without rounding", () => {
+    const html = renderToStaticMarkup(
+      <ReprintTotals total="115" zatcaTotals={{ totalExclVat: "100.00", vatTotal: "15.00", totalWithVat: "115.00" }} />,
+    );
+    expect(html).not.toContain("Rounding");
+    expect(html).toContain("Total incl. VAT (SAR)</span><span>115.00");
   });
 });

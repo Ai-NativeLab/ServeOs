@@ -35,7 +35,9 @@ export function dashboardNavItems(roleKeys: RoleKey[], catalogLabel = "Menu", co
   // the permission is narrower than every other admin screen because this one
   // names the taxpayer, and the country gate keeps it out of a nav where it
   // could never be used.
-  if (country === "EG" && has("fiscal:manage")) items.push({ label: "Fiscal", href: "/dashboard/fiscal", icon: "fiscal" });
+  // Saudi Arabia (ZATCA, #221) has its own screen at the same address — the
+  // page picks ETA or ZATCA from the tenant's country.
+  if ((country === "EG" || country === "SA") && has("fiscal:manage")) items.push({ label: "Fiscal", href: "/dashboard/fiscal", icon: "fiscal" });
   if (has("customers:manage")) items.push({ label: "Customers", href: "/dashboard/customers", icon: "customers" });
   // Pharmacy only in practice — the permission exists nowhere else.
   if (has("rx:review")) items.push({ label: "Prescriptions", href: "/dashboard/prescriptions", icon: "prescriptions" });

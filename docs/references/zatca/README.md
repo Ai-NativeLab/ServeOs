@@ -12,6 +12,10 @@ These are kept in-repo deliberately. ZATCA supersedes its documents (the Detaile
 | `xml-standard.txt` · `xml-standard.pdf` | **XML Implementation Standard** v1.2 (19 May 2023), 72pp | Invoice type codes & subtypes (§11.2.1), VAT category codes (§11.2.4), calculation (§9), rounding (§10) |
 | `data-dictionary.tsv` · `data-dictionary.xlsx` | **Electronic Invoice Data Dictionary** (19 May 2023) | 150 business terms with per-document-type Mandatory/Conditional/Optional status and exact UBL paths |
 
+| `security-features.txt` · `security-features.pdf` | **Security Features Implementation Standards** v1.2 (19 May 2023), 27pp — added 2026-12-06 | Cryptographic stamp profile and XAdES structure (§2), CSR subject fields (§2.2.2 Table 1), previous-invoice hash (§3), QR TLV (§4), API authentication (§5) |
+| `api/*.json` | **Developer-portal OpenAPI documents**, "e-Invoicing Sandbox Release (2.1.0)" — fetched 2026-12-06 | Compliance CSID, compliance invoice check, production CSID (onboarding), renewal, reporting, clearance: paths, headers, bodies, status codes, example responses |
+| `api-samples/*` | The signed invoices and the CSR that the OpenAPI documents embed as examples (base64-decoded, otherwise untouched) | The only official test vectors we hold: invoice hash, certificate digest, signed-properties digest, signature, QR TLV, CSR layout. See the design spec §2 |
+
 The `.txt` and `.tsv` files are extracted derivatives — diffable, greppable, and what the analysis actually used. The `.pdf`/`.xlsx` are the originals as downloaded.
 
 ## The two things these documents corrected
@@ -61,7 +65,42 @@ Useful column indices in `data-dictionary.tsv`: `1` business term · `8` UBL tag
 awk -F'\t' 'NR>3 && $18=="M" {print $1"\t"$8}' data-dictionary.tsv
 ```
 
+## Reproducing the 2026-12-06 additions
+
+```bash
+# Security Features Implementation Standards
+curl -sL -A "Mozilla/5.0" -o security-features.pdf \
+  "https://zatca.gov.sa/ar/E-Invoicing/SystemsDevelopers/Documents/20230519_ZATCA_Electronic_Invoice_Security_Features_Implementation_Standards_vF.pdf"
+pdftotext -layout security-features.pdf security-features.txt
+
+# OpenAPI documents the developer portal (sandbox.zatca.gov.sa/IntegrationSandbox) renders.
+# Public, no login. fileId is one of the six below.
+for id in COMPLIANCE_CSID COMPLIANCE_INVOICE ONBOARDING RENEWAL REPORTING CLEARANCE; do
+  curl -sL -H "Accept: application/json" -o "api/$(echo $id | tr 'A-Z_' 'a-z-').json" \
+    "https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal/users/api/v1/swagger/render?fileId=$id"
+done
+```
+
+`api-samples/` files are the `invoice` / `clearedInvoice` / `csr` example values of those documents,
+base64-decoded:
+
+| File | Taken from |
+|---|---|
+| `reporting-request-simplified-invoice.xml` | `reporting.json` → request example `reported` (`invoiceHash` `vLGQoYNo…`) |
+| `clearance-request-standard-invoice.xml` | `compliance-invoice.json` → request example (same document as the clearance request example) |
+| `clearance-response-200-cleared.xml` | `clearance.json` → response `200` example `clearedInvoice` |
+| `clearance-response-202-cleared-with-warnings.xml` | `clearance.json` → response `202` example `clearedInvoice` |
+| `compliance-csid-request.csr` | `compliance-csid.json` → request example `csr` |
+
+The certificates and "secret" values inside these documents are ZATCA's published examples, not credentials.
+
 ## Still not retrieved
+
+**The SDK (Compliance and Enablement Toolbox) and its sample invoices.** The download link on
+zatca.gov.sa and in the developer portal points at `sadzit.sharepoint.com`, which as of 2026-12-06
+redirects to a Microsoft sign-in. Nothing was signed into. Nothing ServeOS generates has therefore
+been run through ZATCA's validator.
+
 
 PRD-003's remaining ○-marked claims — **prohibited functions, archiving/retention, and penalties** — live in the **E-Invoicing Regulation** and the **Controls, Requirements, Technical Specifications and Procedural Rules** (the Resolution). Neither is here. See PRD-003 Appendix D.
 

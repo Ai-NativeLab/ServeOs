@@ -8,6 +8,7 @@ import {
   etaSubmissions,
   etaTenantConfig,
 } from "@/server/fiscal/schema";
+import { zatcaEgsUnits, zatcaSubmissions, zatcaTenantConfig } from "@/server/fiscal/zatca/schema";
 import { isDemoSlug } from "./entry";
 
 /**
@@ -43,6 +44,12 @@ export async function dropDemoTenant(slug: string): Promise<boolean> {
     await tx.delete(etaDeviceChains).where(eq(etaDeviceChains.tenantId, tenant.id));
     await tx.delete(etaPosCredentials).where(eq(etaPosCredentials.tenantId, tenant.id));
     await tx.delete(etaTenantConfig).where(eq(etaTenantConfig.tenantId, tenant.id));
+    // Saudi ZATCA rows (#221) carry the same RESTRICT guards for the same
+    // retention reason: submissions -> orders/refunds/units, config -> its
+    // default unit. Children first.
+    await tx.delete(zatcaSubmissions).where(eq(zatcaSubmissions.tenantId, tenant.id));
+    await tx.delete(zatcaTenantConfig).where(eq(zatcaTenantConfig.tenantId, tenant.id));
+    await tx.delete(zatcaEgsUnits).where(eq(zatcaEgsUnits.tenantId, tenant.id));
   });
   await db.delete(tenants).where(eq(tenants.id, tenant.id));
   return true;

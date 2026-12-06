@@ -14,6 +14,7 @@ import { REASON_CODES, type ReasonCode } from "./record-sale";
 import { PosRefundError } from "./errors";
 import type { Permission } from "@/server/rbac/permissions";
 import { isFiscalEnabled, enqueueFiscalDocument } from "@/server/fiscal/enqueue";
+import { isZatcaEnabled, enqueueZatcaDocument, saleHasZatcaInvoice } from "@/server/fiscal/zatca/zatca-enqueue";
 import { etaSubmissions } from "@/server/fiscal/schema";
 import { notifyFiscalFailure } from "@/server/fiscal/effects";
 import { redactedCause } from "@/lib/redacted-cause";
@@ -135,6 +136,10 @@ export async function issueRefund(
   // so a pre-transaction read is not a staleness risk. DO NOT move this back
   // inside the transaction.
   const fiscalEnabled = await isFiscalEnabled(actor.tenantId);
+  // Saudi Arabia (ZATCA, #221): read here, BEFORE the transaction, for exactly
+  // the pool-deadlock reason given above. The regimes are exclusive by country,
+  // so an ETA tenant skips the second lookup entirely.
+  const zatcaEnabled = fiscalEnabled ? false : await isZatcaEnabled(actor.tenantId);
 
   // Restock capability (round 2 Task 10a): read BEFORE the transaction, for
   // EXACTLY the reason above and not merely alongside it. `restockRefundedLines`
@@ -445,6 +450,16 @@ export async function issueRefund(
       await enqueueFiscalDocument({ tenantId: actor.tenantId }, { docType: "return_receipt", refundId: refund.id }, tx);
     } else if (fiscalFollowUp === "credit_note_required") {
       await enqueueFiscalDocument({ tenantId: actor.tenantId }, { docType: "credit_note", refundId: refund.id }, tx);
+    }
+
+    // 10b. Saudi Arabia: a refund of a sale that was issued a ZATCA simplified
+    //      invoice owes a simplified CREDIT NOTE — ZATCA's only way to correct
+    //      an issued invoice. Queued on this transaction so the refund and the
+    //      document it owes commit or roll back together; the worker signs and
+    //      reports it. A sale with no ZATCA invoice (rung before onboarding)
+    //      has nothing to credit, so nothing is queued.
+    if (zatcaEnabled && (await saleHasZatcaInvoice(tx, actor.tenantId, input.orderId))) {
+      await enqueueZatcaDocument({ tenantId: actor.tenantId }, { kind: "simplified_credit_note", refundId: refund.id }, tx);
     }
 
     return {

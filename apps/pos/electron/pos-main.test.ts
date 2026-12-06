@@ -52,6 +52,12 @@ vi.mock("./_offline/db", () => ({
           const val = dbMock.store.get(args[0] as string);
           return val ? { value: val } : undefined;
         }
+        // The statement `Store.getState` actually runs. Only a test that seeds
+        // `dbMock.store` itself sees a value here: writes are not captured.
+        if (sql.includes("SELECT json FROM local_state")) {
+          const val = dbMock.store.get(args[0] as string);
+          return val ? { json: val } : undefined;
+        }
         return undefined;
       },
       all: () => [],
@@ -425,5 +431,31 @@ describe("saleFiscalStatus", () => {
 
     await expect(pos.saleFiscalStatus("order-9")).resolves.toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("zatcaInvoicing — what the receipt is told about Saudi tax invoices", () => {
+  const cache = (value: unknown) => dbMock.store.set("zatca_invoicing", JSON.stringify(value));
+
+  it("is what the last catalog sync cached, and off until there is one", async () => {
+    const pos = await pairedPos(BACKEND_A);
+    expect(pos.zatcaInvoicing()).toBe("off");
+    for (const state of ["issuing", "paused", "off"] as const) {
+      cache(state);
+      expect(pos.zatcaInvoicing()).toBe(state);
+    }
+  });
+
+  it("reads a cached value it does not know as off", async () => {
+    const pos = await pairedPos(BACKEND_A);
+    for (const value of ["something-new", true, null]) {
+      cache(value);
+      expect(pos.zatcaInvoicing()).toBe("off");
+    }
+  });
+
+  it("is off on a till that is not paired, whatever is cached", () => {
+    cache("issuing");
+    expect(new PosMain().zatcaInvoicing()).toBe("off");
   });
 });

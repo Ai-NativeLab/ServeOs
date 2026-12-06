@@ -9,6 +9,8 @@ import { activateFiscal, openShiftForCtx, seedPosContext } from "@/server/pos/te
 import { recordSale } from "@/server/pos/record-sale";
 import { issueRefund } from "@/server/pos/refund";
 import { dropDemoTenant } from "./reset";
+import { zatcaSubmissions } from "@/server/fiscal/zatca/schema";
+import { ringSale, seedSaudiPos } from "@/server/fiscal/zatca/test-support/saudi-tenant";
 
 /**
  * The nightly demo reset against an EG demo tenant that holds fiscal records —
@@ -60,6 +62,27 @@ describe("dropDemoTenant", () => {
     expect(await dropDemoTenant("demo-fiscal-1")).toBe(true);
     expect(await db.select().from(tenants).where(eq(tenants.id, s.tenantId))).toHaveLength(0);
     expect(await withTenant(s.tenantId, (tx) => tx.select().from(orders))).toHaveLength(0);
+  });
+
+  it("drops a Saudi demo tenant holding ZATCA documents (invoice + credit note), its unit and its registration", async () => {
+    const pos = await seedSaudiPos();
+    await db.update(tenants).set({ slug: "demo-zatca-1" }).where(eq(tenants.id, pos.tenantId));
+    const sale = await ringSale(pos);
+    await issueRefund(
+      { tenantId: pos.tenantId, branchId: pos.branchId, actorUserId: pos.ctx.cashierUserId, permissions: [...pos.ctx.permissions] },
+      {
+        orderId: sale.orderId, kind: "full", lines: [], payments: [{ method: "cash", amount: pos.total }],
+        reasonCode: "customer_changed_mind", clientRefundId: "r-demo-zatca-1",
+      },
+    );
+    const rows = await withTenant(pos.tenantId, (tx) => tx.select().from(zatcaSubmissions));
+    // Non-vacuity: the rows that RESTRICT the cascade really exist.
+    expect(rows.map((r) => r.kind).sort()).toEqual(["simplified_credit_note", "simplified_invoice"]);
+    await expect(withTenant(pos.tenantId, (tx) => tx.delete(orders).where(eq(orders.tenantId, pos.tenantId))))
+      .rejects.toThrow();
+
+    expect(await dropDemoTenant("demo-zatca-1")).toBe(true);
+    expect(await db.select().from(tenants).where(eq(tenants.id, pos.tenantId))).toHaveLength(0);
   });
 
   it("is a no-op for a slug with no tenant, and refuses a non-demo slug outright", async () => {

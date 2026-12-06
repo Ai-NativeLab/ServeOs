@@ -10,7 +10,7 @@ import {
 } from "./_offline/offline-auth";
 import { EMPTY_TILL_STATE, reduce, type TillState } from "./_offline/reducer";
 import { createApiClient, type PosApi } from "./_offline/api";
-import { FISCAL_ENABLED_KEY, SyncEngine, type SyncStatus } from "./_offline/sync";
+import { FISCAL_ENABLED_KEY, ZATCA_INVOICING_KEY, SyncEngine, type SyncStatus, type ZatcaInvoicing } from "./_offline/sync";
 import { TenantSignal, type RealtimeEvent, type TenantEventType } from "./_offline/realtime";
 import { createRealtimeTransport } from "./_offline/realtime-transport";
 import {
@@ -378,6 +378,39 @@ export type SaleFiscalStatus = {
   /** `data:image/png;base64,…`, re-rendered server-side on every call from an
    *  immutable payload — so it is byte-identical each time. Render it once. */
   qrImageDataUrl: string | null;
+  /**
+   * Present for a SAUDI sale (ZATCA) and only then. The fields above are filled
+   * so a till that predates ZATCA still prints the QR; everything a Saudi
+   * simplified tax invoice must show beyond that is here. `state`:
+   *   issued      a tax invoice exists — print its number, time and QR
+   *   pending     it will be issued automatically; nothing to print yet
+   *   not_issued  it could not be issued; the store's owner has been told
+   * The reason is deliberately not sent to the till.
+   */
+  zatca?: ZatcaReceiptBlock;
+};
+
+export type ZatcaReceiptBlock = {
+  state: "issued" | "pending" | "not_issued";
+  invoiceNumber: string | null;
+  /** ISO-8601 instant the tax invoice was issued. */
+  issuedAt: string | null;
+  /** The signed invoice's own figures — print these, not the sale's, where both
+   *  exist: they can differ by the VAT inside a delivery fee or a one-halala
+   *  rounding amount. Null until issued; absent from an older server. */
+  totals?: {
+    totalExclVat: string; vatTotal: string; totalWithVat: string;
+    /** `payable - totalWithVat`; "0.00" for most sales. Absent from an older server. */
+    rounding?: string;
+    /** What the customer paid. Absent from an older server. */
+    payable?: string;
+  } | null;
+  seller: {
+    nameAr: string;
+    nameEn: string | null;
+    vatNumber: string;
+    address: { street: string; additionalStreet?: string; buildingNumber: string; district: string; city: string; postalCode: string };
+  };
 };
 
 export type PosShiftSummary = {
@@ -1090,6 +1123,14 @@ export class PosMain {
   fiscalEnabled(): boolean {
     if (!this.device) return false;
     return this.store.getState<boolean>(FISCAL_ENABLED_KEY) === true;
+  }
+
+  /** Saudi Arabia: whether sales are being issued tax invoices, as of the last
+   *  catalog sync. `off` until the first sync and for every non-ZATCA tenant. */
+  zatcaInvoicing(): ZatcaInvoicing {
+    if (!this.device) return "off";
+    const state = this.store.getState<ZatcaInvoicing>(ZATCA_INVOICING_KEY);
+    return state === "issuing" || state === "paused" ? state : "off";
   }
 
   async saleFiscalStatus(orderId: string): Promise<SaleFiscalStatus | null> {

@@ -13,6 +13,9 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import { getSaleFiscalStatusByToken } from "@/server/fiscal/read-model";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
+import { getZatcaSaleFiscal } from "@/server/fiscal/zatca/read-model";
+import { orderSummaryVat, orderZatcaView } from "./order-zatca";
+import { ZatcaInvoiceSection } from "./ZatcaInvoiceSection";
 import { StatusPoller } from "./StatusPoller";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
@@ -47,9 +50,14 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   // well as in bytes); only an EG tenant pays the activation read. An EG tenant
   // still onboarding with ETA shows no fiscal block — it files nothing.
   const fiscalEnabled = tenant.country === "EG" && (await isEtaActivated(tenant.id));
-  const [whatsappNumber, branches, fiscal] = await Promise.all([
+  const [whatsappNumber, branches, zatcaFiscal, fiscal] = await Promise.all([
     getWhatsappNumber(tenant.id),
     listBranches(tenant.id),
+    // Saudi Arabia (ZATCA, #221). Null for every tenant that does not issue
+    // ZATCA invoices, and the page is then exactly what it was. The order was
+    // resolved from the token above, so its id is the holder's to see; the
+    // read returns no cause, error text or ZATCA response by construction.
+    tenant.country === "SA" ? getZatcaSaleFiscal(tenant.id, order.id) : null,
     // Token-scoped: the link the customer is holding is the whole authorisation,
     // and this read delegates to the one both-families query with its four-rung
     // precedence rather than asking its own. Deliberately NOT `listSubmissions`
@@ -59,6 +67,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
     fiscalEnabled ? getSaleFiscalStatusByToken(tenant.id, token) : null,
   ]);
   const fiscalView = orderFiscalView({ fiscalEnabled, fiscal });
+  const zatcaView = orderZatcaView(zatcaFiscal);
   const branch = branches.find((b) => b.id === order.branchId) ?? null;
   const areas = order.fulfillmentType === "delivery" && order.deliveryAreaId
     ? await listDeliveryAreas(tenant.id, order.branchId)
@@ -125,7 +134,16 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           </div>
           <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm text-muted-foreground">
             <div className="flex justify-between"><span>Subtotal</span><span className="font-mono">{formatMoney(Number(order.subtotal), currency)}</span></div>
-            <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span className="font-mono">{formatMoney(Number(order.vatAmount), currency)}</span></div>
+            {/* ONE VAT FIGURE PER PAGE. When a Saudi tax invoice states a VAT
+                that differs from `orders.vat_amount` (which leaves out the VAT
+                inside a delivery fee), the invoice's is the customer's figure:
+                the summary points at it rather than printing a second,
+                different "VAT" amount. See `orderSummaryVat`. */}
+            {orderSummaryVat(zatcaView, order.vatAmount) === "order" ? (
+              <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span className="font-mono">{formatMoney(Number(order.vatAmount), currency)}</span></div>
+            ) : (
+              <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span>see the tax invoice below</span></div>
+            )}
             {order.serviceChargeAmount != null && Number(order.serviceChargeAmount) > 0 && (
               <div className="flex justify-between"><span>Service charge</span><span className="font-mono">{formatMoney(Number(order.serviceChargeAmount), currency)}</span></div>
             )}
@@ -159,6 +177,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           already stopped. The customer's reliable copy of the QR is the receipt
           email (Task 7); this block is what a revisit shows.
         */}
+        {zatcaView && <ZatcaInvoiceSection view={zatcaView} currency={currency} />}
         {fiscalView && (
           <section className="card-lift mt-4 rounded-2xl border border-border bg-card p-5 text-sm">
             <div className="eyebrow text-muted-foreground">

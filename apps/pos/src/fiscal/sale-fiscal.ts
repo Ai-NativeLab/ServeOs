@@ -53,6 +53,9 @@ const TERMINAL_STATUSES: readonly SaleFiscalStatus["status"][] = ["accepted", "r
  */
 export function isFiscalPollDone(fiscal: SaleFiscalStatus | null): boolean {
   if (fiscal === null) return false;
+  // Saudi Arabia: the invoice is signed on the server as the sale is recorded,
+  // so it is either issued, known not to be, or still coming.
+  if (fiscal.zatca) return fiscal.zatca.state !== "pending";
   if (!TERMINAL_STATUSES.includes(fiscal.status)) return false;
   return fiscal.docType === "e_invoice" || fiscal.qrImageDataUrl !== null;
 }
@@ -65,7 +68,8 @@ export function isFiscalPollDone(fiscal: SaleFiscalStatus | null): boolean {
 export function sameFiscal(a: SaleFiscalStatus | null, b: SaleFiscalStatus | null): boolean {
   if (a === null || b === null) return a === b;
   return a.docType === b.docType && a.status === b.status && a.etaUuid === b.etaUuid
-    && a.etaLongId === b.etaLongId && a.qrImageDataUrl === b.qrImageDataUrl;
+    && a.etaLongId === b.etaLongId && a.qrImageDataUrl === b.qrImageDataUrl
+    && a.zatca?.state === b.zatca?.state && a.zatca?.invoiceNumber === b.zatca?.invoiceNumber;
 }
 
 /**
@@ -195,6 +199,25 @@ export function useFiscalEnabled(): boolean {
     return () => { live = false; };
   }, []);
   return enabled;
+}
+
+/**
+ * Saudi Arabia (ZATCA): whether this till's sales are being issued tax
+ * invoices — `issuing`, `paused`, or `off` for every other tenant — as cached
+ * by the last catalog sync. `off` until main answers and whenever the read
+ * fails (including a till build whose main process predates the bridge).
+ */
+export function useZatcaInvoicing(): "off" | "issuing" | "paused" {
+  const [state, setState] = useState<"off" | "issuing" | "paused">("off");
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => window.pos.zatcaInvoicing()).then(
+      (v) => { if (live && (v === "issuing" || v === "paused")) setState(v); },
+      () => { /* stays off */ },
+    );
+    return () => { live = false; };
+  }, []);
+  return state;
 }
 
 /**

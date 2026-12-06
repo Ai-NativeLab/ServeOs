@@ -1,0 +1,66 @@
+# Drives the ZATCA (Saudi Arabia) submission drain (GET /api/fiscal/zatca-worker)
+# every 15 minutes.
+#
+# Separate from fiscal-worker.yml on purpose: ZATCA has its own route and its own
+# time budget so that neither tax authority's drain can starve the other (see
+# src/app/api/fiscal/zatca-worker/route.ts). A simplified tax invoice must be
+# reported to ZATCA within 24 hours of being issued.
+#
+# A GitHub schedule rather than a Vercel cron for the reason fiscal-worker.yml
+# gives: the Hobby plan rejects sub-daily crons, so vercel.json keeps a daily
+# safety-net entry and this workflow provides the real cadence.
+#
+# Configuration (repo settings, both REQUIRED). A run without them FAILS, loudly:
+# a schedule that skips silently looks healthy while no tax invoice is being
+# reported, which is the one outcome this workflow exists to prevent. (Until a
+# Saudi tenant is live the workflow can be disabled in the Actions tab.)
+#   - variable ZATCA_WORKER_URL: the production route, e.g.
+#       https://<production-host>/api/fiscal/zatca-worker
+#   - secret CRON_SECRET: the same bearer the other workers use
+#
+# GO-LIVE GATE: no Saudi tenant goes live until this workflow is confirmed
+# running against production.
+
+name: zatca-worker
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never let two drains overlap; a late run waits for the current one instead of
+# cancelling it mid-submission.
+concurrency:
+  group: zatca-worker
+  cancel-in-progress: false
+
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the ZATCA worker
+        env:
+          ZATCA_WORKER_URL: ${{ vars.ZATCA_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ZATCA_WORKER_URL:-}" ]; then
+            echo "::error::repo variable ZATCA_WORKER_URL is not set — the ZATCA drain did NOT run. Saudi tax invoices are not being reported. Set it to https://<production-host>/api/fiscal/zatca-worker."
+            exit 1
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::error::repo secret CRON_SECRET is not set — the ZATCA drain did NOT run. Saudi tax invoices are not being reported."
+            exit 1
+          fi
+          # The header is passed via a file descriptor so the secret never
+          # appears in the process list or the log (GitHub also masks it).
+          # No --retry: a timed-out drain may still be running server-side, and
+          # the next scheduled run (15 min) is the retry.
+          curl --silent --show-error --fail-with-body --max-time 280 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$ZATCA_WORKER_URL"
+          echo

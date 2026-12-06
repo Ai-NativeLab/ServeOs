@@ -35,6 +35,7 @@ import { Label } from "@/components/ui/label";
 import { FiscalCredentialsTable } from "@/components/dashboard/FiscalCredentialsTable";
 import { FiscalSubmissionsTable } from "@/components/dashboard/FiscalSubmissionsTable";
 import { FiscalTaxCodesTable } from "@/components/dashboard/FiscalTaxCodesTable";
+import { ZatcaDashboard } from "./zatca/ZatcaDashboard";
 
 const selectCls = "rounded-md border bg-background px-3 py-1.5 text-sm h-9";
 
@@ -175,6 +176,12 @@ export default async function FiscalPage({
     }
     throw e; // requireDashboardUser redirects unauthenticated users
   }
+
+  // Saudi Arabia has its own tax authority and its own dashboard (ZATCA, #221).
+  // Decided on the tenant's country alone, before anything ETA is read: a Saudi
+  // tenant has no ETA configuration to show, and everything below is Egypt's.
+  const fiscalTenant = await getTenantById(ctx.tenantId);
+  if (fiscalTenant?.country === "SA") return <ZatcaDashboard tenantId={ctx.tenantId} />;
 
   const { status: statusParam, from: fromParam, to: toParam } = await searchParams;
   const status = parseFilterStatus(statusParam);
