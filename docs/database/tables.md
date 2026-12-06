@@ -117,7 +117,11 @@ Unique: `(tenant_id, seq)`
 
 `id` and `entry_hash` are outside both, legitimately. **`fingerprint` is hashed** from v2 on (decision recorded in `canonical.ts`: it is evidence of origin, and the trigger already rules out redacting it in place).
 
-History was **not re-hashed**: rows keep the version they were written with and verify under it. A chain rebuilt wholesale is indistinguishable from one forged wholesale, and rebuilding would mean disabling the trigger above. The consequence is that the four v2 columns stay uncovered on v1 rows. `verifyChain` refuses an unknown version, and a v2 row cannot be relabelled v1 to shed its coverage: its `entry_hash` was computed over the v2 bytes, which include the version. (A v1 row *after* a v2 row is accepted when it verifies — the previous build writes exactly that for a moment during a deploy.)
+History was **not re-hashed**: rows keep the version they were written with and verify under it. A chain rebuilt wholesale is indistinguishable from one forged wholesale, and rebuilding would mean disabling the trigger above. The consequence is that the four v2 columns stay uncovered on v1 rows. `verifyChain` refuses an unknown version, and a v2 row cannot be relabelled v1 to shed its coverage: its `entry_hash` was computed over the v2 bytes, which include the version. **Versions never go down along a chain**: a v1 row *after* a v2 row is a break even when it hashes correctly under v1, so a row cannot be rewritten, relabelled and re-hashed to shed the coverage. (Deploy consequence: a pre-#170 build still serving after the first v2 row is written would append exactly such a row — drain it first.)
+
+`verifyChain` also checks the **last row against `audit_chain_heads`** (same `seq`, same hash), reading both in one `REPEATABLE READ` snapshot. That is what vouches for the tail — no later row links to it — and what detects the newest rows being deleted.
+
+Text is hashed as it can be stored: v2 makes every string **well-formed Unicode** (`toWellFormed()`) before hashing *and* before inserting, because Postgres keeps U+FFFD in place of an unpaired surrogate in `text` and refuses one in `jsonb`.
 
 `branch_id` is `ON DELETE SET NULL` and foreign-key actions bypass the trigger, so hard-deleting a branch row erases attribution on its audit rows; on v2 rows `verifyChain` reports that as a break. The application only ever deactivates branches.
 

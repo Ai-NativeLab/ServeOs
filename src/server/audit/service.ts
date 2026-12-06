@@ -1,7 +1,7 @@
 import { sql, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { auditEvents, auditChainHeads } from "./schema";
-import { entryHashV2, CURRENT_HASH_VERSION, ZERO_HASH, type AuditActorType } from "./canonical";
+import { entryHashV2, wellFormedV2, CURRENT_HASH_VERSION, ZERO_HASH, type AuditActorType } from "./canonical";
 
 export type AuditFingerprint = {
   deviceId: string | null;
@@ -73,12 +73,17 @@ export async function recordAuditEvent(ctx: AuditContext, event: AuditEventInput
   // 4. Hash under the current canonical form (v2, #170): every column that
   //    says what happened, where, by whom and from where — including summary,
   //    branch, actor type and fingerprint, which v1 left outside.
-  const hash = entryHashV2({
+  //    `wellFormedV2` first: Postgres cannot store an unpaired surrogate, so the
+  //    text is made well-formed ONCE here and that same value is both hashed
+  //    and stored. Hashing the raw string would leave a row whose stored bytes
+  //    differ from the hashed ones — a chain broken by an honest write.
+  const row = wellFormedV2({
     prevHash, seq, tenantId: ctx.tenantId, branchId, actorUserId, actorType,
     action: event.action, entityType: event.entityType, entityId: event.entityId,
     summary: event.summary, metadata, fingerprint: ctx.fingerprint,
     createdAt: createdAt.toISOString(),
   });
+  const hash = entryHashV2(row);
 
   // 5. Insert the row, stating the form it was hashed with.
   await tx.insert(auditEvents).values({
@@ -86,12 +91,12 @@ export async function recordAuditEvent(ctx: AuditContext, event: AuditEventInput
     branchId,
     actorUserId,
     actorType,
-    action: event.action,
-    entityType: event.entityType,
-    entityId: event.entityId,
-    summary: event.summary,
-    metadata,
-    fingerprint: ctx.fingerprint,
+    action: row.action,
+    entityType: row.entityType,
+    entityId: row.entityId,
+    summary: row.summary,
+    metadata: row.metadata,
+    fingerprint: row.fingerprint,
     seq, prevHash, entryHash: hash, hashVersion: CURRENT_HASH_VERSION, createdAt,
   });
 

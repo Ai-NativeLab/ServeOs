@@ -155,3 +155,32 @@ describe("canonical form v2 (#170)", () => {
     expect(CURRENT_HASH_VERSION).toBe(2);
   });
 });
+
+/**
+ * #170 review — the form is defined over WELL-FORMED text. An unpaired
+ * surrogate cannot be stored (Postgres keeps U+FFFD in its place), so v2
+ * hashes what will be stored; v1 is frozen and is left exactly as it was.
+ */
+describe("canonical form v2 hashes well-formed Unicode (#170)", () => {
+  const LONE = "\ud83d";
+
+  it("hashes an unpaired surrogate as the U+FFFD that is stored in its place", () => {
+    expect(entryHashV2({ ...baseV2, summary: `cut ${LONE}` })).toBe(entryHashV2({ ...baseV2, summary: "cut \ufffd" }));
+    expect(entryHashV2({ ...baseV2, action: `a${LONE}`, entityType: `t${LONE}`, entityId: `i${LONE}` }))
+      .toBe(entryHashV2({ ...baseV2, action: "a\ufffd", entityType: "t\ufffd", entityId: "i\ufffd" }));
+  });
+
+  it("does so inside metadata and fingerprint, keys included", () => {
+    expect(entryHashV2({ ...baseV2, metadata: { [`k${LONE}`]: [`v${LONE}`] }, fingerprint: { ua: `x${LONE}` } }))
+      .toBe(entryHashV2({ ...baseV2, metadata: { "k\ufffd": ["v\ufffd"] }, fingerprint: { ua: "x\ufffd" } }));
+  });
+
+  it("leaves well-formed text alone, paired surrogates (emoji) included", () => {
+    expect(canonicalizeV2({ ...baseV2, summary: "ok 😀 مرحبا" })).toContain('"summary":"ok 😀 مرحبا"');
+  });
+
+  it("does not touch v1: a legacy row is recomputed from the raw stored text", () => {
+    expect(canonicalize({ ...base, action: `a${LONE}` })).not.toBe(canonicalize({ ...base, action: "a\ufffd" }));
+  });
+});
+

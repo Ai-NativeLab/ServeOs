@@ -234,14 +234,13 @@ describe("verifyChain across canonical versions (#170)", () => {
     expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 2 });
   });
 
-  // During a deploy the previous build keeps serving for a moment and writes
-  // v1 rows behind the new build's v2 ones. That is an honest chain.
-  it("accepts a legacy-form row written after a current one, as a not-yet-upgraded build does mid-deploy", async () => {
+  // Versions never go down along a chain. A row claiming an OLDER form than a
+  // row before it is refused even when it is correctly linked and correctly
+  // hashed under that older form: otherwise "relabel it v1 and recompute" would
+  // strip the v2 coverage from any row an editor can also re-link.
+  it("refuses a legacy-form row that follows a current one, however well it hashes", async () => {
     const tenantId = await seedChain(2); // two v2 rows
-    await appendLegacyRows(tenantId, 1); // correctly linked and correctly hashed under v1
-    expect(await verifyChain(tenantId)).toMatchObject({ ok: true, seq: 3 });
-    // …and it is still tamper-evident in what v1 covers.
-    await tamper(tenantId, sql`UPDATE audit_events SET action = 'forged' WHERE seq = 3`);
+    await appendLegacyRows(tenantId, 1); // correctly linked, correctly hashed under v1, head advanced
     expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 3 });
   });
 
@@ -257,3 +256,122 @@ describe("verifyChain across canonical versions (#170)", () => {
     expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 2 });
   });
 });
+
+/**
+ * #170 review — the chain is also checked against `audit_chain_heads`, and
+ * versions may not go down. Without these the LAST row had nothing vouching for
+ * it: no later row links to it, so an editor could rewrite it, relabel it as
+ * the legacy form (which does not cover `summary`) and recompute its hash.
+ */
+
+/** Rewrites the tail row's summary, relabels it v1 and gives it the v1 hash it would then carry. */
+async function forgeTailAsLegacy(tenantId: string): Promise<{ seq: number; forgedHash: string }> {
+  const rows = await withTenant(tenantId, (tx) => tx.select().from(auditEvents).orderBy(asc(auditEvents.seq)));
+  const tail = rows[rows.length - 1];
+  const forgedHash = entryHash({
+    prevHash: tail.prevHash, seq: tail.seq, tenantId, actorUserId: tail.actorUserId, action: tail.action,
+    entityType: tail.entityType, entityId: tail.entityId, metadata: tail.metadata,
+    createdAt: tail.createdAt.toISOString(),
+  });
+  await tamper(tenantId, sql`UPDATE audit_events
+    SET summary = 'Refund approved by the owner', hash_version = 1, entry_hash = ${forgedHash}
+    WHERE seq = ${tail.seq}`);
+  return { seq: tail.seq, forgedHash };
+}
+
+describe("verifyChain checks the tail against the stored chain head (#170)", () => {
+  it("reports the head it verified against", async () => {
+    const tenantId = await seedChain(3);
+    const [head] = await withTenant(tenantId, (tx) => tx.select().from(auditChainHeads));
+    expect(await verifyChain(tenantId)).toEqual({ ok: true, seq: 3, headHash: head.headHash });
+  });
+
+  it("detects a tail row rewritten, relabelled legacy and re-hashed", async () => {
+    const { tenantId } = await seedAttributedChain(4);
+    const { seq } = await forgeTailAsLegacy(tenantId);
+    expect(seq).toBe(4);
+    expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 4 });
+  });
+
+  it("still detects it when the chain head is rewritten to match the forged row", async () => {
+    const { tenantId } = await seedAttributedChain(4);
+    const { forgedHash } = await forgeTailAsLegacy(tenantId);
+    await withTenant(tenantId, (tx) => tx.update(auditChainHeads).set({ headHash: forgedHash }));
+    expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 4 });
+  });
+
+  it("detects a re-hashed tail on an all-legacy chain, where the version cannot give it away", async () => {
+    const tenantId = await seedChain(0);
+    await appendLegacyRows(tenantId, 3);
+    const [tail] = await withTenant(tenantId, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.seq, 3)));
+    const forgedHash = entryHash({
+      prevHash: tail.prevHash, seq: 3, tenantId, actorUserId: null, action: "legacy.forged",
+      entityType: tail.entityType, entityId: tail.entityId, metadata: tail.metadata,
+      createdAt: tail.createdAt.toISOString(),
+    });
+    await tamper(tenantId, sql`UPDATE audit_events SET action = 'legacy.forged', entry_hash = ${forgedHash} WHERE seq = 3`);
+    expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 3 });
+  });
+
+  it("detects the most recent rows being deleted, naming the first one missing", async () => {
+    const tenantId = await seedChain(5);
+    await db.execute(sql`ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only`);
+    try {
+      await withTenant(tenantId, (tx) => tx.execute(sql`DELETE FROM audit_events WHERE seq > 3`));
+    } finally {
+      await db.execute(sql`ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only`);
+    }
+    expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 4 });
+  });
+
+  it("detects every row being deleted while the head says there were some", async () => {
+    const tenantId = await seedChain(2);
+    await db.execute(sql`ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only`);
+    try {
+      await withTenant(tenantId, (tx) => tx.execute(sql`DELETE FROM audit_events`));
+    } finally {
+      await db.execute(sql`ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only`);
+    }
+    expect(await verifyChain(tenantId)).toEqual({ ok: false, brokenSeq: 1 });
+  });
+
+  it("detects rows the head does not vouch for: a head wound back, or removed", async () => {
+    const a = await seedChain(3);
+    const [second] = await withTenant(a, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.seq, 2)));
+    await withTenant(a, (tx) => tx.update(auditChainHeads).set({ seq: 2, headHash: second.entryHash }));
+    expect(await verifyChain(a)).toEqual({ ok: false, brokenSeq: 3 });
+
+    const b = await seedChain(3);
+    await withTenant(b, (tx) => tx.delete(auditChainHeads));
+    expect(await verifyChain(b)).toEqual({ ok: false, brokenSeq: 1 });
+  });
+});
+
+describe("verifyChain while the chain is being appended to (#170)", () => {
+  // The rows and the head must be read as of ONE moment. Read a statement
+  // apart, an append landing between the two leaves a tail that is one row
+  // behind its head — an honest chain reported as truncated.
+  it("never reports an honest chain broken because an append landed mid-verification", async () => {
+    const tenantId = await seedChain(40);
+    const ctx: AuditContext = {
+      tenantId,
+      fingerprint: { deviceId: null, deviceTokenHash: null, appVersion: null, ip: null, userAgent: null },
+    };
+    let appending = true;
+    const appender = (async () => {
+      for (let i = 0; i < 60; i++) {
+        await withTenant(tenantId, (tx) => recordAuditEvent(ctx, {
+          action: "test.event", entityType: "test", entityId: `c${i}`, summary: "concurrent", actorType: "system",
+        }, tx));
+      }
+      appending = false;
+    })();
+    const verdicts: boolean[] = [];
+    while (appending) verdicts.push((await verifyChain(tenantId)).ok);
+    await appender;
+    expect(verdicts.length).toBeGreaterThan(5);
+    expect(verdicts.filter((ok) => !ok)).toEqual([]);
+    expect(await verifyChain(tenantId)).toMatchObject({ ok: true, seq: 100 });
+  });
+});
+

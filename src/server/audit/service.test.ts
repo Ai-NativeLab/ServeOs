@@ -6,6 +6,7 @@ import { tenants } from "@/server/tenancy/schema";
 import { auditEvents, auditChainHeads } from "./schema";
 import { recordAuditEvent, type AuditContext } from "./service";
 import { ZERO_HASH, entryHashV2, CURRENT_HASH_VERSION } from "./canonical";
+import { verifyChain } from "./verifier";
 
 let n = 0;
 async function seedTenant() {
@@ -145,5 +146,58 @@ describe("recordAuditEvent", () => {
       withTenant(tenantId, (tx) => tx.execute(sql`UPDATE audit_events SET action = 'tampered'`)));
     await expectAppendOnlyRejection(() =>
       withTenant(tenantId, (tx) => tx.execute(sql`DELETE FROM audit_events`)));
+  });
+});
+
+/**
+ * #170 review — Postgres cannot store an unpaired UTF-16 surrogate. The driver
+ * encodes one as U+FFFD on the way in (text), and jsonb refuses its escape
+ * outright. Text that reaches the audit log from a client — a cashier's note
+ * cut mid-emoji, a pasted name — can carry one, so the writer must hash the
+ * well-formed text it is about to store, not the raw string: otherwise the row
+ * inserts, the stored bytes differ from the hashed ones, and the chain reports
+ * itself broken for good.
+ */
+describe("recordAuditEvent with ill-formed Unicode (#170)", () => {
+  const LONE_HIGH = "\ud83d"; // first half of an emoji, its second half cut off
+  const LONE_LOW = "\udc00";
+
+  it("stores and hashes the same well-formed summary, so the chain still verifies", async () => {
+    const tenantId = await seedTenant();
+    await withTenant(tenantId, (tx) => recordAuditEvent(ctxFor(tenantId), {
+      ...ev("e1"), summary: `Note: thanks ${LONE_HIGH}`,
+    }, tx));
+    await withTenant(tenantId, (tx) => recordAuditEvent(ctxFor(tenantId), ev("e2"), tx));
+
+    const rows = await withTenant(tenantId, (tx) => tx.select().from(auditEvents).orderBy(asc(auditEvents.seq)));
+    expect(rows[0].summary).toBe("Note: thanks \ufffd");
+    expect(await verifyChain(tenantId)).toMatchObject({ ok: true, seq: 2 });
+  });
+
+  it("does the same for every other text column it writes", async () => {
+    const tenantId = await seedTenant();
+    await withTenant(tenantId, (tx) => recordAuditEvent(ctxFor(tenantId), {
+      action: `test.${LONE_LOW}event`, entityType: `te${LONE_HIGH}st`, entityId: `e${LONE_LOW}1`,
+      summary: "s", actorType: "system",
+    }, tx));
+    const [row] = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    expect([row.action, row.entityType, row.entityId]).toEqual(["test.\ufffdevent", "te\ufffdst", "e\ufffd1"]);
+    expect(await verifyChain(tenantId)).toMatchObject({ ok: true, seq: 1 });
+  });
+
+  it("does the same inside metadata and fingerprint, keys and nested values included", async () => {
+    const tenantId = await seedTenant();
+    const ctx: AuditContext = {
+      tenantId,
+      fingerprint: { deviceId: null, deviceTokenHash: null, appVersion: null, ip: null, userAgent: `till/${LONE_HIGH}` },
+    };
+    await withTenant(tenantId, (tx) => recordAuditEvent(ctx, {
+      ...ev("e1"),
+      metadata: { note: `cut ${LONE_HIGH}`, lines: [{ name: `x${LONE_LOW}` }], [`k${LONE_HIGH}`]: 1, ok: "fine 😀" },
+    }, tx));
+    const [row] = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    expect(row.metadata).toEqual({ note: "cut \ufffd", lines: [{ name: "x\ufffd" }], "k\ufffd": 1, ok: "fine 😀" });
+    expect(row.fingerprint).toMatchObject({ userAgent: "till/\ufffd" });
+    expect(await verifyChain(tenantId)).toMatchObject({ ok: true, seq: 1 });
   });
 });

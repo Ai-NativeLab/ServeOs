@@ -125,7 +125,50 @@ export type CanonicalInputV2 = CanonicalInput & {
   fingerprint: Record<string, unknown>;
 };
 
-export function canonicalizeV2(input: CanonicalInputV2): string {
+/** Every string in an already JSON-normalized value — keys included — made well-formed. */
+function wellFormedJson(value: unknown): unknown {
+  if (typeof value === "string") return value.toWellFormed();
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(wellFormedJson);
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([k, v]) => [k.toWellFormed(), wellFormedJson(v)]),
+  );
+}
+
+/**
+ * The v2 fields as they can actually be STORED: free text and every string
+ * inside the two JSON columns made well-formed Unicode (`toWellFormed()`).
+ *
+ * Postgres cannot hold an unpaired UTF-16 surrogate. In a `text` column the
+ * driver's UTF-8 encoding turns one into U+FFFD without a word; in `jsonb` its
+ * escape is refused and the insert fails. Text reaches the log from clients
+ * (a note cut mid-emoji, a pasted name), so hashing the raw string gave a row
+ * whose stored bytes were not the hashed ones — and a chain reported broken
+ * for good by a row nobody tampered with. v2 is therefore DEFINED over this
+ * form: `canonicalizeV2` applies it, and `recordAuditEvent` stores exactly what
+ * it returns, so what is hashed is what is stored. On a row read back from the
+ * database it changes nothing (stored text is always well-formed), which is why
+ * the verifier needs no special case.
+ *
+ * The JSON columns also go through the JSON pass here (see `stableStringify`),
+ * so the object returned is the one the column will hold.
+ *
+ * v1 is untouched: it hashes the text it is given, as it always did.
+ */
+export function wellFormedV2(input: CanonicalInputV2): CanonicalInputV2 {
+  return {
+    ...input,
+    action: input.action.toWellFormed(),
+    entityType: input.entityType.toWellFormed(),
+    entityId: input.entityId.toWellFormed(),
+    summary: input.summary.toWellFormed(),
+    metadata: wellFormedJson(JSON.parse(JSON.stringify(input.metadata ?? {}))) as Record<string, unknown>,
+    fingerprint: wellFormedJson(JSON.parse(JSON.stringify(input.fingerprint ?? {}))) as Record<string, unknown>,
+  };
+}
+
+export function canonicalizeV2(raw: CanonicalInputV2): string {
+  const input = wellFormedV2(raw);
   return stableStringify({
     v: 2,
     prevHash: input.prevHash,
