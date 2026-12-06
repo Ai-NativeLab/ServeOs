@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { db } from "@/db/client";
 import { toWhatsappId } from "@/lib/phone";
 import { whatsappAccounts, whatsappStatusQueue } from "./schema";
+import { isOptedOut } from "./opt-out";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -37,27 +38,34 @@ function recipientWaId(order: { channel: string; customerPhone: string }, countr
  * row commits atomically with the status change it announces. Never sends: the
  * scheduled worker owns delivery, the 24h-window check and the retry policy.
  *
- * Any channel qualifies (#218): web, POS and WhatsApp orders alike, as long as
- *   • the status is one worth announcing,
- *   • the customer's phone resolves to a WhatsApp id, and
+ * An order qualifies (#218) only when ALL of these hold:
+ *   • the status is one worth announcing;
+ *   • the customer OPTED IN for this order — the storefront's checkbox, or the
+ *     order was placed inside a WhatsApp chat. A POS sale never qualifies: the
+ *     till captures neither a customer phone nor consent;
+ *   • the customer has not told this store to stop (`whatsapp_opt_outs`);
+ *   • the customer's phone resolves to a WhatsApp id; and
  *   • THIS tenant has a connected (active) number to send from.
- * The last rule is checked here, not only in the worker, so a tenant that never
- * connected WhatsApp accumulates no queue rows and its customers are never
- * candidates for a message at all. There is no per-customer opt-out to consult:
- * the schema has no consent flag (see `orders.customerEmail`), and these are
- * transactional updates about the customer's own order, never marketing.
+ * All of it is checked here, not only in the worker, so an order that does not
+ * qualify leaves no queue row and its customer is never a candidate at all.
  */
 export async function enqueueStatusUpdate(
   tx: Tx,
-  order: { id: string; tenantId: string; channel: string; customerPhone: string; orderNumber: number },
+  order: { id: string; tenantId: string; channel: string; customerPhone: string; orderNumber: number; whatsappOptIn: boolean },
   toStatus: string,
   opts: { country: string },
 ): Promise<void> {
   const copy = STATUS_COPY[toStatus];
   if (!copy) return;
 
+  // A chat order is opted in by being one — which also covers chat orders
+  // placed before the column existed.
+  if (order.channel === "pos") return;
+  if (!order.whatsappOptIn && order.channel !== "whatsapp") return;
+
   const waId = recipientWaId(order, opts.country);
   if (!waId) return;
+  if (await isOptedOut(tx, order.tenantId, waId)) return;
 
   // whatsapp_accounts is control-plane (no RLS), so the tenant filter is the
   // only thing scoping this read — keep it explicit.

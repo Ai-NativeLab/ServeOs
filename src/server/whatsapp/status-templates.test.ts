@@ -33,7 +33,7 @@ async function seedConfirmedWebOrder(opts: { lastInboundAgoMs?: number } = {}) {
 
   const order = await placeOrder(tenantId, {
     branchId, fulfillmentType: "pickup", customerName: "Mona", customerPhone: PHONE,
-    channel: "web", lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+    channel: "web", whatsappOptIn: true, lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
   });
   await transitionStatus(tenantId, order.orderId, "confirmed", u.id);
   return { ...seeded, orderId: order.orderId, orderNumber: order.orderNumber };

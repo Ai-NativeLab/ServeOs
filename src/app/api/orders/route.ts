@@ -58,6 +58,8 @@ export async function POST(req: NextRequest) {
     // `String(...)` would produce. The address itself is validated in
     // `placeOrder`, with the other order-shape rules.
     customerEmail: typeof body.customerEmail === "string" ? body.customerEmail : undefined,
+    // Consent is a literal `true` or it is absent — never a truthy coercion.
+    whatsappOptIn: body.whatsappOptIn === true,
     notes: typeof body.notes === "string" ? body.notes : undefined,
     areaId: typeof body.areaId === "string" ? body.areaId : undefined,
     addressText: typeof body.addressText === "string" ? body.addressText : undefined,

@@ -107,6 +107,13 @@ export type PlaceOrderInput = {
   paymentReference?: string;
   paymentProofUrl?: string;
   channel?: "web" | "pos" | "whatsapp";
+  /**
+   * The customer explicitly agreed to WhatsApp updates about THIS order (the
+   * storefront's unchecked-by-default box). Honoured for web orders only: a
+   * chat order is opted in by being a chat order, and a POS sale never is. See
+   * `orders.whatsappOptIn`.
+   */
+  whatsappOptIn?: boolean;
   cashierUserId?: string;
   /** Server-resolved from the customer session — NEVER accepted from a client body. */
   customerId?: string;
@@ -608,6 +615,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // The canonical form the validator above checked (#187 review) — spacing,
       // bidi marks and Arabic-Indic digits are presentation, not the number.
       customerPhone: normalizePhone(input.customerPhone), customerEmail, notes: input.notes?.trim() || null,
+      whatsappOptIn: channel === "whatsapp" ? true : channel === "pos" ? false : input.whatsappOptIn === true,
       deliveryAreaId, deliveryAreaNameSnapshot: deliveryAreaName, deliveryAddressText: deliveryAddress,
       subtotal: money(totals.subtotal),
       vatRateSnapshot: money(totals.vatRate),

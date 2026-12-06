@@ -46,6 +46,13 @@ export const AUDITED_SERVICE_FILES = [
   // #98: per-account template approval state, written from Meta's webhook as a
   // system action (whatsapp.template_status_changed).
   "src/server/whatsapp/templates.ts",
+  // #218: the customer's stop/start switch (whatsapp.opt_out_recorded /
+  // _cleared), a number flagged for reconnecting
+  // (whatsapp.account_needs_reconnect), and a status message that ran out of
+  // attempts (whatsapp.status_failed).
+  "src/server/whatsapp/opt-out.ts",
+  "src/server/whatsapp/account-health.ts",
+  "src/server/whatsapp/status-outcome.ts",
   "src/server/customers/service.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
@@ -238,6 +245,11 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // The domain event — the order — is audited inside the same turn:
   // runPlaceOrder emits whatsapp.order_placed on the caller's tx.
   "runner.handleInbound": "whatsapp.order_placed emitted by runPlaceOrder on the placing turn",
+  // Hands claimed-but-unsent queue rows back to the queue: it only moves their
+  // next_attempt_at. Status, attempts and content are untouched — lease
+  // bookkeeping, not a domain event. The outcomes that ARE events (sent,
+  // failed for good) are audited where they happen.
+  "status-outcome.releaseRows": "lease bookkeeping only; whatsapp.status_sent / whatsapp.status_failed audit the outcomes",
   // Read-state on the caller's own feed — the notification's existence is the
   // record; when someone dismissed their badge is not a domain event.
   "service.markNotificationsRead": "user's own read cursor, not a domain mutation",

@@ -7,6 +7,7 @@ import { whatsappAccounts, type WhatsappAccount } from "./schema";
 import { GRAPH_VERSION } from "./graph";
 import { tokenEncryptionConfigured } from "./secrets";
 import { listStatusTemplates } from "./templates";
+import { defaultAccountOf } from "./sender";
 import { linkAccount } from "./linking";
 import { WhatsappNotConfiguredError, WhatsappSignupFailedError } from "./errors";
 import type { WhatsAppProvider } from "./provider";
@@ -46,6 +47,11 @@ export function whatsappConnectConfig(): WhatsappConnectConfig {
 }
 
 export type ConnectedNumber = Pick<WhatsappAccount, "id" | "displayPhoneNumber" | "status" | "linkedAt" | "disconnectedAt"> & {
+  /** Its stored token can no longer be used: shown as "needs reconnecting",
+   *  never as "connected". */
+  needsReconnect: boolean;
+  /** The number proactive (template) messages leave from. */
+  isDefault: boolean;
   /** Order-update template state, for an active number only. */
   templates: Awaited<ReturnType<typeof listStatusTemplates>>;
 };
@@ -75,11 +81,16 @@ export async function getWhatsappConnectState(tenantId: string): Promise<Whatsap
     .orderBy(desc(whatsappAccounts.linkedAt)));
   const ordered = [...rows.filter((r) => r.status === "active"), ...rows.filter((r) => r.status !== "active")];
 
+  const defaultId = defaultAccountOf(
+    rows.filter((r) => r.status === "active").sort((a, b) => a.linkedAt.getTime() - b.linkedAt.getTime()),
+  )?.id;
   const accounts: ConnectedNumber[] = [];
   for (const r of ordered) {
     accounts.push({
       id: r.id, displayPhoneNumber: r.displayPhoneNumber, status: r.status,
       linkedAt: r.linkedAt, disconnectedAt: r.disconnectedAt,
+      needsReconnect: r.status === "active" && r.needsReconnectAt !== null,
+      isDefault: r.id === defaultId,
       templates: r.status === "active" ? await listStatusTemplates(tenantId, r.id) : [],
     });
   }

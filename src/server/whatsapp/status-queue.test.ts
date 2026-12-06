@@ -39,15 +39,15 @@ describe("whatsapp status queue", () => {
   });
 
   // The contract used to be "the channel": only WhatsApp-origin orders were
-  // announced. #218 widens it to any order whose customer can be reached on a
-  // number the tenant has actually connected — so the two tests that replace
-  // the old "never for web or pos" one pin BOTH halves of the new contract.
-  it("enqueues for a web order when the tenant has a connected number", async () => {
+  // announced. #218 widens it to a web order whose customer OPTED IN and can
+  // be reached on a number the tenant has actually connected. (consent.test.ts
+  // pins the opt-in rules themselves.)
+  it("enqueues for an opted-in web order when the tenant has a connected number", async () => {
     const { tenantId, branchId, productId } = await seedWhatsappContext();
     const userId = await actor(tenantId, "sq2");
     const order = await placeOrder(tenantId, {
       branchId, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "01012345678",
-      channel: "web", lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+      channel: "web", whatsappOptIn: true, lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
     });
     await transitionStatus(tenantId, order.orderId, "confirmed", userId);
 
@@ -58,7 +58,7 @@ describe("whatsapp status queue", () => {
     expect(rows[0].body).toMatch(/confirmed/i);
   });
 
-  it("enqueues for a POS order that carries a real customer phone", async () => {
+  it("never enqueues for a POS order, even one that carries a real phone — the till captures no consent", async () => {
     const { tenantId, branchId, productId } = await seedWhatsappContext();
     const userId = await actor(tenantId, "sq3");
     const order = await placeOrder(tenantId, {
@@ -68,7 +68,7 @@ describe("whatsapp status queue", () => {
     await transitionStatus(tenantId, order.orderId, "confirmed", userId);
 
     const rows = await withTenant(tenantId, (tx) => tx.select().from(whatsappStatusQueue));
-    expect(rows.map((r) => r.waId)).toEqual(["201112345678"]);
+    expect(rows).toHaveLength(0);
   });
 
   it("never enqueues for a POS walk-in sale — the sentinel phone reaches nobody", async () => {
@@ -92,7 +92,7 @@ describe("whatsapp status queue", () => {
     for (const channel of ["web", "pos", "whatsapp"] as const) {
       const order = await placeOrder(tenantId, {
         branchId, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "+201012345678",
-        channel, lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+        channel, whatsappOptIn: true, lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
       });
       await transitionStatus(tenantId, order.orderId, "confirmed", userId);
     }

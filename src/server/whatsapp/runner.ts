@@ -1,4 +1,4 @@
-import { sql, and, eq } from "drizzle-orm";
+import { sql, and, eq, or, isNull } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { getPublishedMenu } from "@/server/catalog/service";
 import { getTenantById } from "@/server/tenancy/service";
@@ -10,6 +10,9 @@ import { mintHandoff } from "./handoff";
 import { buildTenantUrl } from "@/lib/urls";
 import { lastWhatsappCart, CONVERSATION_TTL_MS } from "./reorder";
 import { placeOrder } from "@/server/ordering/service";
+import { orders } from "@/server/ordering/schema";
+import { applyOptOutKeyword } from "./opt-out";
+import { isCredentialFailure, markNeedsReconnect } from "./account-health";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { computeCartTotals } from "@/lib/order-totals";
@@ -38,19 +41,42 @@ export async function handleInbound(
   const outbound = await withTenant(tenantId, async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`${tenantId}:${msg.waId}`})::bigint)`);
 
+    // One conversation per NUMBER: a customer can message two numbers of the
+    // same store, and each reply must leave from the one they wrote to. A row
+    // from before conversations recorded their number is adopted by this one.
     let [conv] = await tx.select().from(whatsappConversations)
-      .where(and(eq(whatsappConversations.tenantId, tenantId), eq(whatsappConversations.waId, msg.waId)))
+      .where(and(
+        eq(whatsappConversations.tenantId, tenantId), eq(whatsappConversations.waId, msg.waId),
+        or(eq(whatsappConversations.accountId, account.id), isNull(whatsappConversations.accountId)),
+      ))
+      .orderBy(sql`${whatsappConversations.accountId} IS NULL`)
       .limit(1);
 
     if (!conv) {
       [conv] = await tx.insert(whatsappConversations)
-        .values({ tenantId, waId: msg.waId, state: "idle", cart: [], profileName: msg.profileName })
+        .values({ tenantId, accountId: account.id, waId: msg.waId, state: "idle", cart: [], profileName: msg.profileName })
         .returning();
     }
 
     // Drop a message older than the one we last processed: retries are
     // independent, so delivery order is not guaranteed.
     if (conv.lastInboundAt && msg.timestamp * 1000 < conv.lastInboundAt.getTime()) return [];
+
+    // "stop" / "start" (opt-out.ts) are the customer's switch for proactive
+    // messages. A stop also clears any order in progress and ends the turn.
+    const keyword = msg.event.kind === "text"
+      ? await applyOptOutKeyword(tx, tenantId, msg.waId, msg.event.text)
+      : null;
+    if (keyword?.kind === "stopped") {
+      await tx.update(whatsappConversations)
+        .set({
+          accountId: account.id, state: "idle", cart: [], branchId: null, customerName: null,
+          pendingProductId: null, stateVersion: conv.stateVersion + 1,
+          lastInboundAt: new Date(msg.timestamp * 1000), updatedAt: new Date(),
+        })
+        .where(eq(whatsappConversations.id, conv.id));
+      return keyword.reply ? [{ kind: "text" as const, body: keyword.reply }] : [];
+    }
 
     // Never resume a cart blind: prices move, items get unpublished, branches
     // close. Past the TTL the conversation restarts.
@@ -77,6 +103,8 @@ export async function handleInbound(
       customerName: conv.customerName,
       lastCart,
     });
+
+    if (keyword?.kind === "resumed" && keyword.reply) out.outbound.unshift({ kind: "text", body: keyword.reply });
 
     // Effects run before the state write so a failure rolls the whole turn back.
     let placed = false;
@@ -127,6 +155,7 @@ export async function handleInbound(
       .set({
         // A refused order goes back to idle with an empty basket: the basket
         // now lives in the handoff link, and `idle` accepts any next message.
+        accountId: account.id,
         state: placed ? "placed" : refused ? "idle" : out.nextState,
         stateVersion: conv.stateVersion + 1,
         cart: placed || refused ? [] : out.nextCart,
@@ -145,8 +174,16 @@ export async function handleInbound(
     return out.outbound;
   });
 
-  for (const m of outbound) {
-    await provider.send(account, msg.waId, m);
+  try {
+    for (const m of outbound) {
+      await provider.send(account, msg.waId, m);
+    }
+  } catch (e) {
+    // The turn is already committed. If the NUMBER'S credential is what failed,
+    // rethrowing would only make Meta redeliver into the same wall for a week:
+    // flag the number for reconnecting (which alerts the owner once) instead.
+    if (!isCredentialFailure(e)) throw e;
+    await markNeedsReconnect(account, e);
   }
 }
 
@@ -190,7 +227,10 @@ async function runPlaceOrder(
     productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: [] as string[],
   }));
 
-  let result: Awaited<ReturnType<typeof placeOrder>>;
+  let result: { orderId: string; orderNumber: number };
+  // Set from INSIDE placeOrder's transaction, as its last statement: once this
+  // is set the order is written, and only its commit is still to come.
+  const written: { order: { orderId: string; orderNumber: number } | null } = { order: null };
   try {
     result = await placeOrder(account.tenantId, {
       branchId,
@@ -201,18 +241,30 @@ async function runPlaceOrder(
       lines,
       expectedTotal: totals.total,
       audit: { fingerprint: emptyFingerprint(), actorType: "customer" },
+      onPlaced: async (_placeTx, placed) => { written.order = { orderId: placed.orderId, orderNumber: placed.orderNumber }; },
     });
   } catch (e) {
-    // placeOrder runs on its OWN transaction, so its refusal leaves this turn's
-    // tx healthy: release the reservation and report instead of rethrowing.
-    // Only its refusals are caught here — a failure of this tx's own statements
-    // still propagates and rolls the turn back.
-    await tx.delete(whatsappOrderReceipts).where(eq(whatsappOrderReceipts.id, reserved[0].id));
-    if (!(e instanceof DomainError)) console.error("whatsapp: placeOrder refused a confirmed basket", e);
-    return {
-      kind: "refused",
-      reason: e instanceof DomainError ? e.messageFor("en") : "Something changed while you were ordering.",
-    };
+    // placeOrder runs on its OWN transaction and does more after it commits
+    // (usage metering, a realtime broadcast). A throw from THAT part is not a
+    // refusal: the order exists, and telling the customer it failed would have
+    // them order twice. So ask the database, which is the only authority.
+    const committed = written.order;
+    const exists = committed !== null
+      && (await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, committed.orderId)).limit(1)).length > 0;
+    if (committed && exists) {
+      console.error("whatsapp: placeOrder failed after committing the order; treating it as placed", e);
+      result = committed;
+    } else {
+      // A real refusal. It leaves this turn's tx healthy (it was another
+      // transaction), so release the reservation and report instead of
+      // rethrowing. A failure of this tx's own statements still propagates.
+      await tx.delete(whatsappOrderReceipts).where(eq(whatsappOrderReceipts.id, reserved[0].id));
+      if (!(e instanceof DomainError)) console.error("whatsapp: placeOrder refused a confirmed basket", e);
+      return {
+        kind: "refused",
+        reason: e instanceof DomainError ? e.messageFor("en") : "Something changed while you were ordering.",
+      };
+    }
   }
 
   await tx.update(whatsappOrderReceipts)

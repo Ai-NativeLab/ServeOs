@@ -84,7 +84,7 @@ async function merchantConnects(tenantId: string, i: number, meta: FakeWhatsAppP
 async function webCustomerOrdersAndStaffConfirm(s: Awaited<ReturnType<typeof seedStore>>) {
   const order = await placeOrder(s.tenantId, {
     branchId: s.branchId, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "01012345678",
-    channel: "web", lines: [{ productId: s.productId, quantity: 1, selectedOptionIds: [] }],
+    channel: "web", whatsappOptIn: true, lines: [{ productId: s.productId, quantity: 1, selectedOptionIds: [] }],
   });
   await transitionStatus(s.tenantId, order.orderId, "confirmed", s.staffId);
   return order;

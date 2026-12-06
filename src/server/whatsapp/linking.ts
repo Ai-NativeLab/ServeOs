@@ -188,7 +188,7 @@ export async function unlinkAccount(tenantId: string, accountId: string, audit: 
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) return;
   await withTenant(tenantId, async (tx) => {
     const [row] = await tx.update(whatsappAccounts)
-      .set({ status: "disconnected", disconnectedAt: new Date() })
+      .set({ status: "disconnected", disconnectedAt: new Date(), isDefault: false })
       .where(and(
         eq(whatsappAccounts.id, accountId),
         eq(whatsappAccounts.tenantId, tenantId),
@@ -204,6 +204,34 @@ export async function unlinkAccount(tenantId: string, accountId: string, audit: 
       entityType: "whatsapp_account",
       entityId: accountId,
       summary: `Unlinked WhatsApp number ${row.displayPhoneNumber}`,
+    }, tx);
+  });
+}
+
+/**
+ * Chooses which of the store's numbers PROACTIVE (template) messages leave
+ * from. Replies inside a customer's 24-hour window are unaffected — those
+ * always leave from the number the customer messaged. Only an ACTIVE number of
+ * THIS tenant can be chosen; anything else changes nothing.
+ */
+export async function setDefaultAccount(tenantId: string, accountId: string, audit: AuditActorInput): Promise<void> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(accountId)) return;
+  await withTenant(tenantId, async (tx) => {
+    const [target] = await tx.select().from(whatsappAccounts)
+      .where(and(eq(whatsappAccounts.id, accountId), eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.status, "active")))
+      .limit(1);
+    if (!target || target.isDefault) return;
+
+    // Clear first: a partial unique index allows one default per tenant.
+    await tx.update(whatsappAccounts).set({ isDefault: false })
+      .where(and(eq(whatsappAccounts.tenantId, tenantId), eq(whatsappAccounts.isDefault, true)));
+    await tx.update(whatsappAccounts).set({ isDefault: true }).where(eq(whatsappAccounts.id, accountId));
+
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "whatsapp.default_number_changed",
+      entityType: "whatsapp_account",
+      entityId: accountId,
+      summary: `${target.displayPhoneNumber} is now the default WhatsApp number`,
     }, tx);
   });
 }

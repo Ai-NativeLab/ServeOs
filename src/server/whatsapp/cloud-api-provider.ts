@@ -1,4 +1,4 @@
-import { assertSendable, type ExchangeResult, type OutboundMessage, type RemoteTemplate, type WhatsAppProvider } from "./provider";
+import { assertSendable, WhatsAppSendError, type ExchangeResult, type OutboundMessage, type RemoteTemplate, type WhatsAppProvider } from "./provider";
 import { resolveToken } from "./secrets";
 import { exchangeCode, subscribeApp, listMessageTemplates, GRAPH, GRAPH_TIMEOUT_MS } from "./graph";
 import type { SignupSelection } from "./signup-selection";
@@ -52,7 +52,7 @@ export class CloudApiProvider implements WhatsAppProvider {
     });
     if (!res.ok) {
       // Never include the token or the raw response in the thrown message.
-      throw new Error(`WhatsApp send failed: ${res.status}`);
+      throw new WhatsAppSendError(res.status);
     }
     const json = (await res.json()) as { messages?: { id: string }[] };
     const id = json.messages?.[0]?.id;
