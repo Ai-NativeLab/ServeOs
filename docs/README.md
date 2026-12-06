@@ -74,6 +74,7 @@ Billing is manual (payment proof, admin confirmation) behind the `BillingProvide
 | [architecture/overview.md](./architecture/overview.md) | Context/containers, routing, modules, tenancy, POS, deployment |
 | [flows/sequence-diagrams.md](./flows/sequence-diagrams.md) | 10 end-to-end flows |
 | [flows/state-machines.md](./flows/state-machines.md) | Every status enum and its real transitions |
+| [flows/stock-counts.md](./flows/stock-counts.md) | How a stock count snapshots, handles stock that moves, and applies variances to lots |
 | [getting-started/onboarding.md](./getting-started/onboarding.md) | Where to start (setup lives in [NEW-LAPTOP-SETUP.md](./NEW-LAPTOP-SETUP.md)) |
 | [getting-started/codebase-conventions.md](./getting-started/codebase-conventions.md) | Layout, modules, naming, patterns |
 | [database/erd.md](./database/erd.md) | ERD (generated from foreign keys), tables by schema file |
