@@ -11,6 +11,8 @@ export default defineConfig({
     include: [
       "src/marketing-locale.test.ts",
       "src/proxy.test.ts",
+      "src/proxy-storefront-locale.test.ts",
+      "src/lib/i18n/**/*.test.ts",
       // Parens must be escaped: tinyglobby reads (marketing) as an extglob
       // group, and silently matches ZERO files rather than erroring.
       "src/app/\\(marketing\\)/**/*.test.ts",
