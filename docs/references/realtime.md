@@ -18,7 +18,7 @@ doesn't accelerate.
 | Events | `orders.changed`, `sync.applied`, `stock.changed` |
 | Payload | `{ entityIds: string[] }` — **ids only, never data** |
 | Publisher | `src/server/realtime/publish.ts`, service-role REST, after commit |
-| Subscribers | dashboard orders + payments + inventory, storefront status page, POS queue |
+| Subscribers | dashboard shell (new-order alerts, every page) + orders + payments + inventory, storefront status page, POS queue |
 
 A subscriber treats a broadcast as "ask again", never as data: it refetches
 through the same authenticated endpoint it already polls, so RLS and
@@ -86,7 +86,8 @@ that has no such schema to migrate.
    step list should advance in ~1s instead of on its 5s poll.
 4. POS: with the till running and online, place a storefront order — it should
    land in the queue in ~1s rather than on its 8s poll.
-5. Devtools → Network → WS: exactly one socket per tab, and it should stay
+5. Devtools → Network → WS: exactly one socket per tab (the shell's new-order
+   listener and the open page share it — `src/lib/realtime-hub.ts`), and it should stay
    open. A socket that reconnects in a loop means the policy or the token is
    wrong; the screens keep working at their normal cadence while you fix it.
 
