@@ -38,6 +38,8 @@ export type TenantSettingsData = {
   upgradeRequest?: { planKey: string; requestedAt: string };
   shiftPolicy?: Partial<ShiftPolicy>;
   allowNegativeStock?: boolean;
+  /** Email owner + managers on every new online order. Absent = OFF. */
+  orderEmailAlerts?: boolean;
 };
 
 const E164_RE = /^\+[1-9]\d{6,14}$/;
@@ -233,4 +235,37 @@ export async function getAllowNegativeStock(tenantId: string): Promise<boolean> 
 /** Pass `null` to clear the override and revert to the vertical default. */
 export async function setAllowNegativeStock(tenantId: string, value: boolean | null): Promise<void> {
   await patchTenantSettings(tenantId, { allowNegativeStock: value ?? undefined });
+}
+
+/**
+ * Whether a new online order emails the owner and managers. OFF unless the
+ * tenant has switched it on.
+ *
+ * Opt-in on purpose. The outbox worker runs once a day and drains 20 rows per
+ * tenant, oldest first; a busy storefront with order emails on by default
+ * would fill that budget with order mail and starve the emails that have no
+ * other channel — supplier purchase orders, tax-submission failures. The
+ * immediate alerts (dashboard sound, web push) do not use the outbox at all.
+ */
+export async function getOrderEmailAlerts(tenantId: string): Promise<boolean> {
+  return (await getTenantSettings(tenantId)).orderEmailAlerts ?? false;
+}
+
+/** The same answer on a transaction the caller already holds — placeOrder
+ *  reads it inside the order's own tx rather than taking a second connection. */
+export async function readOrderEmailAlerts(tx: Tx, tenantId: string): Promise<boolean> {
+  const [row] = await tx.select({ data: tenantSettings.data }).from(tenantSettings)
+    .where(eq(tenantSettings.tenantId, tenantId)).limit(1);
+  return (row?.data as TenantSettingsData | undefined)?.orderEmailAlerts ?? false;
+}
+
+export async function setOrderEmailAlerts(tenantId: string, enabled: boolean, audit?: AuditActorInput): Promise<void> {
+  await withTenant(tenantId, async (tx) => {
+    await applySettingsPatch(tx, tenantId, { orderEmailAlerts: enabled });
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "settings.order_email_alerts_changed", entityType: "settings", entityId: "order_email_alerts",
+      summary: `New-order emails turned ${enabled ? "on" : "off"}`,
+      metadata: { enabled, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+  });
 }

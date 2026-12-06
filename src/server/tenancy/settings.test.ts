@@ -176,3 +176,33 @@ describe("tenant plan upgrade requests", () => {
     expect(typeof req?.requestedAt).toBe("string");
   });
 });
+
+describe("new-order email alerts toggle", () => {
+  it("is OFF by default, and remembers being switched on and back off", async () => {
+    const { getOrderEmailAlerts, setOrderEmailAlerts } = await import("./settings");
+    const t = await makeTenant("order-email-toggle");
+    expect(await getOrderEmailAlerts(t.id)).toBe(false);
+    await setOrderEmailAlerts(t.id, true);
+    expect(await getOrderEmailAlerts(t.id)).toBe(true);
+    await setOrderEmailAlerts(t.id, false);
+    expect(await getOrderEmailAlerts(t.id)).toBe(false);
+  });
+
+  it("is off inside an order's own transaction too, for a tenant that never touched the setting", async () => {
+    const { readOrderEmailAlerts, setOrderEmailAlerts } = await import("./settings");
+    const t = await makeTenant("order-email-tx");
+    expect(await withTenant(t.id, (tx) => readOrderEmailAlerts(tx, t.id))).toBe(false);
+    await setOrderEmailAlerts(t.id, true);
+    expect(await withTenant(t.id, (tx) => readOrderEmailAlerts(tx, t.id))).toBe(true);
+  });
+
+  it("audits each change with the new value", async () => {
+    const { setOrderEmailAlerts } = await import("./settings");
+    const { auditEvents } = await import("@/server/audit/schema");
+    const t = await makeTenant("order-email-audit");
+    await setOrderEmailAlerts(t.id, true);
+    const events = await withTenant(t.id, (tx) => tx.select().from(auditEvents));
+    expect(events.map((e) => e.action)).toEqual(["settings.order_email_alerts_changed"]);
+    expect(events[0].metadata).toMatchObject({ enabled: true });
+  });
+});

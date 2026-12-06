@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
-import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
+import { getCheckoutPricing, getAllowNegativeStock, readOrderEmailAlerts } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
 import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
@@ -29,6 +29,9 @@ import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
+import { notify } from "@/server/notifications/service";
+import { sendOrderPlacedPush } from "@/server/order-alerts/service";
+import { afterResponse } from "@/server/runtime/after-response";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
@@ -719,6 +722,30 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       );
     }
 
+    // New-order alert (R2). Online channels only: a POS sale is rung up by the
+    // very person who would be alerted. On THIS tx, so the feed row (and the
+    // queued email, when the tenant has opted in) exist exactly when the order
+    // does. An email leaves on the outbox worker's daily schedule; the push
+    // below and the dashboard's own alert do not wait for it.
+    if (channel !== "pos") {
+      const emailOn = await readOrderEmailAlerts(tx, tenantId);
+      const type = input.fulfillmentType === "delivery" ? "Delivery" : "Pickup";
+      await notify({ tenantId }, {
+        type: "order_placed", severity: "info",
+        title: `New order #${orderNumber}`,
+        body: `${order.customerName} · ${type} · ${money(totals.total)}`,
+        entityType: "order", entityId: order.id,
+        targets: [{ role: "owner" }, { role: "manager" }],
+        channels: emailOn ? ["in_app", "email"] : ["in_app"],
+        emailTemplate: "order_placed",
+        emailPayload: {
+          Order: `#${orderNumber}`, Customer: order.customerName, Phone: order.customerPhone,
+          Type: type, Total: money(totals.total), Channel: channel === "whatsapp" ? "WhatsApp" : "Online",
+        },
+        branchId: input.branchId,
+      }, tx);
+    }
+
     const placed: PlaceOrderResult = { orderId: order.id, orderNumber, statusToken, total: totals.total, itemIds: inserted.map((i) => i.id) };
     // Last statement before the transaction returns: a throw here rolls back
     // the order, its items, the stock deduction, and order.placed together.
@@ -736,6 +763,21 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // ingestEvents, instead of once per event on the flush path.
   if (!input.replay) {
     await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [result.orderId] });
+  }
+  // Web push to subscribed staff devices — the alert that works with the
+  // dashboard closed. After commit for the same reason as the broadcast, and
+  // AFTER THE RESPONSE: the shopper who just paid is not kept waiting while we
+  // talk to a push service. In a request this hands the fan-out to Next's
+  // `after()`; outside one (tests, scripts) it runs inline. It never throws:
+  // no VAPID keys, a dead device or a slow push service all leave the order
+  // exactly as placed. No customer details are passed — see PlacedOrderAlert.
+  if (channel !== "pos") {
+    await afterResponse("new-order push", async () => {
+      await sendOrderPlacedPush(tenantId, {
+        orderId: result.orderId, orderNumber: result.orderNumber,
+        total: money(result.total), fulfillmentType: input.fulfillmentType,
+      });
+    });
   }
   return result;
 }

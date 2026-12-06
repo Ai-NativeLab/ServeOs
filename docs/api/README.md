@@ -122,6 +122,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | GET | `/api/audit/events` | Staff session | `audit:view` | Filtered audit-event list (`action`, `entityType`, `entityId`, `actorUserId`, `actorType`, `from`, `to`, `limit`) |
 | POST | `/api/dashboard/notifications/mark-read` | Staff session | — | Mark the caller's notifications read (`ids` optional = all) |
 | GET | `/api/dashboard/notifications` | Staff session | — | Caller's notifications (`unread=1`, `type`, `severity`) |
+| GET | `/api/dashboard/order-alerts` | Staff session | `orders:manage` | Online orders placed since `since` (the cursor from the previous answer) — the shell's new-order alert feed |
 | GET | `/api/dashboard/orders` | Staff session | `orders:manage` | Latest 100 orders as dashboard rows (live-queue polling) |
 | GET | `/api/delivery-areas` | Public | — | Active delivery areas for `slug` + `branch` |
 | GET | `/api/demo/login` | Public | — | Signs the visitor into the `demo-<trade>` tenant, sets `serveos_session`, 303 → `/dashboard` |

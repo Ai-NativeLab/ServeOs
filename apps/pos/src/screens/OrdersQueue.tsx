@@ -1,5 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { OrderSummary } from "../../electron/preload";
+import { createChime, type Chime } from "@shared/alert-sound";
+import { detectNewOnlineOrders, readQueueMuted, writeQueueMuted } from "../order/queue-alerts";
+
+function muteStorage(): Storage | undefined {
+  try {
+    return window.localStorage;
+  } catch {
+    return undefined;
+  }
+}
 
 // Next status offered per current status (POS-manageable flow).
 const NEXT: Record<string, { to: string; label: string } | undefined> = {
@@ -38,8 +48,38 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
    *  polls exactly as it did before. */
   const [live, setLive] = useState(false);
 
+  /** The till's own mute switch for the new-order chime, remembered across
+   *  restarts. Read through a ref inside refresh so toggling it does not
+   *  restart the poll. */
+  const [muted, setMuted] = useState(() => readQueueMuted(muteStorage()));
+  const mutedRef = useRef(muted);
+  const chime = useRef<Chime | null>(null);
+  /** Order ids this screen has already shown; null until the first list. */
+  const seen = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    chime.current = createChime();
+    // Chromium keeps audio locked until the first touch of the window.
+    const unlock = () => void chime.current?.unlock();
+    window.addEventListener("pointerdown", unlock, { once: true });
+    return () => window.removeEventListener("pointerdown", unlock);
+  }, []);
+
+  function toggleMuted() {
+    const next = !muted;
+    mutedRef.current = next;
+    setMuted(next);
+    writeQueueMuted(muteStorage(), next);
+    // Un-muting is a gesture: use it to unlock audio and confirm the sound.
+    if (!next) void chime.current?.unlock().then(() => chime.current?.play());
+  }
+
   const refresh = useCallback(async () => {
-    setOrders(await window.pos.getOrders());
+    const next = await window.pos.getOrders();
+    const detected = detectNewOnlineOrders(seen.current, next);
+    seen.current = detected.seen;
+    if (detected.fresh.length > 0 && !mutedRef.current) void chime.current?.play();
+    setOrders(next);
   }, []);
 
   // The signal says only that something moved; the orders themselves still
@@ -81,12 +121,21 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
     );
   }
 
-  if (orders.length === 0) {
-    return <div className="grid place-items-center py-20 text-sm text-muted-foreground">No orders yet.</div>;
-  }
-
   return (
     <div className="mx-auto max-w-3xl p-4 space-y-2">
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={toggleMuted}
+          aria-pressed={muted}
+          className="rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-ink"
+        >
+          {muted ? "New-order sound: off" : "New-order sound: on"}
+        </button>
+      </div>
+      {orders.length === 0 && (
+        <div className="grid place-items-center py-20 text-sm text-muted-foreground">No orders yet.</div>
+      )}
       {orders.map((o) => {
         const next = NEXT[o.status];
         return (
