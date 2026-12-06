@@ -171,3 +171,22 @@ export class BulkLimitExceededError extends DomainError {
       : `At most ${this.limit} orders can be updated at once — ${this.requested} were selected`;
   }
 }
+
+/** G7 staff notes: the note text (or its author) is not acceptable. */
+export class OrderNoteInvalidError extends DomainError {
+  readonly code = "order_note_invalid";
+  constructor(public readonly detail: "empty" | "too_long" | "unknown_author") {
+    super(`Invalid order note: ${detail}`);
+    this.name = "OrderNoteInvalidError";
+  }
+  messageFor(locale: Locale): string {
+    switch (this.detail) {
+      case "empty":
+        return locale === "ar" ? "اكتب الملاحظة أولاً" : "Write the note first";
+      case "too_long":
+        return locale === "ar" ? "الملاحظة طويلة جداً (الحد الأقصى 2000 حرف)" : "That note is too long (2000 characters at most)";
+      case "unknown_author":
+        return locale === "ar" ? "تعذّر حفظ الملاحظة — سجّل الدخول مرة أخرى" : "Couldn't save the note — sign in again";
+    }
+  }
+}

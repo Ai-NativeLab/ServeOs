@@ -22,6 +22,8 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { listOrderNotes } from "@/server/ordering/notes";
+import { OrderNotes } from "./OrderNotes";
 
 const STATUS_LABEL: Record<string, string> = {
   confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
@@ -39,6 +41,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
   const tenant = await getTenantById(tenantId);
+  const timezone = tenant?.timezone ?? "Africa/Cairo";
+  const notes = await listOrderNotes(tenantId, id);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
   // order is never stuck.
@@ -261,6 +265,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       )}
 
       {canInvoice && <B2bInvoiceForm orderId={id} />}
+
+      <OrderNotes
+        orderId={id}
+        notes={notes.map((n) => ({
+          id: n.id, authorName: n.authorName, body: n.body, createdAtLabel: formatDayTime(n.createdAt, timezone),
+        }))}
+      />
 
       <h2 className="eyebrow text-primary mb-2 mt-6">History</h2>
       <ul className="text-sm text-muted-foreground space-y-1">

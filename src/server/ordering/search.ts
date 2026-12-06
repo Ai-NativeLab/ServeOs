@@ -54,6 +54,8 @@ export type OrderListRow = Pick<
   placedAt: string;
   scheduledFor: string | null;
   assigneeName: string | null;
+  /** How many staff notes the order has — the count only, never a body. */
+  noteCount: number;
 };
 
 export type OrderSearchPage = { rows: OrderListRow[]; nextCursor: string | null };
@@ -170,6 +172,8 @@ export async function searchOrders(
       placedAt: orders.placedAt, scheduledFor: orders.scheduledFor,
       placedAtMicros: sql<string>`to_char(${orders.placedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')`,
       assigneeName: users.name,
+      // Correlated count on `order_notes_order`; evaluated for the page's rows only.
+      noteCount: sql<number>`(SELECT COUNT(*) FROM order_notes n WHERE n.order_id = ${orders.id})`.mapWith(Number),
     })
       .from(orders)
       .leftJoin(users, eq(users.id, orders.assignedUserId))

@@ -153,6 +153,18 @@ describe("parseOrderSearchParams", () => {
   });
 });
 
+describe("searchOrders row extras", () => {
+  it("carries each order's staff-note count", async () => {
+    const { addOrderNote } = await import("./notes");
+    const f = await seedOrderingTenant("so-notes");
+    const [withNotes] = await insertOrders(f, [{ placedAt: at("2026-02-02T10:00:00Z") }, { placedAt: at("2026-02-02T09:00:00Z") }]);
+    await addOrderNote(f.tenantId, withNotes, { body: "one" }, { actorUserId: f.userId });
+    await addOrderNote(f.tenantId, withNotes, { body: "two" }, { actorUserId: f.userId });
+    const page = await searchOrders(f.tenantId, {}, { timezone: TZ });
+    expect(page.rows.map((r) => r.noteCount)).toEqual([2, 0]);
+  });
+});
+
 describe("orders.is_open (generated)", () => {
   it("is true exactly for the statuses still in play, and follows a status change", async () => {
     const { withTenant } = await import("@/db/with-tenant");

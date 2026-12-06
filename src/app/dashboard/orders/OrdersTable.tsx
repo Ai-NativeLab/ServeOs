@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bike, ShoppingBag } from "lucide-react";
+import { Bike, ShoppingBag, StickyNote } from "lucide-react";
 import type { OrderListRow } from "@/server/ordering/search";
 import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents, RELAXED_POLL_MS } from "@/lib/realtime-client";
@@ -28,6 +28,17 @@ function PaymentBadge({ status }: { status: string }) {
   return (
     <span className={cn("text-xs font-medium", status === "paid" ? "text-status-ready-fg" : "text-status-danger-fg")}>
       {status.replace(/_/g, " ")}
+    </span>
+  );
+}
+
+/** That the order has staff notes, and how many. The text stays on the detail page. */
+function NoteCount({ count }: { count: number }) {
+  if (count === 0) return null;
+  return (
+    <span className="inline-flex items-center gap-0.5 text-xs text-muted-foreground" title={`${count} staff note${count === 1 ? "" : "s"}`}>
+      <StickyNote className="size-3.5" strokeWidth={1.5} />{count}
+      <span className="sr-only"> staff note{count === 1 ? "" : "s"}</span>
     </span>
   );
 }
@@ -130,7 +141,7 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
                 <StatusBadge status={r.status} />
               </div>
               <div className="mt-1 flex items-center justify-between gap-2">
-                <span className="text-sm text-ink truncate">{r.customerName}</span>
+                <span className="text-sm text-ink truncate">{r.customerName} <NoteCount count={r.noteCount} /></span>
                 <span className="font-mono text-sm">{Number(r.total).toFixed(2)}</span>
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -196,7 +207,7 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
                   {formatDayTime(new Date(r.placedAt), timezone)}
                 </TableCell>
                 <TableCell>
-                  <div className="text-sm text-ink">{r.customerName}</div>
+                  <div className="text-sm text-ink">{r.customerName} <NoteCount count={r.noteCount} /></div>
                   <div className="font-mono text-xs text-muted-foreground">{r.customerPhone}</div>
                 </TableCell>
                 <TableCell>
