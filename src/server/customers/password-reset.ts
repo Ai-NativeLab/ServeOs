@@ -4,12 +4,12 @@ import type { Locale } from "@/lib/i18n";
 import { buildTenantUrl } from "@/lib/urls";
 import { hashPassword } from "@/server/auth/password";
 import { recordAuditEvent } from "@/server/audit/service";
-import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { activeEmailProvider, defaultSender, type EmailProvider } from "@/server/email";
 import { tenants } from "@/server/tenancy/schema";
 import { passwordResetEmail } from "./emails";
 import { PASSWORD_RESET_TTL_MS, RATE_WINDOW_MS, RESET_PER_CUSTOMER_HOURLY, RESET_PER_IP_HOURLY } from "./limits";
 import { customers, customerSessions } from "./schema";
+import { customerAudit } from "./self-audit";
 import {
   consumeCustomerToken, countRecentTokens, discardCustomerToken, findCustomerToken,
   issueCustomerToken, lockTokenIssuing, retireCustomerTokens,
@@ -19,9 +19,6 @@ const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
 /** The same minimum the registration form enforces. */
 export const MIN_PASSWORD_LENGTH = 8;
-
-/** Customer self-service events carry no staff actor and no device fingerprint. */
-const customerAudit = (tenantId: string) => ({ tenantId, actorUserId: null, fingerprint: emptyFingerprint() });
 
 export type PasswordResetRequestOptions = {
   /** The client address the proxy reported, or null when it reported none. */

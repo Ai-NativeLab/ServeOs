@@ -60,3 +60,17 @@ export function passwordResetEmail(locale: Locale, input: { storeName: string; l
     ]),
   };
 }
+
+export function emailVerificationEmail(locale: Locale, input: { storeName: string; link: string; ttlMs: number }): RenderedEmail {
+  const i18n = createI18n(locale);
+  const { t } = i18n;
+  return {
+    subject: t("email.verify.subject", { store: input.storeName }),
+    html: shell(i18n, t("email.verify.heading"), [
+      paragraph(t("email.verify.body", { store: input.storeName })),
+      ...linkBlocks(i18n, t("email.verify.cta"), input.link),
+      footnote(t("email.verify.expiry", { duration: formatDuration(i18n, input.ttlMs) })),
+      footnote(t("email.verify.ignore")),
+    ]),
+  };
+}
