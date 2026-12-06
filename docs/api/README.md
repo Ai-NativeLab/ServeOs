@@ -130,7 +130,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | GET | `/api/menu` | Public | — | Published menu for `slug` (optional `branch`) |
 | POST | `/api/notifications/webhook/[provider]` | Resend (Svix) signature | — | Email delivery events; only `resend` is accepted |
 | GET | `/api/notifications/worker` | Cron secret | — | Drains the notification outbox and WhatsApp status queue (Vercel Cron) |
-| GET | `/api/billing/worker` | Cron secret | — | Subscription lifecycle job: renewal/trial reminders, expired trials and unpaid renewals → `past_due`, `past_due` → `suspended` after the grace period (`.github/workflows/billing-worker.yml`, daily) |
+| GET | `/api/billing/worker` | Cron secret | — | Subscription lifecycle job: renewal/trial reminders, expired trials and unpaid renewals → `past_due`, `past_due` → `suspended` after the grace period, due downgrades applied. Idempotent; answers 500 if any subscription failed (`.github/workflows/billing-worker.yml`, daily) |
 | POST | `/api/orders/[token]/cancel` | Public | — | Customer cancels an order by status token |
 | GET | `/api/orders/[token]/status` | Public | — | Order status by status token |
 | POST | `/api/orders` | Public | — | Storefront checkout (`placeOrder`); attaches the signed-in customer if any |
