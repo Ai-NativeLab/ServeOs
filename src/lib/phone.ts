@@ -101,3 +101,19 @@ export function phoneKey(raw: string | null | undefined): string {
   if (/^9665\d{8}$/.test(digits)) return digits.slice(3);
   return digits;
 }
+
+/**
+ * The number as WhatsApp addresses it: country code + national number, digits
+ * only ("201012345678"). The country is the store's, used when the number was
+ * typed nationally. Empty when there is no usable number.
+ */
+export function toWhatsappId(raw: string | null | undefined, country: CountryCode | null | undefined): string {
+  const key = phoneKey(raw);
+  if (!key) return "";
+  const normalized = normalizePhone(raw ?? "");
+  const digits = normalized.replace(/\D/g, "").replace(/^0+/, "");
+  // Typed with its own country code — "+…", "00…", or already a WhatsApp id
+  // (which is what phoneKey shortening it means): it is international as is.
+  if (normalized.startsWith("+") || normalized.startsWith("00") || digits !== key) return digits;
+  return `${country === "SA" ? "966" : "20"}${key}`;
+}

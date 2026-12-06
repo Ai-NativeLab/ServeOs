@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { phoneKey } from "@/lib/phone";
+import { phoneKey, toWhatsappId } from "@/lib/phone";
 
 /**
  * A buyer is "the same person" to a merchant when the number is the same, and
@@ -41,5 +41,23 @@ describe("phoneKey", () => {
       const { rows } = await db.execute<{ key: string }>(sql`SELECT customer_phone_key(${raw}) AS key`);
       expect(rows[0].key, raw).toBe(phoneKey(raw));
     }
+  });
+});
+
+describe("toWhatsappId", () => {
+  it("adds the store's country code to a nationally typed number", () => {
+    expect(toWhatsappId("010 1234 5678", "EG")).toBe("201012345678");
+    expect(toWhatsappId("0512345678", "SA")).toBe("966512345678");
+  });
+
+  it("keeps the country code of a number typed internationally, whatever the store's country", () => {
+    expect(toWhatsappId("+201012345678", "SA")).toBe("201012345678");
+    expect(toWhatsappId("00966512345678", "EG")).toBe("966512345678");
+    expect(toWhatsappId("+14155550100", "EG")).toBe("14155550100");
+  });
+
+  it("is empty when there is no usable number", () => {
+    expect(toWhatsappId(null, "EG")).toBe("");
+    expect(toWhatsappId("000000000", "EG")).toBe("");
   });
 });
