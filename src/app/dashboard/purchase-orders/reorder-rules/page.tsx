@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
-import { requirePurchasingPermission } from "../../purchasing-permission";
+import { requirePurchasingPermission, resolvePurchasingActor } from "../../purchasing-permission";
 import { listReorderRules } from "@/server/purchasing/reorder";
 import { listItems, listLocations } from "@/server/inventory/read";
 import { listSuppliers } from "@/server/purchasing/suppliers";
+import { NoBranchError } from "@/server/purchasing/errors";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
@@ -12,10 +13,19 @@ import { ReorderRuleHeaderActions } from "./ReorderRuleForm";
 export default async function ReorderRulesPage() {
   const ctx = await requirePurchasingPermission("purchasing:manage");
 
+  // The picker offers only the acting branch's shelves (#158). It used to list
+  // every branch's, by name alone — two branches' "Kitchen" were
+  // indistinguishable — and `upsertReorderRule` now refuses any other.
+  // A tenant with no branch has no shelves to offer; the page still renders.
+  const branchId = await resolvePurchasingActor(ctx).then(
+    (actor) => actor.branchId,
+    (e) => { if (e instanceof NoBranchError) return null; throw e; },
+  );
+
   const [rules, items, locations, suppliers] = await Promise.all([
     listReorderRules(ctx.tenantId),
     listItems(ctx.tenantId, { isActive: true, limit: 200 }),
-    listLocations(ctx.tenantId),
+    branchId ? listLocations(ctx.tenantId, branchId) : Promise.resolve([]),
     listSuppliers(ctx.tenantId),
   ]);
 

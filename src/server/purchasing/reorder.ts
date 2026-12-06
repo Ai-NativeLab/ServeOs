@@ -1,4 +1,4 @@
-import { sql, eq, inArray, and, asc } from "drizzle-orm";
+import { sql, eq, inArray, and, or, isNull, asc } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -66,6 +66,12 @@ export async function upsertReorderRule(actor: PurchasingActor, input: ReorderRu
     if (!item) throw new InvalidPoInputError(`itemId ${input.itemId} is not an item of this tenant`);
     const [loc] = await tx.select().from(storageLocations).where(eq(storageLocations.id, input.locationId));
     if (!loc) throw new InvalidPoInputError(`locationId ${input.locationId} is not a location of this tenant`);
+    // A rule belongs to the branch its shelf is in (#158). The rules form used
+    // to list every branch's locations unlabelled, so a rule could be bound to
+    // a shelf in a branch the buyer was not acting for.
+    if (loc.branchId !== actor.branchId) {
+      throw new InvalidPoInputError(`locationId ${input.locationId} belongs to another branch`);
+    }
     if (input.preferredSupplierId) {
       const [supplier] = await tx.select().from(suppliers).where(eq(suppliers.id, input.preferredSupplierId));
       if (!supplier) throw new InvalidPoInputError(`preferredSupplierId ${input.preferredSupplierId} is not a supplier of this tenant`);
@@ -112,15 +118,28 @@ export type ReorderRun = { triggered: number; draftsCreated: number };
  *    (on-hand 0) — the exact getLowStock semantics.
  *  - One `low_stock` event per triggered item (owner + manager, in_app + email).
  *  - Debounced by lastAlertedAt: a rule alerted in the last 24h is skipped.
- *  - Rules with a preferred supplier pre-fill one draft PO per supplier (never
- *    sent) at reorderQty × lastUnitCost (0 when the supplier has no price for it).
+ *  - Rules with a preferred supplier pre-fill one draft PO per supplier AND
+ *    receiving location (never sent) at reorderQty × lastUnitCost (0 when the
+ *    supplier has no price for it). The draft records the rule's location, and
+ *    `postReceipt` credits the stock there (#158) — so receiving the PO is what
+ *    lifts the on-hand the rule is watching. The draft is for the branch that
+ *    location belongs to, never simply the actor's.
+ *  - A rule whose replenishment is already ON ORDER — a `sent` PO, not yet
+ *    delivered, holding the same item for the same location — does not draft
+ *    again. Only an open draft used to suppress a new one, so once a PO was
+ *    sent the next sweep drafted it afresh, every day until delivery.
+ *    Deliberately NOT extended to `partially_received`: a sent PO that never
+ *    arrives can be cancelled, which frees the rule, but ./status.ts has no way
+ *    to close a part-delivered PO short — counting its remainder as on order
+ *    would let a supplier who never ships the rest silence the rule for good.
  *  - Overlapping sweeps are serialized by `FOR UPDATE` on the reorder_rules rows
  *    themselves, taken with the debounce read. A rival run blocks there, and
  *    under READ COMMITTED re-reads the winner's committed `lastAlertedAt` when
  *    it unblocks, so it cannot double-notify or double-draft. Row locks, not an
  *    advisory key: see ./locking.ts for why the key must be taken last.
- *  - A supplier with an already-open draft PO has the new lines merged into it,
- *    so a chronically-low item cannot spawn a fresh draft every day forever.
+ *  - A supplier with an already-open draft PO for the same location has the
+ *    new lines merged into it, so a chronically-low item cannot spawn a fresh
+ *    draft every day forever.
  *  - Auto-drafted lines carry NO tax rate, deliberately. Nothing here knows the
  *    rate for a given item — the tenant's `vatRate` is its SALES rate, and much
  *    of what a restaurant buys is zero-rated or reduced, so stamping it on every
@@ -152,8 +171,18 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
       .for("update");
     if (rules.length === 0) return { triggered: 0, draftsCreated: 0 };
 
-    const locRows = await tx.select({ id: storageLocations.id, name: storageLocations.name }).from(storageLocations);
+    const locRows = await tx.select({
+      id: storageLocations.id, name: storageLocations.name, branchId: storageLocations.branchId,
+      kind: storageLocations.kind, isDefault: storageLocations.isDefault, isActive: storageLocations.isActive,
+    }).from(storageLocations);
     const locationName = new Map(locRows.map((l) => [l.id, l.name]));
+    const locationBranch = new Map(locRows.map((l) => [l.id, l.branchId]));
+    // Where a PO that names no location is received: the branch's Back of House,
+    // preferring the default one — the choice `getOrCreateDefaultLocation` makes.
+    const defaultBackOfHouse = (branchId: string): string | null => {
+      const shelves = locRows.filter((l) => l.branchId === branchId && l.kind === "back_of_house" && l.isActive);
+      return (shelves.find((l) => l.isDefault) ?? shelves[0])?.id ?? null;
+    };
 
     const { rows } = await tx.execute<{ item_id: string; location_id: string; on_hand: string }>(sql`
       SELECT item_id, location_id, COALESCE(SUM(qty_remaining), 0) AS on_hand
@@ -196,12 +225,21 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
         .where(eq(reorderRules.id, rule.id));
     }
 
-    const bySupplier = new Map<string, typeof actionable>();
+    // One draft per (supplier, receiving location) — #158. A PO is received
+    // into ONE location, and that has to be the shelf the rule watches, or
+    // receiving it never lifts the on-hand the rule compares against. The PO's
+    // branch follows from the location; it is not assumed to be the actor's.
+    type Group = { supplierId: string; locationId: string; branchId: string; rules: typeof actionable };
+    const groups = new Map<string, Group>();
     for (const rule of actionable) {
       if (!rule.preferredSupplierId) continue;
-      const list = bySupplier.get(rule.preferredSupplierId) ?? [];
-      list.push(rule);
-      bySupplier.set(rule.preferredSupplierId, list);
+      const branchId = locationBranch.get(rule.locationId);
+      if (!branchId) continue; // the location no longer resolves under our RLS
+      const key = `${rule.preferredSupplierId}:${rule.locationId}`;
+      const group = groups.get(key)
+        ?? { supplierId: rule.preferredSupplierId, locationId: rule.locationId, branchId, rules: [] };
+      group.rules.push(rule);
+      groups.set(key, group);
     }
 
     // PHASE 1 — ROWS ONLY. Every row lock the sweep needs is taken here, before
@@ -214,6 +252,8 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
     // rounds 3 and 4. It is invisible to a single-supplier fixture.
     type SupplierPlan = {
       supplierId: string;
+      locationId: string;
+      branchId: string;
       open: { id: string; total: string | null; poNumber: number } | null;
       lines: { itemId: string; qtyOrdered: number; uom: UnitOfMeasure; unitCost: number }[];
       added: number;
@@ -223,13 +263,21 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
     };
     const plans: SupplierPlan[] = [];
 
-    for (const [supplierId, group] of bySupplier) {
+    for (const { supplierId, locationId, branchId, rules: group } of groups.values()) {
       // The supplier id came from a reorder rule — verify it still resolves
       // under our RLS before drafting a PO against it (FK checks bypass RLS).
       const [supplier] = await tx.select().from(suppliers).where(eq(suppliers.id, supplierId));
       if (!supplier) continue;
 
-      // An open draft for this supplier+branch, if any. A chronically-low item
+      // POs received into this group's location. One that names none is
+      // received into the branch's Back of House, so it counts when that IS
+      // this location — which is what keeps a Back-of-House rule merging into
+      // the buyer's own hand-drafted PO, as it did before POs had a location.
+      const receivedHere = locationId === defaultBackOfHouse(branchId)
+        ? or(eq(purchaseOrders.locationId, locationId), isNull(purchaseOrders.locationId))
+        : eq(purchaseOrders.locationId, locationId);
+
+      // An open draft for this supplier+branch+location, if any. A chronically-low item
       // merges into it rather than stacking a fresh draft every cron run —
       // which means the merge must NOT silently drop a DIFFERENT low item that
       // triggered this run. Only items already lined on that draft are skipped;
@@ -241,7 +289,8 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
         .from(purchaseOrders)
         .where(and(
           eq(purchaseOrders.supplierId, supplierId),
-          eq(purchaseOrders.branchId, actor.branchId),
+          eq(purchaseOrders.branchId, branchId),
+          receivedHere,
           eq(purchaseOrders.status, "draft"),
         ))
         .orderBy(asc(purchaseOrders.poNumber))
@@ -267,7 +316,26 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
           if (Number.isFinite(amount) && amount >= 0) priorFromLines += amount;
         }
       }
-      const pending = group.filter((r) => !coveredItemIds.has(r.itemId));
+      // Already ON ORDER for this location: a `sent` PO, nothing delivered yet
+      // (#158). Only an open draft used to count, so a PO that had been sent
+      // left the rule free to draft the same purchase again on every sweep
+      // until the van arrived. `sent` only — see the docstring for why a
+      // part-delivered PO must not count. Read AFTER the draft lookup above on
+      // purpose: a draft being sent concurrently makes that `FOR UPDATE` wait
+      // for the send to commit, and this then sees it as sent. A plain read —
+      // it takes no lock, so THE RULE in ./locking.ts is intact.
+      const inbound = await tx.select({ itemId: purchaseOrderLines.itemId })
+        .from(purchaseOrderLines)
+        .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseOrderLines.poId))
+        .where(and(
+          eq(purchaseOrders.branchId, branchId),
+          receivedHere,
+          eq(purchaseOrders.status, "sent"),
+          inArray(purchaseOrderLines.itemId, group.map((r) => r.itemId)),
+        ));
+      const onOrderItemIds = new Set(inbound.map((l) => l.itemId));
+
+      const pending = group.filter((r) => !coveredItemIds.has(r.itemId) && !onOrderItemIds.has(r.itemId));
       if (pending.length === 0) continue;
 
       const groupItemIds = pending.map((r) => r.itemId);
@@ -303,7 +371,7 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
         return { itemId: r.itemId, qtyOrdered: Number(r.reorderQty), uom: itemById.get(r.itemId)?.baseUom ?? "each", unitCost: cost };
       });
 
-      plans.push({ supplierId, open: open ?? null, lines, added, priorFromLines });
+      plans.push({ supplierId, locationId, branchId, open: open ?? null, lines, added, priorFromLines });
     }
 
     // PHASE 2 — WRITES. From here on nothing waits on a row another transaction
@@ -312,7 +380,9 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
     // safe for `lockPoNumbering` and `recordAuditEvent` to take the key here.
     let draftsCreated = 0;
     for (const plan of plans) {
-      const { supplierId, open, lines, added, priorFromLines } = plan;
+      const { supplierId, locationId, branchId, open, lines, added, priorFromLines } = plan;
+      // Attributed to the branch the PO is for, which is the location's.
+      const poAudit = { ...auditCtx(actor), branchId };
       if (open) {
         // Merge: append the missing lines to the existing draft and bump its total.
         //
@@ -344,7 +414,7 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
             qtyReceived: "0",
           });
         }
-        await recordAuditEvent(auditCtx(actor), {
+        await recordAuditEvent(poAudit, {
           action: "po.updated",
           entityType: "purchase_order",
           entityId: open.id,
@@ -359,8 +429,9 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
 
         const [po] = await tx.insert(purchaseOrders).values({
           tenantId: actor.tenantId,
-          branchId: actor.branchId,
+          branchId,
           supplierId,
+          locationId,
           poNumber,
           status: "draft",
           total: money(added),
@@ -379,12 +450,12 @@ export async function checkReorder(actor: PurchasingActor): Promise<ReorderRun> 
           });
         }
 
-        await recordAuditEvent(auditCtx(actor), {
+        await recordAuditEvent(poAudit, {
           action: "po.created",
           entityType: "purchase_order",
           entityId: po.id,
           summary: `PO #${po.poNumber} drafted from reorder`,
-          metadata: { supplierId, lineCount: lines.length },
+          metadata: { supplierId, locationId, lineCount: lines.length },
           actorType: actor.actorType,
         }, tx);
         draftsCreated++;

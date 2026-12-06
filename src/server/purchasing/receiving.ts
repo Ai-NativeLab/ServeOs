@@ -6,7 +6,7 @@ import { requireCapability } from "@/server/verticals/registry";
 import type { UnitOfMeasure } from "@/server/catalog/uom";
 import { assertInventoryUom, dimensionOf, qty, roundQty, toBase, QTY_SCALE } from "@/server/inventory/uom";
 import { receiveStock, getOrCreateDefaultLocation } from "@/server/inventory/service";
-import { inventoryItems } from "@/server/inventory/schema";
+import { inventoryItems, storageLocations } from "@/server/inventory/schema";
 import { unitRate } from "./amounts";
 import { purchaseOrders, purchaseOrderLines, poReceipts, poReceiptLines } from "./schema";
 import type { PurchasingActor } from "./suppliers";
@@ -81,7 +81,21 @@ export async function postReceipt(
       throw new InvalidPoTransitionError(po.status as PoStatus, "partially_received");
     }
 
-    const location = await getOrCreateDefaultLocation(tx, actor.tenantId, po.branchId, "back_of_house");
+    // Where the stock lands (#158): the location the PO names, which for an
+    // auto-drafted PO is the shelf its reorder rule watches. Hardcoding Back of
+    // House here is what made a rule on any other location re-draft forever —
+    // its on-hand never rose. A PO that names none (every hand-drafted one)
+    // still goes to the branch's Back of House.
+    //
+    // The named location is used only while it belongs to the PO's own branch:
+    // `updateDraftPo` can move a draft to another branch, and stock must never
+    // be credited to a shelf in a branch the PO is not for.
+    const [named] = po.locationId
+      ? await tx.select().from(storageLocations).where(eq(storageLocations.id, po.locationId)).limit(1)
+      : [];
+    const location = named && named.branchId === po.branchId
+      ? named
+      : await getOrCreateDefaultLocation(tx, actor.tenantId, po.branchId, "back_of_house");
     const [receipt] = await tx.insert(poReceipts).values({
       tenantId: actor.tenantId,
       purchaseOrderId: poId,
