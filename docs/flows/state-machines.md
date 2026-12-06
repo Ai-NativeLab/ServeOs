@@ -132,7 +132,7 @@ stateDiagram-v2
     void --> [*]
 ```
 
-Confirming (or marking paid) activates the tenant's subscription on the invoice's plan.
+Confirming (or marking paid) activates the tenant's subscription on the invoice's plan for the invoice's term, and stamps the invoice with the period it bought (`period_start` / `period_end`). Platform MRR is the sum of `amount / term_months` over paid invoices whose period covers the day in question.
 
 ## 6. Subscription (`subscription_status`)
 
@@ -146,11 +146,42 @@ Confirming (or marking paid) activates the tenant's subscription on the invoice'
 | `suspended` | `active`, `canceled` |
 | `canceled` | — |
 
-What the running code actually does today:
-- Registration creates the subscription as `trialing` with a 14-day `trial_ends_at`.
-- `activateSubscriptionForPlan` (invoice confirmed / marked paid) and the admin "force active" action set `active` directly.
-- The admin "cancel subscription" action sets `canceled` directly.
-- Nothing calls `transition()` outside tests, and nothing sets `past_due` or `suspended` automatically (there is no trial-expiry or dunning job).
+Who moves it:
+
+- Registration creates the subscription as `trialing` with a 14-day `trial_ends_at` (on the Free plan; `startTrial()` can start a trial on any plan).
+- `activateSubscriptionForPlan` (invoice confirmed / marked paid) sets `active` for the invoice's term — 1, 3, 6 or 12 months (`src/shared/billing-terms.ts`). Renewing the same plan before the period ends appends the new term to the end of the current one.
+- The admin "force active" and "cancel subscription" actions set `active` / `canceled` directly.
+- The **subscription lifecycle job** (`src/server/subscription/lifecycle.ts`, run daily by `.github/workflows/billing-worker.yml` → `GET /api/billing/worker`) makes every automatic move, and makes it through `transition()`:
+
+| When | Move | Owner is told |
+|---|---|---|
+| trial on a paid plan, 3 days and 1 day before `trial_ends_at` | — | reminder email + in-app |
+| trial on a paid plan, `trial_ends_at` passed, not paid | `trialing → past_due` | "trial has ended" |
+| trial on the Free plan, `trial_ends_at` passed | `trialing → active` | nothing (there is nothing to pay) |
+| paid period, 7 days and 1 day before `current_period_end` | — | renewal reminder |
+| paid period ended, no renewal paid | `active → past_due` | "payment overdue" |
+| `past_due` for 7 days (`PAST_DUE_GRACE_DAYS`) | `past_due → suspended` | "plan paused" |
+
+### What a tenant is entitled to (the business rule)
+
+Decided in one place, `getEffectivePlan()` in `src/server/entitlements`, **from the dates at read time** — so it holds on the end date even if the job runs late:
+
+| Subscription | Entitled to |
+|---|---|
+| `trialing`, trial not ended | the plan being trialled |
+| `active`, period running (or no period: an admin-forced subscription) | the subscribed plan |
+| `active` / `past_due`, period ended less than 7 days ago | the subscribed plan (grace for a customer who has paid before) |
+| trial ended unpaid; `past_due` past the grace period; `suspended`; `canceled` | **the Free plan's limits and features** |
+
+An expired tenant is never switched off. Its storefront, POS and dashboard keep working, existing branches, products, staff and orders are untouched, and it can pay from Settings → Billing at any time (which returns it to `active`). What it loses is everything above the Free plan: it cannot add branches, products or staff beyond the Free limits, WhatsApp ordering stops answering, and advanced reporting is locked. `custom_theme` and `custom_domain` are not gated by this rule (those features are built elsewhere).
+
+### Monthly usage caps (orders, WhatsApp messages)
+
+`checkUsage()` / `getUsage()` in `src/server/entitlements`. Each cap has a **10% grace band** (`USAGE_GRACE_PERCENT`): `ok` → `warning` at 80% → `grace` at 100% → `exceeded` at 110%. The owner gets one in-app alert and one email at each of the three levels, and the dashboard shows an upgrade prompt on every page from 80%.
+
+- **Orders.** A shopper's order is never refused because of the merchant's plan: `placeOrder` meters and never checks. The consequence is the merchant's. Beyond the grace band the merchant cannot add products, branches or staff until the month rolls over or the plan is upgraded; taking, viewing and fulfilling orders is unaffected.
+- **WhatsApp messages.** Counted per message sent. Beyond the grace band, order-status messages are skipped (`skip_reason = plan_message_limit`) and a NEW conversation is answered with a single link to the storefront instead of the ordering bot. A conversation already in progress is always finished, so no order is refused mid-checkout.
+- **Staff.** A hard limit, checked when a staff member is created (active, non-owner users).
 
 ## 7. Tenant and onboarding application (`tenant_status`, `application_status`)
 
