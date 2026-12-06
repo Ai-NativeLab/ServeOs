@@ -24,7 +24,7 @@ The catalogs below are **generated from source** (route files and their exported
 | **POS device** | `Authorization: Bearer <deviceToken>` (64 hex chars, from pairing) | `requirePosDevice` (`src/server/pos/require-device.ts`) | POS routes that act as the terminal |
 | **POS device + cashier** | The device bearer **plus** `X-POS-Cashier: <cashierToken>` (12-hour cashier session, stored hashed in `pos_cashier_sessions`). Optional `X-POS-App-Version` goes into the audit fingerprint. | `requirePosCashier` (`src/server/pos/require-cashier.ts`) | POS routes that act for a human |
 | **Status token** | Path segment `/api/orders/[token]/…` plus the tenant slug (`x-tenant-slug` header set by the proxy, or `?slug=`) | `getOrderByToken` / `cancelOrderByToken` | Customer order tracking |
-| **Cron secret** | `Authorization: Bearer $CRON_SECRET` | inline check | `GET /api/notifications/worker` (Vercel Cron) |
+| **Cron secret** | `Authorization: Bearer $CRON_SECRET` | inline check | `GET /api/notifications/worker` (GitHub scheduled workflow) |
 | **Webhook signatures** | Resend: `svix-id` / `svix-timestamp` / `svix-signature` over the raw body. Meta: `x-hub-signature-256` HMAC over the raw body; `GET` handshake checks `hub.verify_token` against `WHATSAPP_VERIFY_TOKEN`. | `parseResendWebhook`, `ingestWebhook` | `/api/notifications/webhook/resend`, `/api/whatsapp/webhook` |
 | **Public** | none | — | `/api/health`, `/api/menu`, `/api/delivery-areas`, `/api/pos/v1/pair`, `/api/pos/v1/login`, `/api/demo/login` |
 
@@ -129,7 +129,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | POST | `/api/media-upload` | Staff session | — | Multipart image upload to the Supabase Storage `media` bucket (max 5 MB) |
 | GET | `/api/menu` | Public | — | Published menu for `slug` (optional `branch`) |
 | POST | `/api/notifications/webhook/[provider]` | Resend (Svix) signature | — | Email delivery events; only `resend` is accepted |
-| GET | `/api/notifications/worker` | Cron secret | — | Drains the notification outbox and WhatsApp status queue (Vercel Cron) |
+| GET | `/api/notifications/worker` | Cron secret | — | Drains the notification outbox and WhatsApp status queue (GitHub scheduled workflow, every 5 min) |
 | POST | `/api/orders/[token]/cancel` | Public | — | Customer cancels an order by status token |
 | GET | `/api/orders/[token]/status` | Public | — | Order status by status token |
 | POST | `/api/orders` | Public | — | Storefront checkout (`placeOrder`); attaches the signed-in customer if any |

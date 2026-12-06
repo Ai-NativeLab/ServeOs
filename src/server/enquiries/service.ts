@@ -30,8 +30,8 @@ function escapeHtml(value: string): string {
  * on the row and never thrown at the visitor.
  *
  * Sends directly rather than through notify(): that path requires a tenant (a
- * prospect has none) and its worker is drained by a once-daily cron, which
- * would leave a sales lead sitting unsent for up to 24 hours.
+ * prospect has none), and its outbox is drained on a schedule (every five
+ * minutes at best), where a sales lead should leave at once.
  */
 export async function createEnquiry(
   input: NewEnquiry,

@@ -7,7 +7,8 @@ Where things live, and the patterns the existing code follows.
 ```text
 ServeOs/
 ├── .github/workflows/   # ci, deploy-watch, vercel-deploy, db-backup, db-restore-drill,
-│                        # demo-reset, inventory-backfill, reorder-check, pos-release
+│                        # demo-reset, inventory-backfill, reorder-check, pos-release,
+│                        # fiscal-worker, notifications-worker
 ├── apps/pos/            # Electron POS (Vite + React renderer, electron/ main process, electron/_offline/ SQLite store)
 ├── docs/                # this documentation, ROADMAP.md, PRDs, references/, per-agent specs
 ├── drizzle/             # 46 SQL migrations + meta/ (journal and snapshots)
@@ -57,7 +58,7 @@ ServeOs/
 | `subscription` | plans (seed), subscriptions |
 | `tenancy` | tenants, tenant settings, host resolution, PWA manifest |
 | `verticals` | vertical descriptors and capabilities |
-| `whatsapp` | Cloud API provider, webhook ingest, conversation reducer/runner, handoff, status updates |
+| `whatsapp` | Cloud API provider, Embedded Signup linking and token store, webhook ingest, conversation reducer/runner, handoff, status updates and templates |
 
 ### Module anatomy
 

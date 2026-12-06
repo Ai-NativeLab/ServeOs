@@ -66,7 +66,7 @@ Query: `trade`. Starts a session in the matching `demo-<trade>` tenant without c
 ## Background & webhooks
 
 ### GET /api/notifications/worker — cron secret
-`Authorization: Bearer $CRON_SECRET` (401 otherwise). Drains the email outbox and the WhatsApp order-status queue: `{ email, whatsapp }`. Scheduled in `vercel.json` (`0 3 * * *`).
+`Authorization: Bearer $CRON_SECRET` (401 otherwise). Drains the email outbox and the WhatsApp order-status queue: `{ email, whatsapp }`. The two drains are independent; if one throws, its entry is `{ error: "drain failed" }` and the response is 500. Safe to call repeatedly and concurrently. Called every five minutes by `.github/workflows/notifications-worker.yml` (repo variable `NOTIFICATIONS_WORKER_URL`, secret `CRON_SECRET`); there is no Vercel cron entry for it. See [whatsapp-connect](../references/whatsapp-connect.md).
 
 ### POST /api/notifications/webhook/[provider] — signature
 Only `provider = resend`. Verifies the Svix signature over the raw body with `RESEND_WEBHOOK_SECRET` (503 if unset, 400 on a bad signature) and records the delivery event in `email_events`. Duplicates and untracked event types return 200 so the provider stops retrying.
