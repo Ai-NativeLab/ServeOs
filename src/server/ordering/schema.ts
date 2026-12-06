@@ -11,7 +11,8 @@ export const paymentStatusEnum = pgEnum("payment_status", ["unpaid", "pending_ve
 /** P3: pharmacist review is a SEPARATE axis from order_status (decision R2) —
  *  it gates pending -> confirmed without adding a status every vertical sees. */
 export const rxReviewStatusEnum = pgEnum("rx_review_status", ["not_required", "pending", "approved", "rejected"]);
-export const paymentMethodEnum = pgEnum("payment_method", ["cash", "instapay", "vodafone_cash", "mobile_wallet"]);
+export const paymentMethodEnum = pgEnum("payment_method", ["cash", "instapay", "vodafone_cash", "mobile_wallet", "bank"]);
+export type OrderPaymentMethod = (typeof paymentMethodEnum.enumValues)[number];
 
 export type OrderStatus = (typeof orderStatusEnum.enumValues)[number];
 export type FulfillmentType = (typeof fulfillmentTypeEnum.enumValues)[number];
@@ -27,7 +28,16 @@ export const orders = pgTable("orders", {
   paymentStatus: paymentStatusEnum("payment_status").notNull().default("unpaid"),
   paymentMethod: paymentMethodEnum("payment_method").notNull().default("cash"),
   paymentReference: text("payment_reference"),
+  /** Legacy and unused: a free-text URL the checkout never actually populated.
+   *  Receipts are private objects now — see `paymentProofPath`. */
   paymentProofUrl: text("payment_proof_url"),
+  /**
+   * The shopper's payment receipt: an object path inside the PRIVATE
+   * `payment-proofs` bucket, copied from the `payment_proof_uploads` row this
+   * order claimed. Never a URL — staff are given a short-lived signed one at
+   * view time (`signedProofUrl`), behind the payments permission.
+   */
+  paymentProofPath: text("payment_proof_path"),
   paymentProviderRef: text("payment_provider_ref"),
   customerName: text("customer_name").notNull(),
   customerPhone: text("customer_phone").notNull(),

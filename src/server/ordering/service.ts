@@ -17,9 +17,9 @@ import { InvalidVariantError } from "@/server/catalog/errors";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodEnabled } from "@/server/payments/offline/methods";
 import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
-import { sanitizeHttpUrl } from "@/lib/safe-url";
+import { findClaimableProof, markProofAttached } from "@/server/payments/offline/proof-upload";
 import { assertFinite } from "@/shared/errors";
-import { orders, orderItems, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus } from "./schema";
+import { orders, orderItems, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
 import { canTransition } from "./state-machine";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
 // below refuses before totals/inserts (better errors, no wasted work), and the
@@ -105,9 +105,17 @@ export type PlaceOrderInput = {
   scheduledFor?: string;
   lines: PlaceOrderLine[];
   now?: Date;
-  paymentMethod?: "cash" | "instapay" | "vodafone_cash" | "mobile_wallet";
+  paymentMethod?: OrderPaymentMethod;
   paymentReference?: string;
-  paymentProofUrl?: string;
+  /**
+   * The id `/api/payment-proof` returned for the receipt this shopper just
+   * uploaded. An id, never a path or URL: the order can only ever point at an
+   * object the upload endpoint itself stored for THIS store — which is what
+   * the old free-text `paymentProofUrl` (and its `sanitizeProofUrl` check)
+   * could only approximate. Unknown, foreign, stale or already-used ids are
+   * ignored; the receipt is informational, never authoritative.
+   */
+  paymentProofId?: string;
   channel?: "web" | "pos" | "whatsapp";
   cashierUserId?: string;
   /** Server-resolved from the customer session — NEVER accepted from a client body. */
@@ -176,13 +184,6 @@ export function money(n: number): string {
   return (Math.round(n * 100) / 100).toFixed(2);
 }
 
-/** Only http(s) URLs are safe to persist/render as an href — a customer-supplied
- * `javascript:`/`data:` proof URL would be stored XSS the first time a merchant
- * clicks "View screenshot" in the payments queue. Anything else is dropped (stored
- * as null) rather than trusted; the reference/screenshot are informational only
- * per the manual-payments spec, never authoritative. */
-const sanitizeProofUrl = sanitizeHttpUrl;
-
 /**
  * The same deliberately-loose test `@/app/subscribe/enquiry-input` uses, and
  * loose for the same stated reason: it validates just enough to keep the mail
@@ -218,13 +219,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const paymentMethod = input.paymentMethod ?? "cash";
   let paymentStatus: "unpaid" | "pending_verification" = "unpaid";
   let paymentReference: string | null = null;
-  let paymentProofUrl: string | null = null;
   if (paymentMethod !== "cash") {
     if (!(await isMethodEnabled(tenantId, paymentMethod))) throw new PaymentMethodNotEnabledError(paymentMethod);
     if (!input.paymentReference?.trim()) throw new InvalidProofError();
     paymentStatus = "pending_verification";
     paymentReference = input.paymentReference.trim();
-    paymentProofUrl = sanitizeProofUrl(input.paymentProofUrl);
   }
 
   await requireFeature(tenantId, "online_ordering");
@@ -595,6 +594,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       }
     }
 
+    // The shopper's payment receipt, claimed by id inside this transaction
+    // (row-locked, so two orders cannot share one). Offline methods only.
+    const proof = paymentMethod !== "cash" ? await findClaimableProof(tx, input.paymentProofId, now) : null;
+
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
       fulfillmentType: input.fulfillmentType, status: "pending",
@@ -602,7 +605,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       paymentMethod,
       paymentStatus,
       paymentReference,
-      paymentProofUrl,
+      paymentProofPath: proof?.path ?? null,
       channel: input.channel ?? "web",
       cashierUserId: input.cashierUserId ?? null,
       customerId: input.customerId ?? null,
@@ -626,6 +629,23 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // flush this event — see the `replay` field's doc comment.
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
     }).returning();
+
+    // Bind the receipt to this order, and record that in the audit trail. This
+    // is the ONLY audit row a receipt produces — the anonymous upload itself
+    // writes none (see payments/offline/proof-upload.ts).
+    if (proof) {
+      await markProofAttached(tx, proof.id, order.id, now);
+      await recordAuditEvent(
+        { tenantId, branchId: input.branchId, actorUserId: null, fingerprint: input.audit?.fingerprint ?? emptyFingerprint() },
+        {
+          action: "payment.proof_attached", entityType: "order", entityId: order.id,
+          summary: `Payment receipt attached to order #${orderNumber}`,
+          metadata: { proofId: proof.id, contentType: proof.contentType, sizeBytes: proof.sizeBytes },
+          actorType: "customer",
+        },
+        tx,
+      );
+    }
 
     // Bind the script to the order it cleared for — the review decision then
     // moves this exact order's gate, never a later unrelated one.

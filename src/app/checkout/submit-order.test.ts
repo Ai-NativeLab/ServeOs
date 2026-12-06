@@ -126,3 +126,93 @@ describe("submitCheckoutOrder passes the upload's error code on", () => {
     expect(out).toEqual({ kind: "upload_failed", error: "File is too large (max 8 MB)", code: "rx_too_large" });
   });
 });
+
+describe("submitCheckoutOrder with a payment receipt (R4)", () => {
+  const receipt = () => new File([new Uint8Array([0xff, 0xd8, 0xff]) as BlobPart], "receipt.jpg", { type: "image/jpeg" });
+  const ID = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a";
+  const OLD = "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b";
+
+  it("uploads the screenshot first and sends its id — never a URL — with the order", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(json(200, { id: ID }))
+      .mockResolvedValueOnce(json(201, { statusToken: "tok", orderNumber: 7 }));
+
+    const out = await submitCheckoutOrder({
+      rxFile: null, rxUploadedId: null, proofFile: receipt(), proofUploadedId: null,
+      body: { ...orderBody, paymentMethod: "vodafone_cash", paymentReference: "VC-1" },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(fetchImpl.mock.calls[0][0]).toBe("/api/payment-proof");
+    const form = fetchImpl.mock.calls[0][1].body as FormData;
+    expect(form.get("file")).toBeInstanceOf(File);
+    expect(form.get("replaces")).toBeNull();
+    expect(orderPost(fetchImpl).paymentProofId).toBe(ID);
+    expect(orderPost(fetchImpl)).not.toHaveProperty("paymentProofUrl");
+    expect(out).toMatchObject({ kind: "response", ok: true, paymentProofId: ID });
+  });
+
+  it("reuses a screenshot uploaded on an earlier attempt instead of uploading it again", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(json(201, { statusToken: "tok" }));
+    await submitCheckoutOrder({
+      rxFile: null, rxUploadedId: null, proofFile: receipt(), proofUploadedId: ID,
+      body: orderBody, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(orderPost(fetchImpl).paymentProofId).toBe(ID);
+  });
+
+  it("tells the server which earlier upload a new screenshot replaces", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(json(200, { id: ID }))
+      .mockResolvedValueOnce(json(201, { statusToken: "tok" }));
+    await submitCheckoutOrder({
+      rxFile: null, rxUploadedId: null, proofFile: receipt(), proofUploadedId: null, proofReplacesId: OLD,
+      body: orderBody, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect((fetchImpl.mock.calls[0][1].body as FormData).get("replaces")).toBe(OLD);
+    expect(orderPost(fetchImpl).paymentProofId).toBe(ID);
+  });
+
+  it("stops before the order when the screenshot is refused, with the server's reason and code", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(json(415, { error: "Please upload a JPG, PNG or WebP image.", code: "unsupported_type" }));
+    const out = await submitCheckoutOrder({
+      rxFile: null, rxUploadedId: null, proofFile: receipt(), proofUploadedId: null,
+      body: orderBody, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ kind: "proof_upload_failed", error: "Please upload a JPG, PNG or WebP image.", code: "unsupported_type" });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  // The platform answers an oversize request itself, with a body that is not
+  // our JSON: the form must still get a failure it can put words to.
+  it("treats a non-JSON refusal (a platform 413) as a failed upload, not a crash", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(new Response("Request Entity Too Large", { status: 413 }));
+    const out = await submitCheckoutOrder({
+      rxFile: null, rxUploadedId: null, proofFile: receipt(), proofUploadedId: null,
+      body: orderBody, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ kind: "proof_upload_failed", error: null, code: "too_large" });
+  });
+
+  it("sends no receipt field at all when the customer attached none", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(json(201, { statusToken: "tok" }));
+    await submitCheckoutOrder({ rxFile: null, rxUploadedId: null, body: orderBody, fetchImpl: fetchImpl as unknown as typeof fetch });
+    expect(orderPost(fetchImpl)).not.toHaveProperty("paymentProofId");
+  });
+
+  it("uploads a prescription and a receipt in the same submit", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(json(201, { id: "rx-1" }))
+      .mockResolvedValueOnce(json(200, { id: ID }))
+      .mockResolvedValueOnce(json(201, { statusToken: "tok" }));
+    await submitCheckoutOrder({
+      rxFile: new File(["%PDF"], "script.pdf", { type: "application/pdf" }), rxUploadedId: null,
+      proofFile: receipt(), proofUploadedId: null,
+      body: orderBody, fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    const sent = orderPost(fetchImpl);
+    expect(sent.prescriptionId).toBe("rx-1");
+    expect(sent.paymentProofId).toBe(ID);
+  });
+});

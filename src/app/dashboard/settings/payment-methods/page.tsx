@@ -1,10 +1,12 @@
 import { requireFulfillmentPermission } from "../fulfillment-permission";
 import { listOfflineMethods } from "@/server/payments/offline/methods";
-import { validatePayToDetail, getPayToDetailHint } from "@/server/payments/offline/validation";
+import { isMethodConfigValid, getPayToDetailHint } from "@/server/payments/offline/validation";
 import type { OfflineMethodType } from "@/server/payments/offline/types";
 import { getTenantById } from "@/server/tenancy";
 import { saveOfflineMethodAction, deleteOfflineMethodAction } from "./actions";
-import { ORDER_METHOD_TYPES } from "./method-types";
+import { ORDER_METHOD_TYPES, ORDER_METHOD_LABELS, type OrderMethodType } from "./method-types";
+import { AddMethodFields } from "./AddMethodFields";
+import { BankFields } from "./BankFields";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -14,14 +16,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-const METHOD_LABELS: Record<(typeof ORDER_METHOD_TYPES)[number], string> = {
-  instapay: "InstaPay",
-  vodafone_cash: "Vodafone Cash",
-  mobile_wallet: "Mobile Wallet",
-};
-
-const selectClass =
-  "h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const METHOD_LABELS = ORDER_METHOD_LABELS;
 
 export default async function PaymentMethodsSettingsPage() {
   const ctx = await requireFulfillmentPermission();
@@ -43,13 +38,13 @@ export default async function PaymentMethodsSettingsPage() {
         <div className="mb-6">
           <EmptyState
             title="No payment methods yet"
-            description="Add a Vodafone Cash, InstaPay, or mobile wallet method below so customers can pay offline at checkout."
+            description="Add a Vodafone Cash, InstaPay, mobile wallet or bank transfer method below so customers can pay offline at checkout."
           />
         </div>
       ) : (
         <div className="grid gap-4 mb-6 max-w-2xl">
           {methods.map((m) => {
-            const isValid = validatePayToDetail(m.type as OfflineMethodType, m.payToDetail, country);
+            const isValid = isMethodConfigValid(m, country);
             const hint = getPayToDetailHint(m.type as OfflineMethodType, country);
             return (
               <Card key={m.id} className="p-5">
@@ -58,7 +53,7 @@ export default async function PaymentMethodsSettingsPage() {
                   <input type="hidden" name="type" value={m.type} />
                   <div className="flex items-center justify-between gap-4">
                     <span className="eyebrow text-primary">
-                      {METHOD_LABELS[m.type as (typeof ORDER_METHOD_TYPES)[number]] ?? m.type}
+                      {METHOD_LABELS[m.type as OrderMethodType] ?? m.type}
                     </span>
                     <ConfirmActionButton
                       action={deleteOfflineMethodAction.bind(null, m.id)}
@@ -72,27 +67,37 @@ export default async function PaymentMethodsSettingsPage() {
                   </div>
                   {!isValid && (
                     <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
-                      ⚠️ Current payment detail does not match the required format for {METHOD_LABELS[m.type as (typeof ORDER_METHOD_TYPES)[number]] ?? m.type}. Please update it ({hint}).
+                      ⚠️ Current payment detail does not match the required format for {METHOD_LABELS[m.type as OrderMethodType] ?? m.type}. Please update it ({hint}).
                     </div>
                   )}
-                  <div className="grid md:grid-cols-2 gap-3">
-                    <div className="grid gap-1.5">
-                      <Label htmlFor={`label-${m.id}`}>Label</Label>
-                      <Input id={`label-${m.id}`} name="label" defaultValue={m.label} required />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <div className="flex items-center justify-between">
-                        <Label htmlFor={`payToDetail-${m.id}`}>Pay-to detail</Label>
-                        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+                  {m.type === "bank" ? (
+                    <>
+                      <div className="grid gap-1.5 max-w-sm">
+                        <Label htmlFor={`label-${m.id}`}>Label</Label>
+                        <Input id={`label-${m.id}`} name="label" defaultValue={m.label} required />
                       </div>
-                      <Input
-                        id={`payToDetail-${m.id}`}
-                        name="payToDetail"
-                        defaultValue={m.payToDetail ?? ""}
-                        placeholder={hint || "Phone number / IBAN / address"}
-                      />
+                      <BankFields idPrefix={m.id} hint={hint} bankName={m.bankName} accountHolder={m.accountHolder} accountNumber={m.payToDetail} />
+                    </>
+                  ) : (
+                    <div className="grid md:grid-cols-2 gap-3">
+                      <div className="grid gap-1.5">
+                        <Label htmlFor={`label-${m.id}`}>Label</Label>
+                        <Input id={`label-${m.id}`} name="label" defaultValue={m.label} required />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor={`payToDetail-${m.id}`}>Pay-to detail</Label>
+                          {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+                        </div>
+                        <Input
+                          id={`payToDetail-${m.id}`}
+                          name="payToDetail"
+                          defaultValue={m.payToDetail ?? ""}
+                          placeholder={hint || "Phone number / IBAN / address"}
+                        />
+                      </div>
                     </div>
-                  </div>
+                  )}
                   <label className="flex items-center gap-2 text-sm">
                     <input
                       type="checkbox"
@@ -116,26 +121,9 @@ export default async function PaymentMethodsSettingsPage() {
       <Card className="p-5 max-w-2xl">
         <h2 className="eyebrow text-primary mb-3">Add payment method</h2>
         <ToastForm action={saveOfflineMethodAction} successMessage="Payment method added" className="grid gap-3">
-          <div className="grid md:grid-cols-2 gap-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="type">Type</Label>
-              <select id="type" name="type" defaultValue={ORDER_METHOD_TYPES[0]} className={selectClass}>
-                {ORDER_METHOD_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {METHOD_LABELS[t]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="label">Label</Label>
-              <Input id="label" name="label" required placeholder="e.g. Vodafone Cash" />
-            </div>
-          </div>
-          <div className="grid gap-1.5 max-w-sm">
-            <Label htmlFor="payToDetail">Pay-to detail</Label>
-            <Input id="payToDetail" name="payToDetail" placeholder="Phone number / IBAN / address" />
-          </div>
+          <AddMethodFields
+            hints={Object.fromEntries(ORDER_METHOD_TYPES.map((t) => [t, getPayToDetailHint(t, country)])) as Record<OrderMethodType, string>}
+          />
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="enabled" value="true" defaultChecked className="size-4 accent-(--color-primary)" />
             Show at checkout

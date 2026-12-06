@@ -23,6 +23,13 @@ Console work only a human can do. Do it top to bottom; repo-side automation
 
 - [ ] Storage → create bucket `media`, **public** (mirrors prod; media-upload
       route writes to it).
+- [ ] Storage → create bucket `payment-proofs`, **private** (customers'
+      payment receipts — personal data, never public). File size limit 4 MB,
+      allowed MIME types `image/jpeg`, `image/png`, `image/webp`. The upload
+      code also creates this bucket itself the first time it finds it missing,
+      but that path has only been exercised against a stand-in for the storage
+      API — create it by hand so a first real upload does not depend on it.
+      Do the same in the **prod** project.
 - [ ] Note the project ref (`<QA_REF>`) and the service_role key
       (Settings → API).
 

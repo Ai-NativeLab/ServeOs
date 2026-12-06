@@ -110,3 +110,30 @@ describe("/api/orders refusals carry a code the storefront can translate", () =>
     expect((await res.json()).code).toBe("invalid_request");
   });
 });
+
+describe("/api/orders offline payment fields (R4)", () => {
+  it("places a bank transfer as bank, not as cash", async () => {
+    await POST(req({ paymentMethod: "bank", paymentReference: "TRX-1" }));
+    const sent = placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>;
+    expect(sent.paymentMethod).toBe("bank");
+  });
+
+  it("still falls back to cash for a method that does not exist", async () => {
+    await POST(req({ paymentMethod: "bitcoin" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentMethod).toBe("cash");
+  });
+
+  it("hands the uploaded receipt's id to placeOrder, and never a URL", async () => {
+    const id = "0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a";
+    await POST(req({ paymentMethod: "instapay", paymentReference: "R", paymentProofId: id, paymentProofUrl: "https://x.test/r.jpg" }));
+    const sent = placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>;
+    expect(sent.paymentProofId).toBe(id);
+    // The old free-text URL field is gone: a client cannot point an order at an address of its choosing.
+    expect(sent).not.toHaveProperty("paymentProofUrl");
+  });
+
+  it("drops a receipt id that is not a UUID rather than passing it on", async () => {
+    await POST(req({ paymentMethod: "instapay", paymentReference: "R", paymentProofId: "nope" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentProofId).toBeUndefined();
+  });
+});

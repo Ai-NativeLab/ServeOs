@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
+import { prepareReceiptImage } from "./receipt-image";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -31,7 +32,15 @@ function loadCustomer(): SavedCustomer {
   }
 }
 
-export type OfflineMethodOption = { type: string; label: string; payToDetail: string | null };
+export type OfflineMethodOption = {
+  type: string;
+  label: string;
+  /** The number / address to pay to; for a bank transfer, the account number or IBAN. */
+  payToDetail: string | null;
+  /** Bank transfer only. */
+  bankName?: string | null;
+  accountHolder?: string | null;
+};
 
 export function CheckoutForm({
   slug, branchId, branchName, pricing, currency, openNow, slots, methods,
@@ -40,6 +49,7 @@ export function CheckoutForm({
   fiscalEnabled = false,
   customer = null,
   initialCart,
+  initialPayMethod = "cash",
   rxProductIds = [],
 }: {
   slug: string;
@@ -63,6 +73,8 @@ export function CheckoutForm({
    *  form (see the sync effect below). Passing it from the server is impossible
    *  — the cart lives in the browser. */
   initialCart?: Cart;
+  /** Test seam only: the payment method is otherwise chosen in the form. */
+  initialPayMethod?: string;
   /** Server-authoritative prescription-only product ids (#185): a cart line
    *  persisted before `requiresPrescription` existed carries no flag, so the
    *  line alone cannot be trusted to decide whether the upload field renders. */
@@ -81,8 +93,27 @@ export function CheckoutForm({
   const [address, setAddress] = useState(initialAddress);
   const [email, setEmail] = useState(initialEmail);
   const [notes, setNotes] = useState("");
-  const [payMethod, setPayMethod] = useState<string>("cash");
+  const [payMethod, setPayMethod] = useState<string>(initialPayMethod);
   const [payRef, setPayRef] = useState("");
+  // Payment receipt (optional): the prepared file, its preview, and the id an
+  // earlier submit already uploaded it under — so a retry does not upload it
+  // twice. `proofReplacesId` is an upload the shopper has since swapped out;
+  // the next upload names it so the server can delete the orphaned file.
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [proofPreview, setProofPreview] = useState<string | null>(null);
+  const [proofUploadedId, setProofUploadedId] = useState<string | null>(null);
+  const [proofReplacesId, setProofReplacesId] = useState<string | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
+  const [proofPreparing, setProofPreparing] = useState(false);
+
+  /** Drops the attached receipt; an already-uploaded one becomes "replaced". */
+  function clearProof() {
+    setProofFile(null);
+    setProofPreview(null);
+    setProofReplacesId((prev) => proofUploadedId ?? prev);
+    setProofUploadedId(null);
+    setProofError(null);
+  }
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -181,6 +212,10 @@ export function CheckoutForm({
       const outcome = await submitCheckoutOrder({
         rxFile: hasRxLine ? rxFile : null,
         rxUploadedId,
+        // Only an offline method has a receipt; cash on delivery sends none.
+        proofFile: selectedMethod ? proofFile : null,
+        proofUploadedId: selectedMethod ? proofUploadedId : null,
+        proofReplacesId,
         body: {
           slug, branchId, fulfillmentType: fulfillment,
           // The language this order was placed in: the server answers refusals
@@ -206,8 +241,20 @@ export function CheckoutForm({
         setSubmitting(false);
         return;
       }
+      if (outcome.kind === "proof_upload_failed") {
+        // The upload route answers in the shopper's language already; a
+        // refusal that never reached it (the platform's own size limit) is
+        // worded here by its code.
+        setProofError(outcome.error ?? t(outcome.code === "too_large" ? "checkout.proofTooLarge" : "checkout.proofUploadFailed"));
+        setSubmitting(false);
+        return;
+      }
       // Remember a fresh upload so a retry after a non-Rx refusal reuses it.
       if (outcome.prescriptionId) setRxUploadedId(outcome.prescriptionId);
+      if (outcome.paymentProofId) {
+        setProofUploadedId(outcome.paymentProofId);
+        setProofReplacesId(null);
+      }
       const { data } = outcome;
       if (!outcome.ok) {
         if (data.code === "out_of_stock") {
@@ -541,6 +588,8 @@ export function CheckoutForm({
             onChange={(e) => {
               setPayMethod(e.target.value);
               setPayRef("");
+              // A receipt belongs to one transfer: changing the method drops it.
+              clearProof();
             }}
             className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
           >
@@ -552,6 +601,26 @@ export function CheckoutForm({
         </div>
         {selectedMethod && (
           <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
+            {selectedMethod.type === "bank" ? (
+              // A bank transfer is three facts, each on its own labelled line so
+              // the shopper can copy them one at a time into their banking app.
+              <div className="text-ink">
+                <p>{t("checkout.bankTransferTo")}</p>
+                <dl className="mt-2 space-y-1.5">
+                  {[
+                    { label: t("checkout.bankName"), value: selectedMethod.bankName },
+                    { label: t("checkout.bankAccountHolder"), value: selectedMethod.accountHolder },
+                    // Latin letters and digits: always left-to-right, even on an Arabic page.
+                    { label: t("checkout.bankAccountNumber"), value: selectedMethod.payToDetail, ltr: true },
+                  ].map((row) => row.value && (
+                    <div key={row.label} className="flex flex-wrap items-baseline justify-between gap-x-3">
+                      <dt className="text-xs text-muted-foreground">{row.label}</dt>
+                      <dd dir={row.ltr ? "ltr" : undefined} className="select-all break-all font-semibold">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            ) : (
             <p className="text-ink">
               {selectedMethod.payToDetail ? (
                 // The sentence comes from the dictionary; the pay-to detail keeps
@@ -564,6 +633,7 @@ export function CheckoutForm({
                 t("checkout.enterReferenceBelow")
               )}
             </p>
+            )}
             <Input
               value={payRef}
               onChange={(e) => setPayRef(e.target.value)}
@@ -571,6 +641,74 @@ export function CheckoutForm({
               aria-invalid={missingPaymentRef}
               className="mt-2"
             />
+
+            {/* The receipt, beside the reference. Optional: the reference alone
+                still places the order, the screenshot is what lets the merchant
+                confirm it without opening their banking app. */}
+            <div className="mt-3">
+              <Label htmlFor="co-proof" className="text-sm font-medium text-ink">{t("checkout.proofLabel")}</Label>
+              <p className="mt-1 text-xs text-muted-foreground">{t("checkout.proofHelp")}</p>
+              <input
+                id="co-proof"
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                onChange={(e) => {
+                  setProofError(null);
+                  const f = e.target.files?.[0];
+                  e.target.value = ""; // picking the same file again must fire onChange
+                  if (!f) return;
+                  if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+                    setProofError(t("checkout.proofBadType"));
+                    return;
+                  }
+                  // Always decoded, scaled to fit and re-encoded as JPEG in the
+                  // browser: a phone photo is larger than the platform will
+                  // accept, and re-encoding drops its EXIF (location) data.
+                  setProofPreparing(true);
+                  void prepareReceiptImage(f).then((prepared) => {
+                    setProofPreparing(false);
+                    if (!prepared.ok) {
+                      setProofError(t(prepared.reason === "too_large" ? "checkout.proofTooLarge" : "checkout.proofBadType"));
+                      return;
+                    }
+                    clearProof();
+                    setProofFile(prepared.file);
+                    setProofPreview(URL.createObjectURL(prepared.file));
+                  });
+                }}
+              />
+              {proofFile ? (
+                <div className="mt-2 flex items-center justify-between gap-3 rounded-xl border border-border bg-card p-2.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    {proofPreview && (
+                      // eslint-disable-next-line @next/next/no-img-element -- a local object URL
+                      <img src={proofPreview} alt={t("checkout.proofPreviewAlt")} className="size-12 flex-none rounded-lg object-cover" />
+                    )}
+                    <div className="min-w-0">
+                      <p dir="ltr" className="truncate text-start text-xs font-medium text-ink">{proofFile.name}</p>
+                      <p className="text-[11px] text-muted-foreground">{t("checkout.fileSizeMb", { size: (proofFile.size / 1024 / 1024).toFixed(2) })}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearProof}
+                    className="flex-none text-xs font-medium text-destructive hover:underline"
+                  >
+                    {t("common.remove")}
+                  </button>
+                </div>
+              ) : (
+                <label
+                  htmlFor="co-proof"
+                  className="mt-2 flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card px-3 py-2.5 text-xs font-semibold text-ink transition-colors hover:border-primary-ink/50"
+                >
+                  <span aria-hidden>📎</span>
+                  {proofPreparing ? t("checkout.proofPreparing") : t("checkout.proofChoose")}
+                </label>
+              )}
+              {proofError && <p role="alert" className="mt-1.5 text-xs text-destructive">{proofError}</p>}
+            </div>
           </div>
         )}
       </div>
@@ -579,7 +717,7 @@ export function CheckoutForm({
 
       <Button
         onClick={submit}
-        disabled={submitting || !name || !phone || minShortfall > 0 || missingPaymentRef}
+        disabled={submitting || proofPreparing || !name || !phone || minShortfall > 0 || missingPaymentRef}
         className="card-lift w-full rounded-full py-6 text-base transition-all active:scale-[0.98]"
       >
         {submitting

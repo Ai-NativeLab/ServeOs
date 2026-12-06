@@ -160,6 +160,33 @@ describe("Arabic checkout, account and order status render no English interface 
     expect(html).toMatch(/Place order \(Cash\)/);
   });
 
+  it("the receipt upload beside the payment reference", () => {
+    const paying = { ...checkoutProps, initialPayMethod: "vodafone_cash" };
+    const ar = render("ar", React.createElement(CheckoutForm, paying));
+    expect(latinLeftovers(ar)).toEqual([]);
+    expect(ar).toContain("رقم العملية");
+    expect(ar).toMatch(/<input[^>]*type="file"[^>]*accept="image\/jpeg,image\/png,image\/webp"/);
+    const en = render("en", React.createElement(CheckoutForm, paying));
+    expect(en).toContain("Payment screenshot");
+    // Cash on delivery has nothing to prove.
+    expect(render("en", React.createElement(CheckoutForm, checkoutProps))).not.toContain("Payment screenshot");
+  });
+
+  it("a bank transfer shows the bank, the account holder and the account number on separate lines", () => {
+    const bank = { type: "bank", label: "Bank transfer", payToDetail: "EG380019000500000000263180002", bankName: "البنك الأهلي المصري", accountHolder: "مطعم النيل" };
+    const paying = { ...checkoutProps, methods: [bank], initialPayMethod: "bank" };
+    const ar = render("ar", React.createElement(CheckoutForm, paying));
+    expect(ar).toContain("البنك الأهلي المصري");
+    expect(ar).toContain("مطعم النيل");
+    expect(ar).toContain("EG380019000500000000263180002");
+    expect(ar).toContain("اسم صاحب الحساب");
+    expect(ar).toMatch(/<option[^>]*value="bank"[^>]*>تحويل بنكي<\/option>/);
+    expect(latinLeftovers(ar.replace("EG380019000500000000263180002", ""))).toEqual([]);
+    const en = render("en", React.createElement(CheckoutForm, paying));
+    expect(en).toContain("Account holder");
+    expect(en).toContain("Account number / IBAN");
+  });
+
   it("the empty-cart and wrong-branch states", () => {
     expect(latinLeftovers(render("ar", React.createElement(CheckoutForm, { ...checkoutProps, initialCart: { branchId: null, lines: [] } })))).toEqual([]);
     expect(latinLeftovers(render("ar", React.createElement(CheckoutForm, { ...checkoutProps, initialCart: { ...cart, branchId: "b-other" } })))).toEqual([]);

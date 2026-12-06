@@ -26,6 +26,9 @@ export async function saveOfflineMethodAction(formData: FormData) {
       type: type as OfflineMethodType,
       label,
       payToDetail: formData.get("payToDetail") ? String(formData.get("payToDetail")) : null,
+      // Bank transfer only; the service ignores them for every other type.
+      bankName: formData.get("bankName") ? String(formData.get("bankName")) : null,
+      accountHolder: formData.get("accountHolder") ? String(formData.get("accountHolder")) : null,
       enabled: formData.get("enabled") === "true",
     });
     revalidatePath("/dashboard/settings/payment-methods");

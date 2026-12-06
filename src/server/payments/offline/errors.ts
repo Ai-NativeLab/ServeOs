@@ -46,6 +46,17 @@ export class InvalidPayToDetailError extends DomainError {
         ? "يرجى إدخال عنوان إنستاباي صحيح (مثال: username@instapay أو رقم هاتف)"
         : "Please enter a valid InstaPay address (e.g. username@instapay or phone number)";
     }
+    if (this.methodType === "bank") {
+      if (this.requirement === "bank_name") {
+        return locale === "ar" ? "يرجى إدخال اسم البنك" : "Please enter the bank name";
+      }
+      if (this.requirement === "account_holder") {
+        return locale === "ar" ? "يرجى إدخال اسم صاحب الحساب" : "Please enter the account holder's name";
+      }
+      return locale === "ar"
+        ? "يرجى إدخال رقم حساب أو آيبان صحيح (أرقام فقط، أو آيبان مثل EG38…)"
+        : "Please enter a valid account number or IBAN (digits only, or an IBAN such as EG38…)";
+    }
     return locale === "ar" ? "بيانات الدفع غير صحيحة" : "Invalid payment details";
   }
 }

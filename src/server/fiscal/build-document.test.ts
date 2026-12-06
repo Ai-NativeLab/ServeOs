@@ -57,6 +57,7 @@ const order: Order = {
   paymentMethod: "cash",
   paymentReference: null,
   paymentProofUrl: null,
+  paymentProofPath: null,
   paymentProviderRef: null,
   customerName: "Walk-in",
   customerPhone: "+201000000000",

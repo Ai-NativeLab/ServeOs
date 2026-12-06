@@ -44,6 +44,12 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/whatsapp/runner.ts",
   "src/server/whatsapp/status-worker.ts",
   "src/server/customers/service.ts",
+  // Payment receipts (R4). The anonymous upload deliberately emits NOTHING —
+  // see its allowlist entries below — and the audit event is written where a
+  // receipt becomes part of an order (ordering/service.ts, on placeOrder's tx).
+  // The scheduled purge emits one summary event per store.
+  "src/server/payments/offline/proof-upload.ts",
+  "src/server/payments/offline/proof-cleanup.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",
@@ -238,6 +244,13 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // Read-state on the caller's own feed — the notification's existence is the
   // record; when someone dismissed their badge is not a domain event.
   "service.markNotificationsRead": "user's own read cursor, not a domain mutation",
+  // An anonymous storefront visitor must not be able to grow a tenant's
+  // hash-chained trail at will, so the upload is recorded in its own ledger
+  // table (payment_proof_uploads — which is also what its rate limit counts)
+  // and audited only when it is attached to an order: placeOrder emits
+  // payment.proof_attached on the same transaction as markProofAttached.
+  "proof-upload.uploadPaymentProof": "anonymous upload recorded in payment_proof_uploads; payment.proof_attached emitted by placeOrder when it joins an order",
+  "proof-upload.markProofAttached": "payment.proof_attached emitted by its only caller, placeOrder, on the same transaction",
   // Session primitives are not domain actions; auth.login / auth.logout are
   // emitted at the action boundary (loginAction / registerAction / signOutAction).
   "session.createSession": "auth.login emitted by login/register actions",
