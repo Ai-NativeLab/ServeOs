@@ -111,8 +111,11 @@
 - **Customer Session**: An authentication session for customer-facing storefront access.
 - **Guest**: Someone who ordered without an account. Not a stored record: every order with no customer attached that shares one normalised phone number (`customer_phone_key`). Shown beside registered customers in the dashboard's customer directory; never merged into an account that merely claims the same number.
 - **Customer Token**: A single-use, expiring link mailed to a customer — password reset (1 hour) or email verification (24 hours). Only a hash of its secret is stored.
-- **Phone Code**: A six-digit one-time code that confirms a customer's phone number (10 minutes, 5 guesses). The delivery channel (`email` today, `whatsapp` when enabled) is recorded with the verification, because an emailed code does not prove possession of the handset.
-- **Verified (email / phone)**: A fact recorded on the customer, never a gate — an unverified account signs in and orders like any other.
+- **Phone Code**: A six-digit one-time code (10 minutes, 5 guesses) for checking a customer's phone number. Where it is sent decides what it proves — see the next two terms.
+- **Phone Verified**: Proof of the handset: a code sent to the number itself (WhatsApp) was entered. `phone_verified_at`. The only phone fact anything may trust.
+- **Phone Confirmed by Account Holder**: The holder of an account with a verified email entered a code sent to that email, saying the number is theirs. `phone_confirmed_at`. Not proof of the handset; never shown or treated as "verified".
+- **Verified (email)**: A fact recorded on the customer, never a gate — an unverified account signs in and orders like any other. A verified email is required before any phone code is sent.
+- **Customer Rate Event**: One counted attempt (register, send a verification or reset email, send a phone code, failed sign-in) in the ledger every customer-facing limit reads. Holds a hash of the target and the client address; purged after two days.
 
 ## Prescriptions (Pharmacy Vertical)
 
