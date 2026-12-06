@@ -1,5 +1,6 @@
 "use client";
 import type { ReactNode } from "react";
+import { unstable_rethrow } from "next/navigation";
 import { toast } from "sonner";
 import { toastMessageFor } from "@/lib/errors-client";
 
@@ -32,6 +33,11 @@ export function ToastForm({
           toast.success(successMessage);
           onSuccess?.();
         } catch (err) {
+          // An action that ends in redirect() "fails" with Next's own
+          // navigation signal. Hand that back to Next — otherwise a form that
+          // worked announces "Something went wrong" over the page it just
+          // navigated to. Same guard as ConfirmActionButton.
+          unstable_rethrow(err);
           toast.error(toastMessageFor(err));
         }
       }}
