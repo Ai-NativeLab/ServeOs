@@ -555,18 +555,30 @@ export async function openCount(
     tenantId: string; branchId: string; locationId: string;
     startedByUserId?: string | null; lines?: { itemId: string; countedQty: number }[];
   },
-): Promise<StockCount> {
+): Promise<StockCount & { resumed: boolean }> {
   const [loc] = await tx.select().from(storageLocations)
     .where(eq(storageLocations.id, a.locationId)).limit(1);
   if (!loc || loc.branchId !== a.branchId) {
     throw new InventoryConfigError("location does not belong to this branch");
   }
+  // The partial unique index (one OPEN count per location) arbitrates two
+  // people starting at once: the loser's insert waits for the winner to commit,
+  // conflicts, does nothing, and re-reads the winner's count below — the same
+  // insert-then-reselect shape getOrCreateDefaultLocation uses.
   const [created] = await tx.insert(stockCounts).values({
     tenantId: a.tenantId, branchId: a.branchId, locationId: a.locationId,
     startedByUserId: a.startedByUserId ?? null,
-  }).returning();
+  }).onConflictDoNothing({ target: stockCounts.locationId, where: sql`status = 'open'` }).returning();
+
+  if (!created) {
+    const [open] = await tx.select().from(stockCounts)
+      .where(and(eq(stockCounts.locationId, a.locationId), eq(stockCounts.status, "open"))).limit(1);
+    if (!open) throw new InventoryConfigError("could not resolve the open count for this location");
+    await addCountLines(tx, a.tenantId, open.id, a.lines ?? []);
+    return { ...open, resumed: true };
+  }
   await addCountLines(tx, a.tenantId, created.id, a.lines ?? []);
-  return created;
+  return { ...created, resumed: false };
 }
 
 /**
@@ -586,10 +598,8 @@ export async function startCount(
     .where(eq(storageLocations.id, a.locationId)).limit(1);
   if (!loc) throw new StockCountInputError("location_not_found");
 
-  const [open] = await tx.select().from(stockCounts)
-    .where(and(eq(stockCounts.locationId, loc.id), eq(stockCounts.status, "open"))).limit(1);
-  if (open) return open;
-
+  // Resuming is openCount's job: it is the one place that settles the race
+  // between two people starting a count on the same location.
   return openCount(tx, {
     tenantId: a.tenantId, branchId: loc.branchId, locationId: loc.id, startedByUserId: a.startedByUserId,
   });

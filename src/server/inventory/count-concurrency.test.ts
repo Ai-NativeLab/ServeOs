@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
-import { commitCount, completeCount, onHand, openCount, saveCountEntries } from "./service";
+import { commitCount, completeCount, onHand, openCount, saveCountEntries, startCount } from "./service";
 import { stockCounts, stockLedger } from "./schema";
 import { seedInventoryTenant, seedItem, seedLocation, stockLot } from "./test-helpers";
 
@@ -49,5 +49,37 @@ describe("stock count concurrency", () => {
     expect(await onHand(tenantId, flour, kitchen)).toBe(8);
     const [count] = await withTenant(tenantId, (tx) => tx.select().from(stockCounts).where(eq(stockCounts.id, countId)));
     expect(count.status).toBe("committed");
+  });
+
+  it("two people starting a count on one location at once end up on the same count", async () => {
+    const { tenantId, branchId } = await seedInventoryTenant();
+    const kitchen = await seedLocation(tenantId, branchId, "kitchen");
+    await seedItem(tenantId, { nameEn: "Flour", baseUom: "g" });
+
+    const started = await Promise.all([1, 2, 3].map(() =>
+      withTenant(tenantId, (tx) => startCount(tx, { tenantId, locationId: kitchen, startedByUserId: null }))));
+
+    expect(new Set(started.map((c) => c.id)).size).toBe(1);
+    const open = await withTenant(tenantId, (tx) => tx.select().from(stockCounts)
+      .where(and(eq(stockCounts.locationId, kitchen), eq(stockCounts.status, "open"))));
+    expect(open).toHaveLength(1);
+  });
+
+  it("opening a count through the API path on a location already being counted resumes that count", async () => {
+    const { tenantId, branchId, kitchen, countId } = await countedKitchen();
+
+    const again = await withTenant(tenantId, (tx) => openCount(tx, { tenantId, branchId, locationId: kitchen }));
+
+    expect(again).toMatchObject({ id: countId, resumed: true });
+    const open = await withTenant(tenantId, (tx) => tx.select().from(stockCounts)
+      .where(and(eq(stockCounts.locationId, kitchen), eq(stockCounts.status, "open"))));
+    expect(open).toHaveLength(1);
+  });
+
+  it("the database itself refuses a second open count on one location", async () => {
+    const { tenantId, branchId, kitchen } = await countedKitchen();
+
+    await expect(withTenant(tenantId, (tx) => tx.insert(stockCounts).values({ tenantId, branchId, locationId: kitchen })))
+      .rejects.toMatchObject({ cause: { code: "23505", constraint: "stock_counts_one_open_per_location" } });
   });
 });
