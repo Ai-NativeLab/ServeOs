@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseCountedQty, countVariance } from "./count-qty";
+import { parseCountedQty, countVariance, formatVariance } from "./count-qty";
 
 describe("parseCountedQty", () => {
   it("reads a typed decimal as a number", () => {
@@ -36,5 +36,14 @@ describe("countVariance", () => {
   it("has no value while the field is empty or unreadable", () => {
     expect(countVariance(10, "")).toBeNull();
     expect(countVariance(10, "abc")).toBeNull();
+  });
+});
+
+describe("formatVariance", () => {
+  it("signs a surplus and a shortage so the direction is never a guess", () => {
+    expect(formatVariance(2)).toBe("+2");
+    expect(formatVariance(-2.5)).toBe("−2.5");
+    expect(formatVariance(0)).toBe("0");
+    expect(formatVariance(null)).toBe("—");
   });
 });

@@ -31,3 +31,10 @@ export function countVariance(systemQty: number, text: string): number | null {
   if (!parsed.ok || parsed.value === null) return null;
   return Math.round((parsed.value - systemQty) * 1000) / 1000;
 }
+
+/** "+2", "−2.5", "0" — and a dash while there is nothing to compare. */
+export function formatVariance(variance: number | null): string {
+  if (variance === null) return "—";
+  if (variance > 0) return `+${variance}`;
+  return variance < 0 ? `−${Math.abs(variance)}` : "0";
+}
