@@ -73,7 +73,7 @@ Billing is manual (payment proof, admin confirmation) behind the `BillingProvide
 | Document | What it covers |
 |---|---|
 | [CONTEXT.md](../CONTEXT.md) | Domain glossary |
-| [requirements/functional.md](./requirements/functional.md) | Verticals, modules, roles & permissions (generated matrices) |
+| [requirements/functional.md](./requirements/functional.md) | Verticals, modules (including fiscal), roles & permissions (matrices derived from the registry and RBAC code) |
 | [requirements/non-functional.md](./requirements/non-functional.md) | Performance targets, security, concurrency, reliability, compliance status |
 | [architecture/overview.md](./architecture/overview.md) | Context/containers, routing, modules, tenancy, POS, deployment |
 | [flows/sequence-diagrams.md](./flows/sequence-diagrams.md) | 10 end-to-end flows |
