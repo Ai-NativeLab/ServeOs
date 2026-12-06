@@ -32,20 +32,20 @@ export const SURFACES: Localized<SurfacesContent> = {
     bands: {
       storefront: {
         title: "المتجر",
-        body: "صفحة طلب بالعربي على نطاقك، مصمَّمة للهاتف قبل أي شيء آخر.",
-        bullets: ["نطاقك الخاص أو نطاق فرعي مجاني", "أسماء المنتجات بالعربية والإنجليزية", "طلب بالكود على الطاولة أو من رابط مباشر"],
+        body: "صفحة طلب بالعربي على عنوان يحمل اسم متجرك، مصمَّمة للهاتف قبل أي شيء آخر.",
+        bullets: ["نطاق فرعي مجاني باسم متجرك — والنطاق الخاص قريبًا", "أسماء المنتجات بالعربية والإنجليزية", "طلب برمز QR الخاص بمتجرك أو من رابط مباشر"],
         callout: "دون تطبيق يثبّته العميل",
       },
       dashboard: {
         title: "لوحة التحكم",
         body: "الطلبات والمنتجات والفروع والتقارير في مكان واحد، لحظة بلحظة.",
-        bullets: ["الطلبات تصل فور إنشائها", "صلاحيات مختلفة لكل موظف", "تقرير واحد يقارن الفروع"],
+        bullets: ["الطلبات تصل فور إنشائها", "صلاحيات مختلفة لكل موظف", "تقرير واحد يفصّل المبيعات حسب الفرع"],
         callout: "تصل الطلبات فور إنشائها",
       },
       pos: {
         title: "نقطة البيع",
-        body: "نقطة بيع كاملة على أي جهاز، ومبيعاتها تُجمَع مع الأونلاين في التقرير نفسه.",
-        bullets: ["يعمل دون انقطاع عند ضعف الشبكة", "طباعة إيصال ودرج نقدية", "وردية وتسوية نقدية لكل موظف"],
+        body: "نقطة بيع كاملة على حاسوبك بنظام ويندوز أو ماك، ومبيعاتها تُجمَع مع الأونلاين في التقرير نفسه.",
+        bullets: ["يعمل دون انقطاع عند ضعف الشبكة", "طباعة الإيصالات على طابعتك", "وردية وتسوية نقدية لكل نقطة بيع"],
         callout: "دون تسوية يدوية",
       },
     },
@@ -59,8 +59,8 @@ export const SURFACES: Localized<SurfacesContent> = {
       chat: [
         { from: "customer", text: "أريد أن أطلب" },
         { from: "shop", text: "أهلًا 👋 تفضّل القائمة" },
-        { from: "customer", text: "٢ شاورما و١ ليمون بالنعناع" },
-        { from: "shop", text: "تمّ — الإجمالي ٢١٥ ج.م" },
+        { from: "customer", text: "٢× شاورما، ١× ليمون بالنعناع" },
+        { from: "shop", text: "طلب استلام باسم أحمد — نؤكّد؟" },
       ],
     },
   },
@@ -70,20 +70,20 @@ export const SURFACES: Localized<SurfacesContent> = {
     bands: {
       storefront: {
         title: "Storefront",
-        body: "An Arabic ordering page on your own domain, built mobile-first.",
-        bullets: ["Your own domain, or a free subdomain", "Product names in Arabic and English", "Order from a table QR or a direct link"],
+        body: "An Arabic ordering page at an address in your store's name, built mobile-first.",
+        bullets: ["A free subdomain in your store's name — custom domains soon", "Product names in Arabic and English", "Order from your store's QR code or a direct link"],
         callout: "No app for the customer to install",
       },
       dashboard: {
         title: "Dashboard",
         body: "Orders, products, branches and reporting — one place, updating live.",
-        bullets: ["Orders arrive the moment they are placed", "Per-role permissions for every member of staff", "One report that compares branches"],
+        bullets: ["Orders arrive the moment they are placed", "Per-role permissions for every member of staff", "One report that breaks sales down by branch"],
         callout: "Orders arrive as they happen",
       },
       pos: {
         title: "Point of sale",
-        body: "A full counter on any device, with till sales landing in the same report as online.",
-        bullets: ["Keeps selling through a weak connection", "Receipt printing and cash drawer", "Shift and cash-up per member of staff"],
+        body: "A full counter on your Windows PC or Mac, with till sales landing in the same report as online.",
+        bullets: ["Keeps selling through a weak connection", "Prints receipts on your own printer", "Shift and cash-up for every till"],
         callout: "Nothing to reconcile by hand",
       },
     },
@@ -97,8 +97,8 @@ export const SURFACES: Localized<SurfacesContent> = {
       chat: [
         { from: "customer", text: "I'd like to order" },
         { from: "shop", text: "Hi 👋 here's the menu" },
-        { from: "customer", text: "2 shawarma and 1 mint lemonade" },
-        { from: "shop", text: "Done — total is EGP 215" },
+        { from: "customer", text: "2× Shawarma, 1× Mint lemonade" },
+        { from: "shop", text: "Pickup order for Ahmed — confirm?" },
       ],
     },
   },

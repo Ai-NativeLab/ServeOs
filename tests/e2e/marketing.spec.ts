@@ -34,7 +34,10 @@ test("switching trade re-copies the hero and the docket", async ({ page }) => {
   await page.goto("/en");
   await expect(page.getByRole("tab", { name: "Restaurant" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("No restaurant website?");
-  await expect(page.getByTestId("ticket")).toContainText("Table 4");
+  // A pickup order, not a table: orders are pickup or delivery, and the
+  // docket must not show a dine-in ticket the product cannot produce (#263).
+  await expect(page.getByTestId("ticket")).toContainText("Order #214");
+  await expect(page.getByTestId("ticket")).not.toContainText("Table");
 
   await page.getByRole("tab", { name: "Timber", exact: true }).click();
 
@@ -114,6 +117,22 @@ test("features the product does not ship yet are marked, not sold", async ({ pag
 
   const shipped = page.locator("h3").filter({ hasText: /Batch & Expiry/ }).first();
   await expect(shipped).not.toContainText("Soon");
+});
+
+test("the hero sends customers to the store's QR code, not to a table", async ({ page }) => {
+  await page.goto("/en");
+  const hero = page.locator("main").first();
+  await expect(hero).toContainText("scanning your store's QR code");
+  await expect(page.locator("body")).not.toContainText(/table QR|Dine-in/i);
+
+  await page.goto("/");
+  await expect(page.locator("body")).toContainText("رمز QR الخاص بمتجرك");
+  await expect(page.locator("body")).not.toContainText("على الطاولة");
+});
+
+test("a plan feature the product cannot deliver yet says so on the pricing page", async ({ page }) => {
+  await page.goto("/en/pricing");
+  await expect(page.getByRole("rowheader", { name: "Custom domain (soon)", exact: true })).toBeVisible();
 });
 
 test("the demo band offers two doors for every trade", async ({ page }) => {
