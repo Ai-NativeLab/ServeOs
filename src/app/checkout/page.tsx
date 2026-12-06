@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { currentCustomer } from "@/server/customers/require-customer";
-import { getTenantBySlug, isTenantServable, getCheckoutPricing } from "@/server/tenancy";
+import { isTenantServable, getCheckoutPricing } from "@/server/tenancy";
+import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { listBranches } from "@/server/branches/service";
 import { getBranchOpenState, listSlots, localDateKey } from "@/server/branches/slots";
 import { formatSlotLabel } from "@/lib/datetime";
@@ -30,7 +31,7 @@ export default async function CheckoutPage({
     );
   }
 
-  const tenant = await getTenantBySlug(slug);
+  const tenant = await getRequestTenantBySlug(slug);
   if (!tenant || !isTenantServable(tenant)) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">

@@ -309,8 +309,8 @@ export function CheckoutForm({
                   onClick={() => setSlotIso(s.iso)}
                   className={`rounded-full border px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
                     slotIso === s.iso
-                      ? "border-primary bg-primary text-primary-foreground"
-                      : "border-border bg-card text-ink hover:border-primary/40"
+                      ? "border-primary-ink bg-primary text-primary-foreground"
+                      : "border-border bg-card text-ink hover:border-primary-ink/40"
                   }`}
                 >
                   {s.label.split(" ")[1]}
@@ -423,7 +423,7 @@ export function CheckoutForm({
               />
               <label
                 htmlFor="co-prescription"
-                className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center transition-colors hover:border-primary/50 hover:bg-muted/40"
+                className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center transition-colors hover:border-primary-ink/50 hover:bg-muted/40"
               >
                 <span className="text-xl">📎</span>
                 <span className="mt-1 text-xs font-semibold text-ink">Click to upload prescription</span>

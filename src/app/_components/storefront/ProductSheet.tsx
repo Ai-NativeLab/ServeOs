@@ -102,8 +102,8 @@ export function ProductSheet({
                         key={o.id}
                         className={`flex cursor-pointer items-center justify-between rounded-xl border px-3.5 py-2.5 text-sm transition-colors ${
                           isSelected
-                            ? "border-primary bg-accent/60"
-                            : "border-border bg-card hover:border-primary/40"
+                            ? "border-primary-ink bg-accent/60"
+                            : "border-border bg-card hover:border-primary-ink/40"
                         }`}
                       >
                         <span className="flex items-center gap-2.5">
@@ -117,7 +117,7 @@ export function ProductSheet({
                           <span className={isSelected ? "font-medium text-ink" : "text-ink"}>{o.nameEn}</span>
                         </span>
                         {Number(o.priceDelta) > 0 && (
-                          <span className={isSelected ? "font-medium text-primary" : "text-muted-foreground"}>
+                          <span className={isSelected ? "font-medium text-primary-ink" : "text-muted-foreground"}>
                             +{formatMoney(Number(o.priceDelta), currency)}
                           </span>
                         )}
@@ -133,11 +133,11 @@ export function ProductSheet({
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
           <div className="inline-flex items-center gap-1 rounded-full border border-border pl-1 pr-1">
             {/* size-11 (44px) hit area — was a bare glyph with no padding, well under the 44px tap-target minimum */}
-            <button type="button" onClick={() => setQuantity((q) => Math.max(1, q - 1))} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary" aria-label="Decrease quantity">
+            <button type="button" onClick={() => setQuantity((q) => Math.max(1, q - 1))} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label="Decrease quantity">
               −
             </button>
             <span className="w-4 text-center font-display font-semibold text-ink">{quantity}</span>
-            <button type="button" onClick={() => setQuantity((q) => q + 1)} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary" aria-label="Increase quantity">
+            <button type="button" onClick={() => setQuantity((q) => q + 1)} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label="Increase quantity">
               +
             </button>
           </div>

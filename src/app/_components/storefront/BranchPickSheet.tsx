@@ -30,7 +30,7 @@ export function BranchPickSheet({
                 router.push(`?${params.toString()}`);
                 onOpenChange(false);
               }}
-              className="card-lift flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 text-left transition-colors hover:border-primary"
+              className="card-lift flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3.5 text-left transition-colors hover:border-primary-ink"
             >
               <span className="font-sans font-semibold text-ink">{b.name}</span>
               <span

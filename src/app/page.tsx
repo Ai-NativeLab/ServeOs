@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
-import { getTenantBySlug, isTenantServable } from "@/server/tenancy";
+import { isTenantServable } from "@/server/tenancy";
+import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { getPublishedMenu } from "@/server/catalog/service";
 import { getActiveBanners } from "@/server/banners/service";
 import { listBranches, listDeliveryAreas } from "@/server/branches/service";
@@ -30,7 +31,7 @@ export default async function Home({
   const slug = h.get("x-tenant-slug");
 
   if (surface === "storefront" && slug) {
-    const tenant = await getTenantBySlug(slug);
+    const tenant = await getRequestTenantBySlug(slug);
     if (!tenant) {
       return (
         <main className="grid min-h-screen place-items-center bg-background p-6">
@@ -130,6 +131,7 @@ export default async function Home({
           tagline: tenant.tagline,
           cuisine: tenant.cuisine,
           currency: tenant.currency,
+          primaryColor: tenant.primaryColor,
         }}
         banners={banners}
         menu={menu}

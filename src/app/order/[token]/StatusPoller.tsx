@@ -102,9 +102,9 @@ export function StatusPoller({
                   <span
                     className={`relative z-10 mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${
                       isDone
-                        ? "border-primary bg-primary"
+                        ? "border-primary-ink bg-primary"
                         : isCurrent
-                          ? "border-primary bg-background ring-4 ring-primary/15"
+                          ? "border-primary-ink bg-background ring-4 ring-primary-ink/15"
                           : "border-border bg-background"
                     }`}
                   >

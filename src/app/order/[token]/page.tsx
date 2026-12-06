@@ -1,6 +1,6 @@
 import { headers } from "next/headers";
 import { Clock, MessageCircle } from "lucide-react";
-import { getTenantBySlug } from "@/server/tenancy";
+import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { getOrderByToken } from "@/server/ordering/service";
 import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { tenantRealtimeConfig } from "@/server/realtime/token";
@@ -30,7 +30,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
     );
   }
 
-  const tenant = await getTenantBySlug(slug);
+  const tenant = await getRequestTenantBySlug(slug);
   const order = tenant ? await getOrderByToken(tenant.id, token) : null;
   if (!tenant || !order) {
     return (
@@ -83,8 +83,8 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
         </header>
 
         {order.scheduledFor && (
-          <div className="mt-4 flex items-center gap-3 rounded-2xl border border-primary/15 bg-primary/10 px-4 py-3">
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+          <div className="mt-4 flex items-center gap-3 rounded-2xl border border-primary-ink/15 bg-primary/10 px-4 py-3">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary-ink">
               <Clock className="size-4" strokeWidth={1.75} />
             </span>
             <p className="text-sm font-semibold text-ink">
