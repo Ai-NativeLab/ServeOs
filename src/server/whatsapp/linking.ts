@@ -85,9 +85,16 @@ export async function linkAccount(
   // The signup named the account but not the number: link the one that is not
   // connected yet, and refuse to guess between several.
   if (meta.alternatives && meta.alternatives.length > 0) {
-    const free = [meta, ...meta.alternatives].filter((c) => !holders.has(c.phoneNumberId));
+    const candidates = [meta, ...meta.alternatives];
+    const free = candidates.filter((c) => !holders.has(c.phoneNumberId));
     if (free.length > 1) throw new WhatsappNumberSelectionError();
-    if (free.length === 1) meta = { ...meta, phoneNumberId: free[0].phoneNumberId, displayPhoneNumber: free[0].displayPhoneNumber };
+    // None free means this is a reconnect: of this store's numbers on the
+    // account, the one flagged as needing it.
+    const pick = free[0] ?? candidates.find((c) => {
+      const h = holders.get(c.phoneNumberId);
+      return h?.tenantId === tenantId && h.needsReconnectAt !== null;
+    });
+    if (pick) meta = { ...meta, phoneNumberId: pick.phoneNumberId, displayPhoneNumber: pick.displayPhoneNumber };
   }
 
   // A token we are handed must be encryptable, or it would have nowhere safe
