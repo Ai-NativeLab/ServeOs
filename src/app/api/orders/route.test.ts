@@ -95,3 +95,18 @@ describe("/api/orders locale (R1)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).locale).toBeUndefined();
   });
 });
+
+describe("/api/orders refusals carry a code the storefront can translate", () => {
+  it("names an unexpected failure server_error", async () => {
+    placeOrderMock.mockRejectedValueOnce(new Error("boom"));
+    const res = await POST(req({}));
+    expect(res.status).toBe(500);
+    expect((await res.json()).code).toBe("server_error");
+  });
+
+  it("names a malformed body invalid_request", async () => {
+    const res = await POST(new NextRequest("http://localhost/api/orders", { method: "POST", body: "{not json" }));
+    expect(res.status).toBe(400);
+    expect((await res.json()).code).toBe("invalid_request");
+  });
+});

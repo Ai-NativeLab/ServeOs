@@ -19,9 +19,32 @@ export type PluralKey = {
   [K in MessageKey]: K extends `${infer Stem}_one` ? Stem : never;
 }[MessageKey];
 
+/** The CLDR plural categories. English uses two; Arabic uses all six. */
+export type PluralForm = "zero" | "one" | "two" | "few" | "many" | "other";
+
+/**
+ * The shape `ar.ts` must have: every non-plural English key, and for every
+ * plural stem all six forms — `Intl.PluralRules("ar")` returns each of them
+ * for some count, so a missing form is a missing translation.
+ */
+export type ArabicMessages =
+  Record<Exclude<MessageKey, `${PluralKey}_${PluralForm}`>, string>
+  & Record<`${PluralKey}_${PluralForm}`, string>;
+
 export type MessageParams = Record<string, string | number>;
 
-const DICTIONARIES: Record<Locale, Messages> = { en, ar };
+const DICTIONARIES: Record<Locale, Record<string, string>> = { en, ar };
+
+/** One per locale: constructing a PluralRules is not free and `tn` runs per card. */
+const PLURAL_RULES: Record<Locale, Intl.PluralRules> = {
+  en: new Intl.PluralRules("en"),
+  ar: new Intl.PluralRules("ar"),
+};
+
+/** Narrows a computed string (an API error code, a status) to a dictionary key. */
+export function isMessageKey(key: string): key is MessageKey {
+  return key in en;
+}
 
 export const LOCALES: readonly Locale[] = ["en", "ar"];
 
@@ -38,15 +61,18 @@ export function dirFor(locale: Locale): "rtl" | "ltr" {
 
 /**
  * The storefront's language for a request: the shopper's own choice when they
- * made one, otherwise the store's default. English is the last resort — it is
- * what every storefront rendered before the default was honoured.
+ * made one, otherwise the store's default. Arabic is the last resort — it is
+ * the platform's first language and the `default_locale` column default, so
+ * when the store's own answer is missing it is the likelier right one.
  */
+export const FALLBACK_LOCALE: Locale = "ar";
+
 export function resolveStorefrontLocale(
   cookieValue: string | null | undefined,
   tenantDefault: string | null | undefined,
 ): Locale {
   if (isLocale(cookieValue)) return cookieValue;
-  return isLocale(tenantDefault) ? tenantDefault : "en";
+  return isLocale(tenantDefault) ? tenantDefault : FALLBACK_LOCALE;
 }
 
 /**
@@ -80,7 +106,8 @@ export type I18n = {
   dir: "rtl" | "ltr";
   /** Look a message up, filling `{placeholders}`. */
   t: (key: MessageKey, params?: MessageParams) => string;
-  /** Plural lookup: picks `<key>_one` or `<key>_other`; `{count}` is filled. */
+  /** Plural lookup: picks `<key>_<form>` for the count by the locale's CLDR
+   *  plural rules (two forms in English, six in Arabic); `{count}` is filled. */
   tn: (key: PluralKey, count: number, params?: MessageParams) => string;
   /** "EGP 120.00" in English (unchanged); the currency's Arabic name in Arabic. */
   money: (amount: number, currency: string) => string;
@@ -95,8 +122,11 @@ export function createI18n(locale: Locale): I18n {
     locale,
     dir: dirFor(locale),
     t,
-    tn: (key, count, params) =>
-      t(`${key}_${count === 1 ? "one" : "other"}` as MessageKey, { count, ...params }),
+    tn: (key, count, params) => {
+      const form = PLURAL_RULES[locale].select(count);
+      const template = dict[`${key}_${form}`] ?? dict[`${key}_other`];
+      return interpolate(template, { count, ...params });
+    },
     money: (amount, currency) =>
       new Intl.NumberFormat(MONEY_LOCALE[locale], {
         style: "currency",

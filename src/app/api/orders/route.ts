@@ -23,19 +23,19 @@ export async function POST(req: NextRequest) {
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid JSON", code: "invalid_request" }, { status: 400 });
   }
   const slug = typeof body.slug === "string" ? body.slug : undefined;
   const locale: "en" | "ar" = body.locale === "ar" ? "ar" : "en";
-  if (!slug) return NextResponse.json({ error: "slug is required" }, { status: 400 });
+  if (!slug) return NextResponse.json({ error: "slug is required", code: "invalid_request" }, { status: 400 });
   // Checked here, not in placeOrder: a malformed id would otherwise reach the
   // prescriptions.id uuid column and come back as a 500.
   if (body.prescriptionId !== undefined && body.prescriptionId !== null && !isUuid(body.prescriptionId)) {
-    return NextResponse.json({ error: "Invalid prescriptionId" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid prescriptionId", code: "invalid_request" }, { status: 400 });
   }
 
   const tenant = await getTenantBySlug(slug);
-  if (!tenant || !isTenantServable(tenant)) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!tenant || !isTenantServable(tenant)) return NextResponse.json({ error: "Not found", code: "not_found" }, { status: 404 });
 
   // A signed-in customer attaches to the order — resolved from the session
   // cookie against THIS tenant, never from the request body.
@@ -95,6 +95,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: e.messageFor(locale), code: e.code }, { status: 422 });
     }
     console.error("placeOrder failed", { tenantId: tenant.id, error: e });
-    return NextResponse.json({ error: "Something went wrong" }, { status: 500 });
+    return NextResponse.json({ error: "Something went wrong", code: "server_error" }, { status: 500 });
   }
 }

@@ -4,7 +4,8 @@
  * Flat, dotted keys so `MessageKey` is a plain `keyof` and a missing
  * translation is a compile error in `ar.ts` as well as a failing test
  * (`dictionaries.test.ts`). `{name}` placeholders are filled by `t()`.
- * Keys ending `_one` / `_other` are plural forms, chosen by `tn()`.
+ * Keys ending `_one` / `_other` are plural forms, chosen by `tn()` through
+ * `Intl.PluralRules` (Arabic defines all six CLDR forms for the same stems).
  */
 export const en = {
   // ── shared ────────────────────────────────────────────────────────────────
@@ -19,6 +20,15 @@ export const en = {
   "common.increaseQuantity": "Increase quantity",
   "common.backToStore": "Back to store",
 
+  "notFound.title": "Page not found",
+  "notFound.body": "We couldn't find the page you're looking for.",
+
+  "time.approx": "~{duration}",
+  "time.minutes_one": "{count} min",
+  "time.minutes_other": "{count} min",
+  "time.minutesRange_one": "{min}–{max} min",
+  "time.minutesRange_other": "{min}–{max} min",
+
   "lang.switchLabel": "العربية",
   "lang.switchAria": "عرض الموقع بالعربية",
 
@@ -28,8 +38,6 @@ export const en = {
   "store.openCloses": "Open · closes {time}",
   "store.closed": "Closed",
   "store.closedOpens": "Closed · opens {time}",
-  "store.eta": "~{min} min",
-  "store.etaRange": "~{min}–{max} min",
   "store.minOrder": "Min {amount}",
   "store.notTakingOrders": "Not taking orders right now.",
   "store.closedPreorderAt": "Closed · pre-order for when we open at {time}",
@@ -147,7 +155,7 @@ export const en = {
   "checkout.area": "Area",
   "checkout.selectArea": "Select area…",
   "checkout.areaOption": "{name} · fee {fee}",
-  "checkout.areaOptionEta": "{name} · fee {fee} · ~{min} min",
+  "checkout.areaOptionEta": "{name} · fee {fee} · ~{duration}",
   "checkout.address": "Address",
   "checkout.addressPlaceholder": "Street / building details",
   "checkout.notes": "Notes (optional)",
@@ -197,7 +205,6 @@ export const en = {
   "order.receiptPending": "Fiscal receipt pending",
   "order.delivery": "Delivery",
   "order.pickup": "Pickup",
-  "order.etaMinutes": "~{min} min",
   "order.branch": "Branch",
   "order.paymentLine": "{method} · {status}",
   "order.sendWhatsapp": "Send order via WhatsApp",
@@ -218,6 +225,9 @@ export const en = {
   "status.cancelled": "Cancelled",
 
   "paymentMethod.cash": "Cash",
+  "paymentMethod.instapay": "InstaPay",
+  "paymentMethod.vodafone_cash": "Vodafone Cash",
+  "paymentMethod.mobile_wallet": "Mobile wallet",
 
   "paymentStatus.unpaid": "unpaid",
   "paymentStatus.pending_verification": "pending_verification",
@@ -225,6 +235,37 @@ export const en = {
   "paymentStatus.paid": "paid",
   "paymentStatus.refunded": "refunded",
   "paymentStatus.partially_refunded": "partially_refunded",
+
+  // ── WhatsApp prefill (the message a shopper sends the store) ──────────────
+  "whatsapp.order": "Order #{number}",
+  "whatsapp.delivery": "Delivery",
+  "whatsapp.pickup": "Pickup",
+  "whatsapp.line": "{quantity}x {name}",
+  "whatsapp.more_one": "+{count} more item(s)",
+  "whatsapp.more_other": "+{count} more item(s)",
+  "whatsapp.total": "Total: {total}",
+
+  // ── API refusals, by the `code` the route returns ─────────────────────────
+  "apiError.order_validation": "We couldn't place the order — please review your cart",
+  "apiError.branch_not_accepting_orders": "This branch isn't accepting orders right now",
+  "apiError.area_not_deliverable": "This delivery area isn't available",
+  "apiError.invalid_schedule": "That time isn't available — please pick another time",
+  "apiError.order_not_found": "Order not found",
+  "apiError.invalid_transition": "This order can no longer be changed",
+  "apiError.payment_method_not_enabled": "That payment method isn't available",
+  "apiError.invalid_proof": "Please enter your payment reference",
+  "apiError.feature_unavailable": "Online ordering isn't available for this store right now",
+  "apiError.product_not_found": "An item in your cart is no longer available — please remove it and try again",
+  "apiError.invalid_modifier_rules": "Please check the options you selected for the items in your cart",
+  "apiError.invalid_variant": "An option you selected is no longer available — please choose again",
+  "apiError.invalid_request": "Something in the request wasn't right — please refresh the page and try again",
+  "apiError.not_found": "Not found",
+  "apiError.server_error": "Something went wrong on our side — please try again in a moment",
+  "apiError.rx_sign_in_required": "Please sign in to upload a prescription",
+  "apiError.rx_not_available": "Prescription upload isn't available for this store",
+  "apiError.rx_unsupported_type": "Please upload a JPG, PNG, WebP, or PDF file.",
+  "apiError.rx_too_large": "Prescription file must be under 8 MB.",
+  "apiError.rx_storage_failed": "We couldn't upload the prescription — please try again",
 
   // ── customer account ──────────────────────────────────────────────────────
   "account.wrongHost": "Accounts live on each shop's own site.",

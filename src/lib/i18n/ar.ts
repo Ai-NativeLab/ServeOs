@@ -1,13 +1,16 @@
-import type { Messages } from "./index";
+import type { ArabicMessages } from "./index";
 
 /**
  * Arabic storefront messages. Typed as `Messages`, so a key missing here (or
  * one that no longer exists in `en.ts`) fails `tsc` — and `dictionaries.test.ts`
  * fails too, with the offending keys named.
  *
+ * Plurals carry all six CLDR forms (zero, one, two, few, many, other): Arabic
+ * uses a dual for 2, a plural noun for 3–10 and a singular one for 11–99.
+ *
  * Arrows point the way the reader moves: forward is ← in a right-to-left page.
  */
-export const ar: Messages = {
+export const ar: ArabicMessages = {
   // ── shared ────────────────────────────────────────────────────────────────
   "common.notFound": "غير موجود",
   "common.networkError": "خطأ في الاتصال — يرجى المحاولة مرة أخرى.",
@@ -20,6 +23,23 @@ export const ar: Messages = {
   "common.increaseQuantity": "زيادة الكمية",
   "common.backToStore": "العودة إلى المتجر",
 
+  "notFound.title": "الصفحة غير موجودة",
+  "notFound.body": "لم نتمكن من العثور على الصفحة التي تبحث عنها.",
+
+  "time.approx": "~{duration}",
+  "time.minutes_zero": "أقل من دقيقة",
+  "time.minutes_one": "دقيقة واحدة",
+  "time.minutes_two": "دقيقتان",
+  "time.minutes_few": "{count} دقائق",
+  "time.minutes_many": "{count} دقيقة",
+  "time.minutes_other": "{count} دقيقة",
+  "time.minutesRange_zero": "{min}–{max} دقيقة",
+  "time.minutesRange_one": "{min}–{max} دقيقة",
+  "time.minutesRange_two": "{min}–{max} دقيقة",
+  "time.minutesRange_few": "{min}–{max} دقائق",
+  "time.minutesRange_many": "{min}–{max} دقيقة",
+  "time.minutesRange_other": "{min}–{max} دقيقة",
+
   "lang.switchLabel": "English",
   "lang.switchAria": "View this site in English",
 
@@ -29,8 +49,6 @@ export const ar: Messages = {
   "store.openCloses": "مفتوح · يغلق {time}",
   "store.closed": "مغلق",
   "store.closedOpens": "مغلق · يفتح {time}",
-  "store.eta": "~{min} دقيقة",
-  "store.etaRange": "~{min}–{max} دقيقة",
   "store.minOrder": "الحد الأدنى {amount}",
   "store.notTakingOrders": "لا نستقبل طلبات حالياً.",
   "store.closedPreorderAt": "مغلق · اطلب مسبقاً لموعد الفتح {time}",
@@ -74,8 +92,12 @@ export const ar: Messages = {
   "product.add": "أضف — {price}",
   "product.from": "من {price}",
   "product.rx": "بوصفة",
-  "product.itemCount_one": "{count} صنف",
-  "product.itemCount_other": "{count} أصناف",
+  "product.itemCount_zero": "لا أصناف",
+  "product.itemCount_one": "صنف واحد",
+  "product.itemCount_two": "صنفان",
+  "product.itemCount_few": "{count} أصناف",
+  "product.itemCount_many": "{count} صنفاً",
+  "product.itemCount_other": "{count} صنف",
 
   "shop.searchPlaceholder": "ابحث عن منتج أو علامة تجارية…",
   "shop.searchAria": "البحث في المنتجات",
@@ -90,8 +112,12 @@ export const ar: Messages = {
   "shop.options": "الخيارات",
 
   // ── cart ──────────────────────────────────────────────────────────────────
-  "cart.viewCart_one": "عرض السلة · {count} صنف",
-  "cart.viewCart_other": "عرض السلة · {count} أصناف",
+  "cart.viewCart_zero": "عرض السلة",
+  "cart.viewCart_one": "عرض السلة · صنف واحد",
+  "cart.viewCart_two": "عرض السلة · صنفان",
+  "cart.viewCart_few": "عرض السلة · {count} أصناف",
+  "cart.viewCart_many": "عرض السلة · {count} صنفاً",
+  "cart.viewCart_other": "عرض السلة · {count} صنف",
   "cart.total": "{amount} ←",
   "cart.title": "سلتك",
   "cart.clearAll": "إفراغ السلة",
@@ -148,7 +174,7 @@ export const ar: Messages = {
   "checkout.area": "المنطقة",
   "checkout.selectArea": "اختر المنطقة…",
   "checkout.areaOption": "{name} · رسوم {fee}",
-  "checkout.areaOptionEta": "{name} · رسوم {fee} · ~{min} دقيقة",
+  "checkout.areaOptionEta": "{name} · رسوم {fee} · ~{duration}",
   "checkout.address": "العنوان",
   "checkout.addressPlaceholder": "الشارع / تفاصيل المبنى",
   "checkout.notes": "ملاحظات (اختياري)",
@@ -198,7 +224,6 @@ export const ar: Messages = {
   "order.receiptPending": "الإيصال الضريبي قيد الإصدار",
   "order.delivery": "توصيل",
   "order.pickup": "استلام من الفرع",
-  "order.etaMinutes": "~{min} دقيقة",
   "order.branch": "الفرع",
   "order.paymentLine": "{method} · {status}",
   "order.sendWhatsapp": "أرسل الطلب عبر واتساب",
@@ -219,6 +244,9 @@ export const ar: Messages = {
   "status.cancelled": "ملغي",
 
   "paymentMethod.cash": "نقداً",
+  "paymentMethod.instapay": "إنستاباي",
+  "paymentMethod.vodafone_cash": "فودافون كاش",
+  "paymentMethod.mobile_wallet": "محفظة إلكترونية",
 
   "paymentStatus.unpaid": "غير مدفوع",
   "paymentStatus.pending_verification": "بانتظار التحقق",
@@ -226,6 +254,41 @@ export const ar: Messages = {
   "paymentStatus.paid": "مدفوع",
   "paymentStatus.refunded": "مُسترد",
   "paymentStatus.partially_refunded": "مُسترد جزئياً",
+
+  // ── WhatsApp prefill (the message a shopper sends the store) ──────────────
+  "whatsapp.order": "طلب رقم #{number}",
+  "whatsapp.delivery": "توصيل",
+  "whatsapp.pickup": "استلام من الفرع",
+  "whatsapp.line": "{quantity}× {name}",
+  "whatsapp.more_zero": "لا أصناف أخرى",
+  "whatsapp.more_one": "+ صنف آخر",
+  "whatsapp.more_two": "+ صنفان آخران",
+  "whatsapp.more_few": "+ {count} أصناف أخرى",
+  "whatsapp.more_many": "+ {count} صنفاً آخر",
+  "whatsapp.more_other": "+ {count} صنف آخر",
+  "whatsapp.total": "الإجمالي: {total}",
+
+  // ── API refusals, by the `code` the route returns ─────────────────────────
+  "apiError.order_validation": "تعذّر إتمام الطلب، يرجى مراجعة عناصر السلة",
+  "apiError.branch_not_accepting_orders": "هذا الفرع لا يستقبل الطلبات حالياً",
+  "apiError.area_not_deliverable": "منطقة التوصيل غير متاحة",
+  "apiError.invalid_schedule": "هذا الموعد غير متاح — يرجى اختيار وقت آخر",
+  "apiError.order_not_found": "الطلب غير موجود",
+  "apiError.invalid_transition": "لم يعد من الممكن تعديل هذا الطلب",
+  "apiError.payment_method_not_enabled": "طريقة الدفع غير متاحة",
+  "apiError.invalid_proof": "الرجاء إدخال رقم مرجع الدفعة",
+  "apiError.feature_unavailable": "الطلب عبر الإنترنت غير متاح لهذا المتجر حالياً",
+  "apiError.product_not_found": "أحد أصناف سلتك لم يعد متاحاً — يرجى إزالته والمحاولة مرة أخرى",
+  "apiError.invalid_modifier_rules": "يرجى مراجعة الإضافات التي اخترتها لأصناف سلتك",
+  "apiError.invalid_variant": "أحد الخيارات التي اخترتها لم يعد متاحاً — يرجى الاختيار من جديد",
+  "apiError.invalid_request": "حدث خطأ في الطلب — يرجى تحديث الصفحة والمحاولة مرة أخرى",
+  "apiError.not_found": "غير موجود",
+  "apiError.server_error": "حدث خطأ من جانبنا — يرجى المحاولة بعد قليل",
+  "apiError.rx_sign_in_required": "يرجى تسجيل الدخول لرفع الروشتة",
+  "apiError.rx_not_available": "رفع الروشتة غير متاح لهذا المتجر",
+  "apiError.rx_unsupported_type": "يرجى رفع ملف بصيغة JPG أو PNG أو WebP أو PDF.",
+  "apiError.rx_too_large": "يجب ألا يتجاوز حجم ملف الروشتة 8 ميجابايت.",
+  "apiError.rx_storage_failed": "تعذّر رفع الروشتة — يرجى المحاولة مرة أخرى",
 
   // ── customer account ──────────────────────────────────────────────────────
   "account.wrongHost": "الحسابات متاحة على موقع كل متجر.",

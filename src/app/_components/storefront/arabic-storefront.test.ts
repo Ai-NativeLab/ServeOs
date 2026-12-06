@@ -142,6 +142,17 @@ describe("Arabic checkout, account and order status render no English interface 
     expect(html).toContain("تأكيد الطلب");
   });
 
+  it("a payment method left at its default name is translated; one the merchant named is not", () => {
+    const methods = [
+      { type: "vodafone_cash", label: "Vodafone Cash", payToDetail: "01000000000" },
+      { type: "instapay", label: "حساب المحل", payToDetail: "shop@instapay" },
+    ];
+    const html = render("ar", React.createElement(CheckoutForm, { ...checkoutProps, methods }));
+    expect(html).toMatch(/<option[^>]*value="vodafone_cash"[^>]*>فودافون كاش<\/option>/);
+    expect(html).toMatch(/<option[^>]*value="instapay"[^>]*>حساب المحل<\/option>/);
+    expect(latinLeftovers(html)).toEqual([]);
+  });
+
   it("the checkout form in English is unchanged for an English shopper", () => {
     const html = render("en", React.createElement(CheckoutForm, checkoutProps));
     expect(html).toContain("Diavola");

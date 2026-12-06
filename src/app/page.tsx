@@ -30,7 +30,7 @@ export default async function Home({
   const surface = h.get("x-surface");
   const slug = h.get("x-tenant-slug");
   const locale = h.get("x-locale") === "ar" ? "ar" : "en";
-  const { t, money } = createI18n(locale);
+  const { t, tn, money } = createI18n(locale);
 
   if (surface === "storefront" && slug) {
     const tenant = await getRequestTenantBySlug(slug);
@@ -96,7 +96,9 @@ export default async function Home({
         : (() => {
             const min = Math.min(...etaMinutesList);
             const max = Math.max(...etaMinutesList);
-            return min === max ? t("store.eta", { min }) : t("store.etaRange", { min, max });
+            return t("time.approx", {
+              duration: min === max ? tn("time.minutes", min) : tn("time.minutesRange", max, { min, max }),
+            });
           })();
 
     const minOrderAmounts = activeAreas

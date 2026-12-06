@@ -24,7 +24,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const { token } = await params;
   const h = await headers();
   const slug = h.get("x-tenant-slug");
-  const { t, money, text, locale } = await getI18n();
+  const { t, tn, money, text, locale } = await getI18n();
   if (!slug) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
@@ -228,7 +228,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           {order.fulfillmentType === "delivery" ? (
             <p className="mt-1.5 text-ink">
               {areaName}
-              {eta ? ` · ${t("order.etaMinutes", { min: eta })}` : ""}
+              {eta ? ` · ${t("time.approx", { duration: tn("time.minutes", eta) })}` : ""}
               {order.deliveryAddressText && <><br /><span className="text-muted-foreground">{order.deliveryAddressText}</span></>}
             </p>
           ) : (
@@ -249,9 +249,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
               buildOrderWhatsappMessage({
                 orderNumber: order.orderNumber,
                 fulfillmentType: order.fulfillmentType,
-                items: order.items.map((it) => ({ quantity: it.quantity, nameEn: it.nameEn })),
+                items: order.items.map((it) => ({ quantity: it.quantity, nameEn: it.nameEn, nameAr: it.nameAr })),
                 total: Number(order.total).toFixed(2),
-              }),
+              }, { t, tn, text }),
             )}
             target="_blank"
             rel="noopener noreferrer"

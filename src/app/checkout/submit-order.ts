@@ -10,7 +10,7 @@
 export type CheckoutOrderBody = Record<string, unknown>;
 
 export type CheckoutSubmitOutcome =
-  | { kind: "upload_failed"; error: string }
+  | { kind: "upload_failed"; error: string; code?: string }
   | {
       kind: "response";
       ok: boolean;
@@ -36,8 +36,8 @@ export async function submitCheckoutOrder(input: {
     fd.append("file", input.rxFile);
     const rxRes = await doFetch("/api/prescriptions", { method: "POST", body: fd });
     if (!rxRes.ok) {
-      const rxData = (await rxRes.json().catch(() => ({}))) as { error?: string };
-      return { kind: "upload_failed", error: rxData.error ?? "Failed to upload prescription" };
+      const rxData = (await rxRes.json().catch(() => ({}))) as { error?: string; code?: string };
+      return { kind: "upload_failed", error: rxData.error ?? "Failed to upload prescription", ...(rxData.code && { code: rxData.code }) };
     }
     prescriptionId = ((await rxRes.json()) as { id: string }).id;
   }

@@ -4,6 +4,8 @@ import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_comp
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
 import { useI18n } from "@/lib/i18n/client";
+import { apiErrorMessage } from "@/lib/i18n/api-errors";
+import { paymentMethodLabel } from "@/lib/i18n/payment-method";
 import { computeOrderTotals, type CheckoutPricing } from "@/lib/order-totals";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
 import { Button } from "@/components/ui/button";
@@ -66,7 +68,7 @@ export function CheckoutForm({
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
 }) {
-  const { t, money, text, locale } = useI18n();
+  const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("delivery");
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
@@ -198,9 +200,9 @@ export function CheckoutForm({
         },
       });
       if (outcome.kind === "upload_failed") {
-        // The upload route answers in English only; an Arabic shopper gets
-        // the dictionary's message instead of a foreign-language one.
-        setError(locale === "en" ? outcome.error : t("checkout.rxUploadFailed"));
+        // Worded from the dictionary by the upload's error code, so it is in
+        // the shopper's language whatever the route answered in.
+        setError(apiErrorMessage({ t, locale }, outcome, "checkout.rxUploadFailed"));
         setSubmitting(false);
         return;
       }
@@ -209,14 +211,14 @@ export function CheckoutForm({
       const { data } = outcome;
       if (!outcome.ok) {
         if (data.code === "out_of_stock") {
-          setError(t("checkout.errOutOfStock", { error: data.error ?? "" }));
+          setError(t("checkout.errOutOfStock", { error: apiErrorMessage({ t, locale }, data) }));
         } else if (data.code === "rx_required") {
           // The server judged this basket prescription-gated. Drop a consumed
           // upload id so the field re-arms for a fresh photo (#185).
           setRxUploadedId(null);
-          setError(data.error ?? t("checkout.errUploadRx"));
+          setError(apiErrorMessage({ t, locale }, data, "checkout.errUploadRx"));
         } else {
-          setError(data.error ?? t("common.somethingWrong"));
+          setError(apiErrorMessage({ t, locale }, data));
         }
         setSubmitting(false);
         return;
@@ -482,7 +484,7 @@ export function CheckoutForm({
                     {t(a.etaMinutes ? "checkout.areaOptionEta" : "checkout.areaOption", {
                       name: text(a.nameEn, a.nameAr),
                       fee: money(Number(a.deliveryFee), currency),
-                      min: a.etaMinutes ?? 0,
+                      duration: tn("time.minutes", a.etaMinutes ?? 0),
                     })}
                   </option>
                 ))}
@@ -544,7 +546,7 @@ export function CheckoutForm({
           >
             <option value="cash">{t("checkout.cashOnDelivery")}</option>
             {methods.map((m) => (
-              <option key={m.type} value={m.type}>{m.label}</option>
+              <option key={m.type} value={m.type}>{paymentMethodLabel({ t }, m)}</option>
             ))}
           </select>
         </div>
@@ -582,7 +584,7 @@ export function CheckoutForm({
       >
         {submitting
           ? t("checkout.placing")
-          : t("checkout.placeOrder", { method: selectedMethod ? selectedMethod.label : t("checkout.cash"), total: money(totals.total, currency) })}
+          : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
     </div>

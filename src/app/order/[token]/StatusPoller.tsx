@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { orderStatusMeta, type StatusLabelOverrides } from "@/lib/order-status";
 import { useI18n } from "@/lib/i18n/client";
+import { apiErrorMessage } from "@/lib/i18n/api-errors";
 import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents, RELAXED_POLL_MS } from "@/lib/realtime-client";
 import type { OrderStatus } from "@/server/ordering/schema";
@@ -70,7 +71,7 @@ export function StatusPoller({
         const s = await fetch(`/api/orders/${token}/status?slug=${encodeURIComponent(slug)}`);
         if (s.ok) setStatus((await s.json()).status);
       } else {
-        setCancelError(data.error ?? t("order.cancelFailed"));
+        setCancelError(apiErrorMessage({ t, locale }, data, "order.cancelFailed"));
       }
     } catch {
       setCancelError(t("common.networkError"));
