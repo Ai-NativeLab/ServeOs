@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { getStorefrontMetadata, PLATFORM_ICONS } from "@/server/tenancy/storefront-metadata";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
+import { LocaleProvider } from "@/lib/i18n/client";
 import { ServiceWorkerRegister } from "./sw-register";
 import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
 import "./globals.css";
@@ -24,9 +25,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const h = await headers();
   const surface = h.get("x-surface");
   const isStorefront = surface === "storefront";
-  // Marketing is Arabic-first and the proxy declares the locale, so the correct
-  // dir/lang ship in the first byte — no client-side flip, no layout reflow.
-  // Every other surface is unchanged: no x-locale, so en/ltr as before.
+  // The proxy declares the locale — for marketing from the URL, for a
+  // storefront from the shopper's cookie or the store's default — so the
+  // correct dir/lang ship in the first byte: no client-side flip, no reflow.
+  // Dashboard and admin get no x-locale, so en/ltr as before.
   const locale = h.get("x-locale") === "ar" ? "ar" : "en";
   // A merchant colour is set on <body> so it also reaches the storefront pages
   // outside the template shell (checkout, order status, account). With no
@@ -42,9 +44,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}`}
     >
       <head>{isStorefront && <link rel="manifest" href="/manifest.webmanifest" />}</head>
-      <body style={bodyStyle as React.CSSProperties | undefined}>
+      <body data-surface={surface ?? undefined} style={bodyStyle as React.CSSProperties | undefined}>
         {isStorefront && <ServiceWorkerRegister />}
-        {children}
+        <LocaleProvider locale={locale}>{children}</LocaleProvider>
       </body>
     </html>
   );

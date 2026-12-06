@@ -7,6 +7,8 @@ import {
   AlertDialogCancel, AlertDialogAction,
 } from "@/components/ui/alert-dialog";
 import { orderStatusMeta, type StatusLabelOverrides } from "@/lib/order-status";
+import { useI18n } from "@/lib/i18n/client";
+import { apiErrorMessage } from "@/lib/i18n/api-errors";
 import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents, RELAXED_POLL_MS } from "@/lib/realtime-client";
 import type { OrderStatus } from "@/server/ordering/schema";
@@ -19,7 +21,7 @@ const POLL_MS = 5000;
 const ORDER_EVENTS: TenantEventType[] = ["orders.changed", "sync.applied"];
 
 export function StatusPoller({
-  token, slug, initialStatus, steps, terminal, cancellable, statusOverrides, realtime,
+  token, slug, initialStatus, steps, terminal, cancellable, statusOverrides, statusLabels, realtime,
 }: {
   token: string;
   slug: string;
@@ -28,8 +30,12 @@ export function StatusPoller({
   terminal: string[];
   cancellable: boolean;
   statusOverrides?: StatusLabelOverrides;
+  /** Every status this page can show, already in the shopper's language.
+   *  Wins over `statusOverrides`, which is the older English-only seam. */
+  statusLabels?: Record<string, string>;
   realtime: TenantRealtimeConfig | null;
 }) {
+  const { t, locale } = useI18n();
   const [status, setStatus] = useState(initialStatus);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const done = terminal.includes(status);
@@ -55,24 +61,24 @@ export function StatusPoller({
   async function cancel() {
     setCancelError(null);
     try {
-      const res = await fetch(`/api/orders/${token}/cancel?slug=${encodeURIComponent(slug)}`, { method: "POST" });
+      const res = await fetch(`/api/orders/${token}/cancel?slug=${encodeURIComponent(slug)}&locale=${locale}`, { method: "POST" });
       const data = await res.json();
       if (res.ok) {
         setStatus(data.status);
       } else if (data.code === "invalid_transition") {
-        setCancelError("The restaurant has already confirmed this order — contact them directly to change it.");
+        setCancelError(t("order.cancelTooLate"));
         // re-sync to the true status
         const s = await fetch(`/api/orders/${token}/status?slug=${encodeURIComponent(slug)}`);
         if (s.ok) setStatus((await s.json()).status);
       } else {
-        setCancelError(data.error ?? "Couldn't cancel the order.");
+        setCancelError(apiErrorMessage({ t, locale }, data, "order.cancelFailed"));
       }
     } catch {
-      setCancelError("Network error — please try again.");
+      setCancelError(t("common.networkError"));
     }
   }
 
-  const label = (s: string) => orderStatusMeta(s as OrderStatus, statusOverrides).label;
+  const label = (s: string) => statusLabels?.[s] ?? orderStatusMeta(s as OrderStatus, statusOverrides).label;
   const currentIdx = steps.indexOf(status);
   const failed = status === "cancelled" || status === "rejected";
 
@@ -94,7 +100,7 @@ export function StatusPoller({
                   {!isLast && (
                     <span
                       aria-hidden
-                      className={`absolute left-[9px] top-5 -bottom-1 w-0.5 transition-colors ${
+                      className={`absolute start-[9px] top-5 -bottom-1 w-0.5 transition-colors ${
                         isDone ? "bg-primary" : "bg-border"
                       }`}
                     />
@@ -135,19 +141,19 @@ export function StatusPoller({
               type="button"
               className="mt-4 rounded-full border border-destructive/40 px-4 py-2 text-sm font-medium text-destructive transition-colors hover:bg-destructive/5"
             >
-              Cancel order
+              {t("order.cancel")}
             </button>
           </AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Cancel this order?</AlertDialogTitle>
+              <AlertDialogTitle>{t("order.cancelTitle")}</AlertDialogTitle>
               <AlertDialogDescription>
-                This can&apos;t be undone. You can only cancel while the restaurant hasn&apos;t confirmed yet.
+                {t("order.cancelBody")}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
-              <AlertDialogCancel>Keep order</AlertDialogCancel>
-              <AlertDialogAction onClick={cancel}>Cancel order</AlertDialogAction>
+              <AlertDialogCancel>{t("order.keep")}</AlertDialogCancel>
+              <AlertDialogAction onClick={cancel}>{t("order.cancel")}</AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

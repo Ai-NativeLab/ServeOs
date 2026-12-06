@@ -1,9 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
-import { arabicDescription } from "./bilingual";
+import { productText } from "./bilingual";
+import { useI18n } from "@/lib/i18n/client";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
-import { formatMoney } from "@/lib/money";
 import type { MenuProduct } from "./ProductCard";
 
 export function ProductSheet({
@@ -15,6 +15,7 @@ export function ProductSheet({
   onAdd: (product: MenuProduct, optionIds: string[], quantity: number) => void;
   currency: string;
 }) {
+  const { t, money, text: pick, locale } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
   const [quantity, setQuantity] = useState(1);
 
@@ -44,12 +45,13 @@ export function ProductSheet({
     .reduce((s, o) => s + Number(o.priceDelta), 0);
   const unitPrice = product.effectivePrice + deltas;
   const total = unitPrice * quantity;
+  const text = productText(locale, product);
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="flex flex-col gap-0">
+      <SheetContent className="flex flex-col gap-0" closeLabel={t("common.close")}>
         {/* mt-4 keeps the image clear of the sheet's close button, which is
-            absolutely positioned at top-4 right-4. The sheet's p-6 leaves a
+            absolutely positioned at top-4 end-4. The sheet's p-6 leaves a
             24px gutter and the icon eats 16px of it, so without this the X's
             bottom-left corner sits ON the photo — overlapping it by 8px in
             both directions. */}
@@ -58,7 +60,7 @@ export function ProductSheet({
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={product.imageUrl}
-              alt={product.nameEn}
+              alt={text.name}
               loading="lazy"
               width={800}
               height={500}
@@ -69,17 +71,17 @@ export function ProductSheet({
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <SheetHeader>
-            <SheetTitle className="text-xl sm:text-2xl">{product.nameEn}</SheetTitle>
+            <SheetTitle className="text-xl sm:text-2xl">{text.name}</SheetTitle>
             {/* The Arabic name comes along too. The grid card already shows both
                 names, so a detail sheet that drops to English-only — and then
                 carries an Arabic description under it — reads like a bug. */}
-            {product.nameAr && (
-              <span dir="rtl" className="block text-sm text-muted-foreground">{product.nameAr}</span>
+            {text.secondaryName && (
+              <span dir="rtl" className="block text-sm text-muted-foreground">{text.secondaryName}</span>
             )}
-            {product.descriptionEn && <SheetDescription>{product.descriptionEn}</SheetDescription>}
-            {arabicDescription(product.descriptionEn, product.descriptionAr) && (
+            {text.description && <SheetDescription>{text.description}</SheetDescription>}
+            {text.secondaryDescription && (
               <SheetDescription dir="rtl">
-                {arabicDescription(product.descriptionEn, product.descriptionAr)}
+                {text.secondaryDescription}
               </SheetDescription>
             )}
           </SheetHeader>
@@ -89,9 +91,9 @@ export function ProductSheet({
             return (
               <div key={g.id} className="mt-5">
                 <div className="flex items-baseline justify-between">
-                  <span className="eyebrow text-ink">{g.nameEn}</span>
+                  <span className="eyebrow text-ink">{pick(g.nameEn, g.nameAr)}</span>
                   <span className="text-xs font-medium text-muted-foreground">
-                    {g.required ? "Required" : "Optional"}
+                    {g.required ? t("product.required") : t("product.optional")}
                   </span>
                 </div>
                 <div className="mt-2 flex flex-col gap-2">
@@ -114,11 +116,11 @@ export function ProductSheet({
                             onChange={() => toggle(g.maxSelections, ids, o.id)}
                             className="accent-primary"
                           />
-                          <span className={isSelected ? "font-medium text-ink" : "text-ink"}>{o.nameEn}</span>
+                          <span className={isSelected ? "font-medium text-ink" : "text-ink"}>{pick(o.nameEn, o.nameAr)}</span>
                         </span>
                         {Number(o.priceDelta) > 0 && (
                           <span className={isSelected ? "font-medium text-primary-ink" : "text-muted-foreground"}>
-                            +{formatMoney(Number(o.priceDelta), currency)}
+                            +{money(Number(o.priceDelta), currency)}
                           </span>
                         )}
                       </label>
@@ -131,13 +133,13 @@ export function ProductSheet({
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
-          <div className="inline-flex items-center gap-1 rounded-full border border-border pl-1 pr-1">
+          <div className="inline-flex items-center gap-1 rounded-full border border-border px-1">
             {/* size-11 (44px) hit area — was a bare glyph with no padding, well under the 44px tap-target minimum */}
-            <button type="button" onClick={() => setQuantity((q) => Math.max(1, q - 1))} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label="Decrease quantity">
+            <button type="button" onClick={() => setQuantity((q) => Math.max(1, q - 1))} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label={t("common.decreaseQuantity")}>
               −
             </button>
             <span className="w-4 text-center font-display font-semibold text-ink">{quantity}</span>
-            <button type="button" onClick={() => setQuantity((q) => q + 1)} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label="Increase quantity">
+            <button type="button" onClick={() => setQuantity((q) => q + 1)} className="grid size-11 place-items-center rounded-full text-lg leading-none text-ink transition-colors hover:text-primary-ink" aria-label={t("common.increaseQuantity")}>
               +
             </button>
           </div>
@@ -150,7 +152,7 @@ export function ProductSheet({
             }}
             className="flex-1 rounded-full"
           >
-            {product.inStock ? `Add — ${formatMoney(total, currency)}` : "Out of stock"}
+            {product.inStock ? t("product.add", { price: money(total, currency) }) : t("common.outOfStock")}
           </Button>
         </div>
       </SheetContent>

@@ -1,5 +1,5 @@
 import { StorefrontShell, type StorefrontTemplateProps } from "./StorefrontShell";
-import { VERTICAL_ACCENTS, VERTICAL_STOREFRONT_COPY } from "@/server/verticals";
+import { VERTICAL_ACCENTS, getVerticalStorefrontCopy } from "@/server/verticals";
 import { ShopBrowser } from "./shop/ShopBrowser";
 
 export function PharmacyStorefront(props: Omit<StorefrontTemplateProps, "accent" | "config" | "catalog">) {
@@ -7,7 +7,7 @@ export function PharmacyStorefront(props: Omit<StorefrontTemplateProps, "accent"
     <StorefrontShell
       {...props}
       accent={VERTICAL_ACCENTS.pharmacy}
-      config={VERTICAL_STOREFRONT_COPY.pharmacy}
+      config={getVerticalStorefrontCopy("pharmacy", props.locale ?? "en")}
       catalog={
         <ShopBrowser
           menu={props.menu}

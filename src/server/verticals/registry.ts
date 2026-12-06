@@ -123,6 +123,17 @@ export const VERTICAL_STOREFRONT_COPY: Record<VerticalId, VerticalStorefrontCopy
   }),
 ) as Record<VerticalId, VerticalStorefrontCopy>;
 
+/** The storefront shell's copy for a vertical, in the shopper's language. */
+export function getVerticalStorefrontCopy(key: VerticalId, locale: "en" | "ar"): VerticalStorefrontCopy {
+  const d = REGISTRY[key];
+  return {
+    menuHeading: d.terminology.storefrontHeading[locale],
+    showWhatsapp: d.storefront.showWhatsapp,
+    emptyMenuTitle: d.terminology.emptyCatalogTitle[locale],
+    emptyMenuDesc: d.terminology.emptyCatalogBody[locale],
+  };
+}
+
 /** Resolve the storefront template for a tenant's vertical. Unknown → restaurant. */
 export function selectStorefrontTemplate(vertical: VerticalId | null | undefined): VerticalId {
   return vertical && (VERTICAL_IDS as readonly string[]).includes(vertical) ? vertical : "restaurant";

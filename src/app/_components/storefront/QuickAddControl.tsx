@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { useI18n } from "@/lib/i18n/client";
+import { createI18n, type I18n } from "@/lib/i18n";
 
 /**
  * The card's add affordance. A configurable product gets one "+" that opens
@@ -27,6 +29,7 @@ export function QuickAddControl({
   onIncrement?: () => void;
   onDecrement?: () => void;
 }) {
+  const { t } = useI18n();
   const addRef = useRef<HTMLButtonElement>(null);
   const incRef = useRef<HTMLButtonElement>(null);
   // Which control should take focus after the add button and the stepper
@@ -61,7 +64,7 @@ export function QuickAddControl({
             onQuickAdd?.();
           }
         }}
-        aria-label={configurable ? `Select options for ${productName}` : `Add ${productName} to cart`}
+        aria-label={t(configurable ? "product.selectOptionsAria" : "product.addToCartAria", { name: productName })}
         className={`${button} text-lg`}
       >
         +
@@ -77,7 +80,7 @@ export function QuickAddControl({
           if (quantity <= 1) pendingFocus.current = "add";
           onDecrement?.();
         }}
-        aria-label={`Decrease quantity of ${productName}`}
+        aria-label={t("product.decreaseOfAria", { name: productName })}
         className={`${button} text-sm font-bold`}
       >
         −
@@ -87,7 +90,7 @@ export function QuickAddControl({
         ref={incRef}
         type="button"
         onClick={() => onIncrement?.()}
-        aria-label={`Increase quantity of ${productName}`}
+        aria-label={t("product.increaseOfAria", { name: productName })}
         className={`${button} text-sm font-bold`}
       >
         +
@@ -107,6 +110,6 @@ export function CartAnnouncer({ message }: { message: string }) {
   );
 }
 
-export function quantityAnnouncement(name: string, quantity: number): string {
-  return quantity > 0 ? `${name}: ${quantity} in cart` : `${name} removed from cart`;
+export function quantityAnnouncement(name: string, quantity: number, t: I18n["t"] = createI18n("en").t): string {
+  return quantity > 0 ? t("product.inCart", { name, count: quantity }) : t("product.removedFromCart", { name });
 }

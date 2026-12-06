@@ -115,3 +115,14 @@ describe("submitCheckoutOrder: the fiscal tax-receipt email", () => {
     expect(orderPost(fetchImpl)).not.toHaveProperty("customerEmail");
   });
 });
+
+describe("submitCheckoutOrder passes the upload's error code on", () => {
+  it("so the form can word the refusal in the shopper's language", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(json(400, { error: "File is too large (max 8 MB)", code: "rx_too_large" }));
+    const out = await submitCheckoutOrder({
+      rxFile: new File(["x"], "big.jpg"), rxUploadedId: null, body: orderBody,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(out).toEqual({ kind: "upload_failed", error: "File is too large (max 8 MB)", code: "rx_too_large" });
+  });
+});

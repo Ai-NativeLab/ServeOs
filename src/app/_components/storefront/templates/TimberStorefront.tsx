@@ -1,5 +1,5 @@
 import { StorefrontShell, type StorefrontTemplateProps } from "./StorefrontShell";
-import { VERTICAL_ACCENTS, VERTICAL_STOREFRONT_COPY } from "@/server/verticals";
+import { VERTICAL_ACCENTS, getVerticalStorefrontCopy } from "@/server/verticals";
 import { ShopBrowser } from "./shop/ShopBrowser";
 
 export function TimberStorefront(props: Omit<StorefrontTemplateProps, "accent" | "config" | "catalog">) {
@@ -7,7 +7,7 @@ export function TimberStorefront(props: Omit<StorefrontTemplateProps, "accent" |
     <StorefrontShell
       {...props}
       accent={VERTICAL_ACCENTS.timber}
-      config={VERTICAL_STOREFRONT_COPY.timber}
+      config={getVerticalStorefrontCopy("timber", props.locale ?? "en")}
       catalog={
         <ShopBrowser
           menu={props.menu}

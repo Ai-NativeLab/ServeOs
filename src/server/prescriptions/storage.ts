@@ -29,13 +29,13 @@ export async function uploadPrescriptionImage(
   tenantId: string,
   customerId: string,
   file: File,
-): Promise<{ path: string } | { error: string; status: number }> {
+): Promise<{ path: string } | { error: string; code: string; status: number }> {
   const ext = RX_ALLOWED_CONTENT_TYPES[file.type];
-  if (!ext) return { error: "Unsupported file type (use JPG, PNG, WebP or PDF)", status: 400 };
-  if (file.size > RX_MAX_BYTES) return { error: "File is too large (max 8 MB)", status: 400 };
+  if (!ext) return { error: "Unsupported file type (use JPG, PNG, WebP or PDF)", code: "rx_unsupported_type", status: 400 };
+  if (file.size > RX_MAX_BYTES) return { error: "File is too large (max 8 MB)", code: "rx_too_large", status: 400 };
 
   const cfg = storageConfig();
-  if (!cfg) return { error: "Prescription storage is not configured", status: 500 };
+  if (!cfg) return { error: "Prescription storage is not configured", code: "rx_storage_failed", status: 500 };
 
   const path = `${tenantId}/${customerId}/${randomUUID()}.${ext}`;
   const res = await fetch(`${cfg.url}/storage/v1/object/${BUCKET}/${path}`, {
@@ -49,7 +49,7 @@ export async function uploadPrescriptionImage(
     },
     body: await file.arrayBuffer(),
   });
-  if (!res.ok) return { error: "Storage error", status: 502 };
+  if (!res.ok) return { error: "Storage error", code: "rx_storage_failed", status: 502 };
   return { path };
 }
 

@@ -32,8 +32,12 @@ function SheetOverlay({ className, ...props }: React.ComponentProps<typeof Sheet
 }
 
 function SheetContent({
-  className, children, showCloseButton = true, ...props
-}: React.ComponentProps<typeof SheetPrimitive.Content> & { showCloseButton?: boolean }) {
+  className, children, showCloseButton = true, closeLabel = "Close", ...props
+}: React.ComponentProps<typeof SheetPrimitive.Content> & {
+  showCloseButton?: boolean;
+  /** Screen-reader name of the close button; the storefront passes a translation. */
+  closeLabel?: string;
+}) {
   return (
     <SheetPrimitive.Portal>
       <SheetOverlay />
@@ -52,10 +56,10 @@ function SheetContent({
         {showCloseButton && (
           <SheetPrimitive.Close
             data-slot="sheet-close"
-            className="absolute top-4 right-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:outline-hidden"
+            className="absolute top-4 end-4 rounded-xs opacity-70 transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:outline-hidden"
           >
             <XIcon className="size-4" />
-            <span className="sr-only">Close</span>
+            <span className="sr-only">{closeLabel}</span>
           </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Content>

@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { NextRequest } from "next/server";
-import { proxy } from "./proxy";
+
+// The storefront branch reads the store's default locale; stubbed so this
+// suite stays database-free. Its behaviour is covered in
+// proxy-storefront-locale.test.ts.
+vi.mock("@/server/tenancy/default-locale", () => ({ getTenantDefaultLocale: async () => "ar" }));
+
+const { proxy } = await import("./proxy");
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -21,31 +27,31 @@ describe("proxy() passes /api/health through unrewritten", () => {
     ["serveos.tech", "marketing"], // prod apex
     ["www.serveos.tech", "marketing"], // prod www
     ["ghost.serveos.tech", "storefront"], // unknown tenant still passes through
-  ])("%s → surface %s, no rewrite", (host, surface) => {
+  ])("%s → surface %s, no rewrite", async (host, surface) => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
-    const res = run(host);
+    const res = await run(host);
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();
     expect(res.headers.get("location")).toBeNull();
     expect(res.headers.get("x-middleware-request-x-surface")).toBe(surface);
   });
 
-  it("qa apex (ROOT_DOMAIN=qa.serveos.tech) → marketing, no rewrite", () => {
+  it("qa apex (ROOT_DOMAIN=qa.serveos.tech) → marketing, no rewrite", async () => {
     vi.stubEnv("ROOT_DOMAIN", "qa.serveos.tech");
-    const res = run("qa.serveos.tech");
+    const res = await run("qa.serveos.tech");
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();
     expect(res.headers.get("x-middleware-request-x-surface")).toBe("marketing");
   });
 
-  it("sets the tenant slug for a storefront host", () => {
+  it("sets the tenant slug for a storefront host", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
-    const res = run("roma.serveos.tech");
+    const res = await run("roma.serveos.tech");
     expect(res.headers.get("x-middleware-request-x-surface")).toBe("storefront");
     expect(res.headers.get("x-middleware-request-x-tenant-slug")).toBe("roma");
   });
 
-  it("strips a spoofed x-tenant-slug on non-storefront hosts", () => {
+  it("strips a spoofed x-tenant-slug on non-storefront hosts", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
-    const res = run("www.serveos.tech", { "x-tenant-slug": "evil" });
+    const res = await run("www.serveos.tech", { "x-tenant-slug": "evil" });
     expect(res.headers.get("x-middleware-request-x-tenant-slug")).toBeNull();
     expect(res.headers.get("x-middleware-override-headers")).not.toContain(
       "x-tenant-slug",
@@ -58,45 +64,45 @@ function marketingRequest(host: string, path: string) {
 }
 
 describe("proxy locale handling on the marketing surface", () => {
-  it("rewrites / to /ar and stamps the Arabic locale", () => {
+  it("rewrites / to /ar and stamps the Arabic locale", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
-    const res = proxy(marketingRequest("serveos.localhost", "/"));
+    const res = await proxy(marketingRequest("serveos.localhost", "/"));
     expect(res.headers.get("x-middleware-rewrite")).toContain("/ar");
     expect(res.headers.get("x-middleware-request-x-locale")).toBe("ar");
   });
 
-  it("passes /en through with the English locale", () => {
+  it("passes /en through with the English locale", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
-    const res = proxy(marketingRequest("serveos.localhost", "/en"));
+    const res = await proxy(marketingRequest("serveos.localhost", "/en"));
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();
     expect(res.headers.get("x-middleware-request-x-locale")).toBe("en");
   });
 
-  it("redirects /ar to the canonical root", () => {
+  it("redirects /ar to the canonical root", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
-    const res = proxy(marketingRequest("serveos.localhost", "/ar"));
+    const res = await proxy(marketingRequest("serveos.localhost", "/ar"));
     expect(res.status).toBe(307);
     expect(res.headers.get("location")).toBe("http://serveos.localhost/");
   });
 
-  it("leaves the storefront surface untouched", () => {
+  it("never rewrites the storefront surface, which declares the store's own locale", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
-    const res = proxy(marketingRequest("roma.serveos.localhost", "/"));
+    const res = await proxy(marketingRequest("roma.serveos.localhost", "/"));
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();
-    expect(res.headers.get("x-middleware-request-x-locale")).toBeNull();
+    expect(res.headers.get("x-middleware-request-x-locale")).toBe("ar");
     expect(res.headers.get("x-middleware-request-x-tenant-slug")).toBe("roma");
   });
 
-  it("leaves /login on the marketing host untouched", () => {
+  it("leaves /login on the marketing host untouched", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
-    const res = proxy(marketingRequest("serveos.localhost", "/login"));
+    const res = await proxy(marketingRequest("serveos.localhost", "/login"));
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();
     expect(res.headers.get("x-middleware-request-x-locale")).toBeNull();
   });
 
-  it("still passes /api/health through on the marketing host", () => {
+  it("still passes /api/health through on the marketing host", async () => {
     vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
-    const res = proxy(marketingRequest("serveos.localhost", "/api/health"));
+    const res = await proxy(marketingRequest("serveos.localhost", "/api/health"));
     expect(res.headers.get("x-middleware-rewrite")).toBeNull();
     expect(res.headers.get("x-middleware-request-x-locale")).toBeNull();
   });

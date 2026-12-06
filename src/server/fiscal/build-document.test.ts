@@ -62,6 +62,7 @@ const order: Order = {
   customerPhone: "+201000000000",
   customerEmail: null,
   notes: null,
+  locale: null,
   cashierUserId: null,
   rxReviewStatus: "not_required",
   customerId: null,

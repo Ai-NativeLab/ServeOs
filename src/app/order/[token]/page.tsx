@@ -7,7 +7,9 @@ import { tenantRealtimeConfig } from "@/server/realtime/token";
 import { listBranches, listDeliveryAreas } from "@/server/branches/service";
 import { getVerticalTerms, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import { buildOrderWhatsappMessage, whatsappChatLink } from "@/lib/whatsapp";
-import { formatMoney } from "@/lib/money";
+import { getI18n } from "@/lib/i18n/server";
+import type { MessageKey } from "@/lib/i18n";
+import { LanguageSwitch } from "@/app/_components/storefront/LanguageSwitch";
 import { formatDayTime } from "@/lib/datetime";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { getSaleFiscalStatusByToken } from "@/server/fiscal/read-model";
@@ -22,10 +24,11 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const { token } = await params;
   const h = await headers();
   const slug = h.get("x-tenant-slug");
+  const { t, tn, money, text, locale } = await getI18n();
   if (!slug) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
-        <EmptyState title="Not found" />
+        <EmptyState title={t("common.notFound")} />
       </main>
     );
   }
@@ -35,7 +38,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   if (!tenant || !order) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
-        <EmptyState title="Order not found" />
+        <EmptyState title={t("order.notFound")} />
       </main>
     );
   }
@@ -63,22 +66,32 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const areas = order.fulfillmentType === "delivery" && order.deliveryAreaId
     ? await listDeliveryAreas(tenant.id, order.branchId)
     : [];
-  const eta = areas.find((a) => a.id === order.deliveryAreaId)?.etaMinutes ?? null;
+  const area = areas.find((a) => a.id === order.deliveryAreaId) ?? null;
+  const eta = area?.etaMinutes ?? null;
+  // The snapshot is the English name as it was at order time. An Arabic reader
+  // gets the area's Arabic name when the area still exists and has one.
+  const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
-  const statusOverrides = { preparing: terms.statusPreparing.en, ready: terms.statusReady.en };
+  const statusLabels = Object.fromEntries(
+    [...new Set([...steps, "rejected", "cancelled"])].map((s) => [s, t(`status.${s}` as MessageKey)]),
+  );
+  // The vertical's own wording for these two ("Being packed" for a shop).
+  statusLabels.preparing = terms.statusPreparing[locale];
+  statusLabels.ready = terms.statusReady[locale];
 
   return (
     <main className="min-h-screen bg-background px-4 py-8 sm:px-6">
       <div className="mx-auto max-w-md">
-        <header className="border-b border-border pb-5">
+        <header className="relative border-b border-border pb-5">
+          <LanguageSwitch className="absolute end-0 top-0" />
           <div className="eyebrow text-muted-foreground">{tenant.name}</div>
           <h1 className="mt-1 font-display text-3xl font-extrabold tracking-tight text-ink">
-            Order #{order.orderNumber}
+            {t("order.title", { number: order.orderNumber })}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Placed {formatDayTime(order.placedAt, tenant.timezone)}
+            {t("order.placed", { when: formatDayTime(order.placedAt, tenant.timezone, locale) })}
           </p>
         </header>
 
@@ -88,7 +101,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
               <Clock className="size-4" strokeWidth={1.75} />
             </span>
             <p className="text-sm font-semibold text-ink">
-              Scheduled for {formatDayTime(order.scheduledFor, tenant.timezone)}
+              {t("order.scheduledFor", { when: formatDayTime(order.scheduledFor, tenant.timezone, locale) })}
             </p>
           </div>
         )}
@@ -100,40 +113,40 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           steps={steps}
           terminal={["completed", "rejected", "cancelled"]}
           cancellable={order.status === "pending"}
-          statusOverrides={statusOverrides}
+          statusLabels={statusLabels}
           // Scoped to the tenant whose storefront host served this page — a
           // customer cannot ask to listen anywhere else.
           realtime={tenantRealtimeConfig(tenant.id)}
         />
 
         <section className="card-lift mt-6 rounded-2xl border border-border bg-card p-5">
-          <div className="eyebrow text-muted-foreground">Receipt</div>
+          <div className="eyebrow text-muted-foreground">{t("order.receipt")}</div>
           <div className="mt-3 space-y-2">
             {order.items.map((it) => (
               <div key={it.id} className="flex justify-between gap-3 text-sm">
                 <div>
-                  <div className="text-ink">{it.quantity}× {it.nameEn}</div>
+                  <div className="text-ink">{it.quantity}× {text(it.nameEn, it.nameAr)}</div>
                   {it.selectedModifiers.length > 0 && (
                     <div className="text-xs text-muted-foreground">
-                      {it.selectedModifiers.map((m) => m.optionNameEn).join(", ")}
+                      {it.selectedModifiers.map((m) => text(m.optionNameEn, m.optionNameAr)).join(locale === "ar" ? "، " : ", ")}
                     </div>
                   )}
                 </div>
-                <span className="font-mono">{formatMoney(Number(it.lineTotal), currency)}</span>
+                <span className="font-mono">{money(Number(it.lineTotal), currency)}</span>
               </div>
             ))}
           </div>
           <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm text-muted-foreground">
-            <div className="flex justify-between"><span>Subtotal</span><span className="font-mono">{formatMoney(Number(order.subtotal), currency)}</span></div>
-            <div className="flex justify-between"><span>VAT {Number(order.vatRateSnapshot)}%</span><span className="font-mono">{formatMoney(Number(order.vatAmount), currency)}</span></div>
+            <div className="flex justify-between"><span>{t("order.subtotal")}</span><span className="font-mono">{money(Number(order.subtotal), currency)}</span></div>
+            <div className="flex justify-between"><span>{t("order.vat", { rate: Number(order.vatRateSnapshot) })}</span><span className="font-mono">{money(Number(order.vatAmount), currency)}</span></div>
             {order.serviceChargeAmount != null && Number(order.serviceChargeAmount) > 0 && (
-              <div className="flex justify-between"><span>Service charge</span><span className="font-mono">{formatMoney(Number(order.serviceChargeAmount), currency)}</span></div>
+              <div className="flex justify-between"><span>{t("order.serviceCharge")}</span><span className="font-mono">{money(Number(order.serviceChargeAmount), currency)}</span></div>
             )}
             {order.fulfillmentType === "delivery" && (
-              <div className="flex justify-between"><span>Delivery</span><span className="font-mono">{formatMoney(Number(order.deliveryFee), currency)}</span></div>
+              <div className="flex justify-between"><span>{t("order.deliveryFee")}</span><span className="font-mono">{money(Number(order.deliveryFee), currency)}</span></div>
             )}
             <div className="flex justify-between font-display font-bold text-ink">
-              <span>Total</span><span className="font-mono">{formatMoney(Number(order.total), currency)}</span>
+              <span>{t("order.total")}</span><span className="font-mono">{money(Number(order.total), currency)}</span>
             </div>
           </div>
         </section>
@@ -163,8 +176,8 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           <section className="card-lift mt-4 rounded-2xl border border-border bg-card p-5 text-sm">
             <div className="eyebrow text-muted-foreground">
               {fiscalView.kind === "invoice" || fiscalView.kind === "invoice-pending"
-                ? "Tax invoice"
-                : "Tax receipt"}
+                ? t("order.taxInvoice")
+                : t("order.taxReceipt")}
             </div>
             {fiscalView.kind === "receipt" && (
               <>
@@ -172,20 +185,20 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
                     rendered data: URL, which the image optimizer cannot take. */}
                 <img
                   src={fiscalView.qrImageDataUrl}
-                  alt="ETA receipt QR code"
+                  alt={t("order.qrAlt")}
                   width={128}
                   height={128}
                   className="mx-auto mt-3 size-32"
                 />
                 {fiscalView.etaUuid && (
                   <p className="mt-2 break-all text-center text-xs text-muted-foreground">
-                    ETA UUID: {fiscalView.etaUuid}
+                    {t("order.etaUuid", { uuid: fiscalView.etaUuid })}
                   </p>
                 )}
               </>
             )}
             {fiscalView.kind === "invoice" && (
-              <p className="mt-1.5 break-all text-ink">ETA number: {fiscalView.etaLongId}</p>
+              <p className="mt-1.5 break-all text-ink">{t("order.etaNumber", { number: fiscalView.etaLongId })}</p>
             )}
             {/* THE FALLBACK IS `else`-SHAPED, not a third equality test, and
                 that is what makes it total. The two branches above are the
@@ -201,8 +214,8 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             {fiscalView.kind !== "receipt" && fiscalView.kind !== "invoice" && (
               <p className="mt-1.5 text-muted-foreground">
                 {fiscalView.kind === "invoice-pending"
-                  ? "Tax invoice — pending ETA number"
-                  : "Fiscal receipt pending"}
+                  ? t("order.invoicePending")
+                  : t("order.receiptPending")}
               </p>
             )}
           </section>
@@ -210,21 +223,23 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
 
         <section className="card-lift mt-4 rounded-2xl border border-border bg-card p-5 text-sm">
           <div className="eyebrow text-muted-foreground">
-            {order.fulfillmentType === "delivery" ? "Delivery" : "Pickup"}
+            {order.fulfillmentType === "delivery" ? t("order.delivery") : t("order.pickup")}
           </div>
           {order.fulfillmentType === "delivery" ? (
             <p className="mt-1.5 text-ink">
-              {order.deliveryAreaNameSnapshot}
-              {eta ? ` · ~${eta} min` : ""}
+              {areaName}
+              {eta ? ` · ${t("time.approx", { duration: tn("time.minutes", eta) })}` : ""}
               {order.deliveryAddressText && <><br /><span className="text-muted-foreground">{order.deliveryAddressText}</span></>}
             </p>
           ) : (
             <p className="mt-1.5 text-ink">
-              {branch?.name ?? "Branch"}
+              {branch?.name ?? t("order.branch")}
               {branch?.address && <><br /><span className="text-muted-foreground">{branch.address}</span></>}
             </p>
           )}
-          <p className="mt-2 text-muted-foreground">Cash · {order.paymentStatus}</p>
+          <p className="mt-2 text-muted-foreground">
+            {t("order.paymentLine", { method: t("paymentMethod.cash"), status: t(`paymentStatus.${order.paymentStatus}` as MessageKey) })}
+          </p>
         </section>
 
         {whatsappNumber && (
@@ -234,16 +249,16 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
               buildOrderWhatsappMessage({
                 orderNumber: order.orderNumber,
                 fulfillmentType: order.fulfillmentType,
-                items: order.items.map((it) => ({ quantity: it.quantity, nameEn: it.nameEn })),
+                items: order.items.map((it) => ({ quantity: it.quantity, nameEn: it.nameEn, nameAr: it.nameAr })),
                 total: Number(order.total).toFixed(2),
-              }),
+              }, { t, tn, text }),
             )}
             target="_blank"
             rel="noopener noreferrer"
             className="card-lift mt-5 inline-flex items-center gap-2 rounded-full bg-[#25D366] px-5 py-2.5 text-sm font-semibold text-white transition-all hover:brightness-95 active:scale-[0.98]"
           >
             <MessageCircle className="size-4" strokeWidth={2} />
-            Send order via WhatsApp
+            {t("order.sendWhatsapp")}
           </a>
         )}
       </div>

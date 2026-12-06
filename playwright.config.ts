@@ -11,6 +11,18 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   use: {
     baseURL: "http://localhost:3000",
+    // Storefronts render in the store's default locale, and that default is
+    // Arabic. The specs here are written against the English interface, so
+    // every browser context starts with the shopper's language cookie set to
+    // English — exactly what tapping the header switch does. The Arabic spec
+    // (arabic-storefront.spec.ts) clears this to exercise the store default.
+    storageState: {
+      cookies: [{
+        name: "serveos-locale", value: "en", domain: ".serveos.localhost", path: "/",
+        expires: -1, httpOnly: false, secure: false, sameSite: "Lax",
+      }],
+      origins: [],
+    },
     trace: process.env.CI ? "on-first-retry" : "off",
   },
   webServer: {

@@ -9,7 +9,16 @@ import type { Cart, CartLine } from "../cart";
 const clearState = vi.hoisted(() => ({ confirming: false, set: (() => {}) as (v: boolean) => void }));
 vi.mock("react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react")>();
-  return { ...actual, useState: () => [clearState.confirming, clearState.set] };
+  return {
+    ...actual,
+    useState: () => [clearState.confirming, clearState.set],
+    // The drawer also reads its language through useI18n(). Called outside a
+    // render there is no dispatcher, so the two hooks that needs are stubbed
+    // to what they would return with no provider mounted: the context default
+    // (English) and the memoised value itself.
+    useContext: (ctx: { _currentValue: unknown }) => ctx._currentValue,
+    useMemo: (factory: () => unknown) => factory(),
+  };
 });
 
 const { CartDrawer } = await import("./CartDrawer");

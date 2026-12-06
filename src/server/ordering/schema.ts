@@ -67,6 +67,14 @@ export const orders = pgTable("orders", {
    */
   customerEmail: text("customer_email"),
   notes: text("notes"),
+  /**
+   * The language the shopper placed this order in ("en" | "ar"), as the
+   * storefront declared it. Null for every order that never stated one: POS
+   * and WhatsApp sales, and everything placed before the storefront was
+   * translated. Recorded so anything that later speaks to the customer about
+   * this order can do it in the language they ordered in.
+   */
+  locale: text("locale"),
   cashierUserId: uuid("cashier_user_id"),
   rxReviewStatus: rxReviewStatusEnum("rx_review_status").notNull().default("not_required"),
   /** P2: set when a signed-in customer checks out; guest orders stay null forever. */

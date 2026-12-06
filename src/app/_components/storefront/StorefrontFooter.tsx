@@ -1,14 +1,14 @@
 import { Phone, MessageCircle } from "lucide-react";
 import type { OpeningHours } from "@/server/branches/schema";
 import { whatsappChatLink } from "@/lib/whatsapp";
-
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+import type { I18n, MessageKey } from "@/lib/i18n";
 
 export function StorefrontFooter({
-  branch, whatsappNumber,
+  branch, whatsappNumber, t,
 }: {
   branch: { name: string; address: string | null; phone: string | null; openingHours: OpeningHours } | null;
   whatsappNumber: string | null;
+  t: I18n["t"];
 }) {
   if (!branch && !whatsappNumber) return null;
   return (
@@ -16,7 +16,7 @@ export function StorefrontFooter({
       <div className="mx-auto grid max-w-3xl gap-6 sm:grid-cols-3">
         {branch && (
           <div>
-            <div className="eyebrow text-muted-foreground">Find us</div>
+            <div className="eyebrow text-muted-foreground">{t("store.findUs")}</div>
             <p className="mt-2 font-sans font-semibold text-ink">{branch.name}</p>
             {branch.address && <p className="mt-1 text-sm text-muted-foreground">{branch.address}</p>}
           </div>
@@ -24,12 +24,12 @@ export function StorefrontFooter({
 
         {branch && branch.openingHours.length > 0 && (
           <div>
-            <div className="eyebrow text-muted-foreground">Hours</div>
+            <div className="eyebrow text-muted-foreground">{t("store.hours")}</div>
             <dl className="mt-2 space-y-1 text-sm">
               {branch.openingHours.map((h) => (
                 <div key={h.day} className="flex justify-between gap-4">
-                  <dt className="text-muted-foreground">{DAYS[h.day]}</dt>
-                  <dd className="font-mono text-ink">{h.closed ? "Closed" : `${h.open}–${h.close}`}</dd>
+                  <dt className="text-muted-foreground">{t(`day.${h.day}` as MessageKey)}</dt>
+                  <dd dir="ltr" className="font-mono text-ink">{h.closed ? t("store.dayClosed") : `${h.open}–${h.close}`}</dd>
                 </div>
               ))}
             </dl>
@@ -40,7 +40,7 @@ export function StorefrontFooter({
             resolvable branch) still renders a contact column instead of an empty shell. */}
         {(branch?.phone || whatsappNumber) && (
           <div>
-            <div className="eyebrow text-muted-foreground">Get in touch</div>
+            <div className="eyebrow text-muted-foreground">{t("store.getInTouch")}</div>
             <div className="mt-2 flex flex-col gap-1.5">
               {branch?.phone && (
                 <a
@@ -48,7 +48,7 @@ export function StorefrontFooter({
                   className="flex items-center gap-1.5 text-sm font-medium text-primary-ink transition-colors hover:text-primary-ink/80"
                 >
                   <Phone className="size-3.5 shrink-0" strokeWidth={1.75} />
-                  {branch.phone}
+                  <span dir="ltr">{branch.phone}</span>
                 </a>
               )}
               {whatsappNumber && (
@@ -59,7 +59,7 @@ export function StorefrontFooter({
                   className="flex items-center gap-1.5 text-sm font-medium text-primary-ink transition-colors hover:text-primary-ink/80"
                 >
                   <MessageCircle className="size-3.5 shrink-0" strokeWidth={1.75} />
-                  WhatsApp us
+                  {t("store.whatsappUs")}
                 </a>
               )}
             </div>

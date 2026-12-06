@@ -43,6 +43,27 @@ describe("placeOrder", () => {
     expect((await getOrder(t.id, res.orderId)).customerPhone).toBe("01012345678");
   });
 
+  it("records the language the shopper ordered in", async () => {
+    const { t, branch, pizza } = await setup("po-locale-ar");
+    const res = await placeOrder(t.id, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "أحمد", customerPhone: "01012345678",
+      locale: "ar",
+      lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [] }],
+    });
+    const { getOrder } = await import("./service");
+    expect((await getOrder(t.id, res.orderId)).locale).toBe("ar");
+  });
+
+  it("leaves the language empty for a caller that does not state one", async () => {
+    const { t, branch, pizza } = await setup("po-locale-none");
+    const res = await placeOrder(t.id, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "Ahmed", customerPhone: "01012345678",
+      lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [] }],
+    });
+    const { getOrder } = await import("./service");
+    expect((await getOrder(t.id, res.orderId)).locale).toBeNull();
+  });
+
   it("creates a delivery order and returns number + token", async () => {
     const { t, branch, pizza, cheese, area } = await setup("po1");
     const res = await placeOrder(t.id, {

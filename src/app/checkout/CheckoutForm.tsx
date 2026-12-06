@@ -1,9 +1,11 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { loadCart, clearCart, cartSubtotal, type Cart } from "../_components/cart";
+import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_components/cart";
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
-import { formatMoney } from "@/lib/money";
+import { useI18n } from "@/lib/i18n/client";
+import { apiErrorMessage } from "@/lib/i18n/api-errors";
+import { paymentMethodLabel } from "@/lib/i18n/payment-method";
 import { computeOrderTotals, type CheckoutPricing } from "@/lib/order-totals";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
 import { Button } from "@/components/ui/button";
@@ -66,6 +68,7 @@ export function CheckoutForm({
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
 }) {
+  const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("delivery");
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
@@ -128,19 +131,19 @@ export function CheckoutForm({
   async function submit() {
     setError(null);
     if (hasRxLine && !customer) {
-      setError("Please sign in or create an account to order prescription items.");
+      setError(t("checkout.errSignInForRx"));
       return;
     }
     if (hasRxLine && !rxFile && !rxUploadedId) {
-      setError("Please upload your prescription before placing this order.");
+      setError(t("checkout.errUploadRx"));
       return;
     }
     if (fulfillment === "delivery" && (!areaId || !address.trim())) {
-      setError("Please choose an area and enter your address.");
+      setError(t("checkout.errAreaAddress"));
       return;
     }
     if (when === "scheduled" && !slotIso) {
-      setError("Please pick a time.");
+      setError(t("checkout.errPickTime"));
       return;
     }
     // Stale-slot pre-check (spec §3): if the picked slot slipped under the
@@ -148,19 +151,15 @@ export function CheckoutForm({
     // server would 422 anyway.
     if (when === "scheduled" && new Date(slotIso).getTime() < Date.now() + 30 * 60_000) {
       setSlotIso("");
-      setError("That time is no longer available — please pick a new one.");
+      setError(t("checkout.errSlotGone"));
       return;
     }
     if (!isValidCustomerPhone(phone, country)) {
-      setError(
-        country === "SA"
-          ? "Please enter a valid Saudi mobile number (e.g. 05XXXXXXXX) · يرجى إدخال رقم جوال سعودي صحيح"
-          : "Please enter a valid Egyptian mobile number (e.g. 01XXXXXXXXX) · يرجى إدخال رقم هاتف مصري صحيح"
-      );
+      setError(t(country === "SA" ? "checkout.errPhoneSA" : "checkout.errPhoneEG"));
       return;
     }
     if (missingPaymentRef) {
-      setError("Please enter your payment reference.");
+      setError(t("checkout.errPaymentRef"));
       return;
     }
     // A PRE-CHECK, exactly like the stale-slot one above, and for the same
@@ -171,7 +170,7 @@ export function CheckoutForm({
     // not the only caller); this one is what makes the message actionable.
     const emailError = checkoutEmailError(fiscalEnabled, email);
     if (emailError) {
-      setError(emailError);
+      setError(t("checkout.emailInvalid"));
       return;
     }
     setSubmitting(true);
@@ -184,6 +183,9 @@ export function CheckoutForm({
         rxUploadedId,
         body: {
           slug, branchId, fulfillmentType: fulfillment,
+          // The language this order was placed in: the server answers refusals
+          // in it and records it on the order (R1).
+          locale,
           customerName: name, customerPhone: phone, notes,
           ...checkoutEmailPayload(fiscalEnabled, email),
           areaId: fulfillment === "delivery" ? areaId : undefined,
@@ -198,7 +200,9 @@ export function CheckoutForm({
         },
       });
       if (outcome.kind === "upload_failed") {
-        setError(outcome.error);
+        // Worded from the dictionary by the upload's error code, so it is in
+        // the shopper's language whatever the route answered in.
+        setError(apiErrorMessage({ t, locale }, outcome, "checkout.rxUploadFailed"));
         setSubmitting(false);
         return;
       }
@@ -207,14 +211,14 @@ export function CheckoutForm({
       const { data } = outcome;
       if (!outcome.ok) {
         if (data.code === "out_of_stock") {
-          setError(`${data.error} — please remove it from your cart or reduce the quantity.`);
+          setError(t("checkout.errOutOfStock", { error: apiErrorMessage({ t, locale }, data) }));
         } else if (data.code === "rx_required") {
           // The server judged this basket prescription-gated. Drop a consumed
           // upload id so the field re-arms for a fresh photo (#185).
           setRxUploadedId(null);
-          setError(data.error ?? "Please upload your prescription before placing this order.");
+          setError(apiErrorMessage({ t, locale }, data, "checkout.errUploadRx"));
         } else {
-          setError(data.error ?? "Something went wrong");
+          setError(apiErrorMessage({ t, locale }, data));
         }
         setSubmitting(false);
         return;
@@ -231,26 +235,26 @@ export function CheckoutForm({
       clearCart();
       window.location.href = `/order/${placed.statusToken}`;
     } catch {
-      setError("Network error — please try again.");
+      setError(t("common.networkError"));
       setSubmitting(false);
     }
   }
 
   if (cart.lines.length === 0) {
-    return <p className="mt-6 text-sm text-muted-foreground">Your cart is empty.</p>;
+    return <p className="mt-6 text-sm text-muted-foreground">{t("checkout.cartEmpty")}</p>;
   }
 
   if (branchMismatch) {
     return (
       <div className="card-lift mt-6 rounded-2xl border border-border bg-card p-5">
         <p className="text-sm text-ink">
-          Your cart was built for a different branch than <strong className="font-semibold">{branchName}</strong>.
+          {t("checkout.branchMismatch", { branch: branchName })}
         </p>
         <a
           href={`/checkout?slug=${encodeURIComponent(slug)}&branch=${cart.branchId}`}
           className="mt-4 inline-flex rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary/90 active:scale-[0.98]"
         >
-          Continue with your cart&apos;s branch →
+          {t("checkout.continueWithCartBranch")}
         </a>
       </div>
     );
@@ -267,19 +271,19 @@ export function CheckoutForm({
       <div className="flex gap-1 rounded-full bg-muted p-1">
         {(["delivery", "pickup"] as const).map((f) => (
           <button key={f} type="button" onClick={() => setFulfillment(f)} className={`${segment(fulfillment === f)} capitalize`}>
-            {f}
+            {t(f === "delivery" ? "checkout.delivery" : "checkout.pickup")}
           </button>
         ))}
       </div>
 
       <div>
-        <div className="eyebrow text-muted-foreground">When</div>
+        <div className="eyebrow text-muted-foreground">{t("checkout.when")}</div>
         <div className="mt-2 flex gap-1 rounded-full bg-muted p-1">
           <button type="button" disabled={!openNow} onClick={() => setWhen("asap")} className={segment(when === "asap")}>
-            ASAP{!openNow && " (closed)"}
+            {t(openNow ? "checkout.asap" : "checkout.asapClosed")}
           </button>
           <button type="button" disabled={slots.length === 0} onClick={() => setWhen("scheduled")} className={segment(when === "scheduled")}>
-            Schedule
+            {t("checkout.schedule")}
           </button>
         </div>
         {when === "scheduled" && slots.length > 0 && (
@@ -295,7 +299,7 @@ export function CheckoutForm({
                       slotDay === d ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-ink"
                     }`}
                   >
-                    {d}
+                    {t(d === "Today" ? "checkout.today" : "checkout.tomorrow")}
                   </button>
                 ))}
               </div>
@@ -316,12 +320,12 @@ export function CheckoutForm({
                   {s.label.split(" ")[1]}
                 </button>
               ))}
-              {daySlots.length === 0 && <p className="text-sm text-muted-foreground">No times available {slotDay.toLowerCase()}.</p>}
+              {daySlots.length === 0 && <p className="text-sm text-muted-foreground">{t(slotDay === "Today" ? "checkout.noTimesToday" : "checkout.noTimesTomorrow")}</p>}
             </div>
           </div>
         )}
         {when === "scheduled" && slots.length === 0 && (
-          <p className="mt-2 text-sm text-muted-foreground">No schedulable times in the next two days.</p>
+          <p className="mt-2 text-sm text-muted-foreground">{t("checkout.noSlots")}</p>
         )}
       </div>
 
@@ -330,18 +334,15 @@ export function CheckoutForm({
           <div className="flex items-start gap-3">
             <span className="text-xl">📋</span>
             <div>
-              <h4 className="text-sm font-semibold text-ink">Prescription required · روشتة طبية مطلوبة</h4>
+              <h4 className="text-sm font-semibold text-ink">{t("checkout.rxRequiredTitle")}</h4>
               <p className="mt-1 text-xs text-muted-foreground">
-                Your cart contains prescription items. Legally, a pharmacist must review your doctor&apos;s prescription before dispensing. Please sign in or register to attach your prescription.
-              </p>
-              <p dir="rtl" className="mt-1 text-xs text-muted-foreground">
-                تحتوي سلتك على أدوية تتطلب وصفة طبية. يرجى تسجيل الدخول أو إنشاء حساب لإرفاق الروشتة.
+                {t("checkout.rxSignInBody")}
               </p>
               <a
                 href={`/account?next=${encodeURIComponent(`/checkout?slug=${slug}&branch=${branchId}`)}`}
                 className="mt-3 inline-flex items-center rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
               >
-                Sign in or Register →
+                {t("checkout.rxSignInCta")}
               </a>
             </div>
           </div>
@@ -353,17 +354,14 @@ export function CheckoutForm({
           <div>
             <div className="flex items-center justify-between">
               <Label htmlFor="co-prescription" className="text-sm font-semibold text-ink">
-                Prescription upload · إرفاق الروشتة
+                {t("checkout.rxUploadLabel")}
               </Label>
               <span className="rounded-full bg-status-pending/20 px-2 py-0.5 text-[10px] font-medium text-status-pending-fg">
-                Rx required
+                {t("checkout.rxRequiredBadge")}
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Please attach a clear photo or PDF of your doctor&apos;s prescription (JPG, PNG, WebP or PDF, max 8 MB).
-            </p>
-            <p dir="rtl" className="mt-0.5 text-xs text-muted-foreground">
-              يرجى إرفاق صورة واضحة أو ملف PDF للروشتة (JPG، PNG، WebP أو PDF، بحد أقصى 8 ميجابايت).
+              {t("checkout.rxUploadHelp")}
             </p>
           </div>
 
@@ -372,13 +370,13 @@ export function CheckoutForm({
               <div className="flex items-center gap-3 overflow-hidden">
                 {rxPreview ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={rxPreview} alt="Prescription preview" className="size-12 rounded-lg object-cover" />
+                  <img src={rxPreview} alt={t("checkout.rxPreviewAlt")} className="size-12 rounded-lg object-cover" />
                 ) : (
                   <div className="grid size-12 place-items-center rounded-lg bg-muted text-lg">📄</div>
                 )}
                 <div className="min-w-0">
                   <p className="truncate text-xs font-medium text-ink">{rxFile.name}</p>
-                  <p className="text-[11px] text-muted-foreground">{(rxFile.size / 1024 / 1024).toFixed(2)} MB</p>
+                  <p className="text-[11px] text-muted-foreground">{t("checkout.fileSizeMb", { size: (rxFile.size / 1024 / 1024).toFixed(2) })}</p>
                 </div>
               </div>
               <button
@@ -390,7 +388,7 @@ export function CheckoutForm({
                 }}
                 className="text-xs font-medium text-destructive hover:underline"
               >
-                Remove
+                {t("common.remove")}
               </button>
             </div>
           ) : (
@@ -406,11 +404,11 @@ export function CheckoutForm({
                   if (!f) return;
                   const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
                   if (!allowed.includes(f.type)) {
-                    setRxError("Please upload a JPG, PNG, WebP, or PDF file.");
+                    setRxError(t("checkout.rxBadType"));
                     return;
                   }
                   if (f.size > 8 * 1024 * 1024) {
-                    setRxError("Prescription file must be under 8 MB.");
+                    setRxError(t("checkout.rxTooLarge"));
                     return;
                   }
                   setRxFile(f);
@@ -426,8 +424,8 @@ export function CheckoutForm({
                 className="flex cursor-pointer flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center transition-colors hover:border-primary-ink/50 hover:bg-muted/40"
               >
                 <span className="text-xl">📎</span>
-                <span className="mt-1 text-xs font-semibold text-ink">Click to upload prescription</span>
-                <span className="text-[11px] text-muted-foreground">JPG, PNG, WebP or PDF up to 8 MB</span>
+                <span className="mt-1 text-xs font-semibold text-ink">{t("checkout.rxClickToUpload")}</span>
+                <span className="text-[11px] text-muted-foreground">{t("checkout.rxFormats")}</span>
               </label>
             </div>
           )}
@@ -437,17 +435,17 @@ export function CheckoutForm({
 
       <div className="card-lift space-y-3 rounded-2xl border border-border bg-card p-4">
         <div className="grid gap-1.5">
-          <Label htmlFor="co-name">Name</Label>
-          <Input id="co-name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
+          <Label htmlFor="co-name">{t("checkout.name")}</Label>
+          <Input id="co-name" placeholder={t("checkout.name")} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="grid gap-1.5">
           <div className="flex items-center justify-between">
-            <Label htmlFor="co-phone">Phone · الهاتف</Label>
-            <span className="text-xs text-muted-foreground">{getPhoneFormatHint(country)}</span>
+            <Label htmlFor="co-phone">{t("checkout.phone")}</Label>
+            <span className="text-xs text-muted-foreground">{getPhoneFormatHint(country, locale)}</span>
           </div>
           <Input
             id="co-phone"
-            placeholder={getPhoneFormatHint(country)}
+            placeholder={getPhoneFormatHint(country, locale)}
             inputMode="tel"
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
@@ -466,38 +464,41 @@ export function CheckoutForm({
             nothing else. */}
         {fiscalEnabled && (
           <div className="grid gap-1.5">
-            <Label htmlFor="co-email">Email (optional) — for your tax receipt</Label>
-            <Input id="co-email" placeholder="you@example.com" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Label htmlFor="co-email">{t("checkout.email")}</Label>
+            <Input id="co-email" placeholder={t("checkout.emailPlaceholder")} dir="ltr" className="text-start" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
           </div>
         )}
         {fulfillment === "delivery" && (
           <>
             <div className="grid gap-1.5">
-              <Label htmlFor="co-area">Area</Label>
+              <Label htmlFor="co-area">{t("checkout.area")}</Label>
               <select
                 id="co-area"
                 value={areaId}
                 onChange={(e) => setAreaId(e.target.value)}
                 className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
               >
-                <option value="">Select area…</option>
+                <option value="">{t("checkout.selectArea")}</option>
                 {areas.map((a) => (
                   <option key={a.id} value={a.id}>
-                    {a.nameEn} · fee {formatMoney(Number(a.deliveryFee), currency)}
-                    {a.etaMinutes ? ` · ~${a.etaMinutes} min` : ""}
+                    {t(a.etaMinutes ? "checkout.areaOptionEta" : "checkout.areaOption", {
+                      name: text(a.nameEn, a.nameAr),
+                      fee: money(Number(a.deliveryFee), currency),
+                      duration: tn("time.minutes", a.etaMinutes ?? 0),
+                    })}
                   </option>
                 ))}
               </select>
             </div>
             <div className="grid gap-1.5">
-              <Label htmlFor="co-address">Address</Label>
-              <Input id="co-address" placeholder="Street / building details" value={address} onChange={(e) => setAddress(e.target.value)} />
+              <Label htmlFor="co-address">{t("checkout.address")}</Label>
+              <Input id="co-address" placeholder={t("checkout.addressPlaceholder")} value={address} onChange={(e) => setAddress(e.target.value)} />
             </div>
           </>
         )}
         <div className="grid gap-1.5">
-          <Label htmlFor="co-notes">Notes (optional)</Label>
-          <Input id="co-notes" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+          <Label htmlFor="co-notes">{t("checkout.notes")}</Label>
+          <Input id="co-notes" placeholder={t("checkout.notes")} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </div>
       </div>
 
@@ -505,35 +506,35 @@ export function CheckoutForm({
         <div className="divide-y divide-border">
           {cart.lines.map((l, i) => (
             <div key={i} className="flex justify-between py-2 text-sm">
-              <span className="text-ink">{l.quantity}× {l.nameEn}</span>
-              <span className="font-mono text-ink">{formatMoney(l.unitPrice * l.quantity, currency)}</span>
+              <span className="text-ink">{l.quantity}× {lineName(l, locale)}</span>
+              <span className="font-mono text-ink">{money(l.unitPrice * l.quantity, currency)}</span>
             </div>
           ))}
         </div>
         <div className="mt-2 space-y-1.5 border-t border-border pt-3 text-sm">
-          <Row label="Subtotal" value={formatMoney(totals.subtotal, currency)} />
+          <Row label={t("checkout.subtotal")} value={money(totals.subtotal, currency)} />
           {totals.serviceChargeAmount > 0 && (
-            <Row label="Service charge" value={formatMoney(totals.serviceChargeAmount, currency)} />
+            <Row label={t("checkout.serviceCharge")} value={money(totals.serviceChargeAmount, currency)} />
           )}
           {totals.vatAmount > 0 && (
             <Row
-              label={totals.vatIncludedInPrices ? `VAT ${totals.vatRate}% (included)` : `VAT ${totals.vatRate}%`}
-              value={formatMoney(totals.vatAmount, currency)}
+              label={t(totals.vatIncludedInPrices ? "checkout.vatIncluded" : "checkout.vat", { rate: totals.vatRate })}
+              value={money(totals.vatAmount, currency)}
             />
           )}
-          {fulfillment === "delivery" && <Row label="Delivery" value={formatMoney(totals.deliveryFee, currency)} />}
-          <Row label="Total" value={formatMoney(totals.total, currency)} bold />
+          {fulfillment === "delivery" && <Row label={t("checkout.deliveryFee")} value={money(totals.deliveryFee, currency)} />}
+          <Row label={t("checkout.total")} value={money(totals.total, currency)} bold />
         </div>
         {minShortfall > 0 && (
           <p className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive">
-            Add {formatMoney(minShortfall, currency)} more to reach this area&apos;s minimum order.
+            {t("checkout.minShortfall", { amount: money(minShortfall, currency) })}
           </p>
         )}
       </div>
 
       <div className="card-lift space-y-2 rounded-2xl border border-border bg-card p-4">
         <div className="grid gap-1.5">
-          <Label htmlFor="co-payment">Payment</Label>
+          <Label htmlFor="co-payment">{t("checkout.payment")}</Label>
           <select
             id="co-payment"
             value={payMethod}
@@ -543,9 +544,9 @@ export function CheckoutForm({
             }}
             className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
           >
-            <option value="cash">Cash on delivery</option>
+            <option value="cash">{t("checkout.cashOnDelivery")}</option>
             {methods.map((m) => (
-              <option key={m.type} value={m.type}>{m.label}</option>
+              <option key={m.type} value={m.type}>{paymentMethodLabel({ t }, m)}</option>
             ))}
           </select>
         </div>
@@ -553,15 +554,20 @@ export function CheckoutForm({
           <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
             <p className="text-ink">
               {selectedMethod.payToDetail ? (
-                <>Send payment to <span className="font-semibold">{selectedMethod.payToDetail}</span>, then enter your reference below.</>
+                // The sentence comes from the dictionary; the pay-to detail keeps
+                // its emphasis by splitting around the placeholder.
+                (() => {
+                  const [before, after] = t("checkout.sendPaymentTo", { detail: "\u0000" }).split("\u0000");
+                  return <>{before}<span dir="ltr" className="font-semibold">{selectedMethod.payToDetail}</span>{after}</>;
+                })()
               ) : (
-                "Enter your payment reference below."
+                t("checkout.enterReferenceBelow")
               )}
             </p>
             <Input
               value={payRef}
               onChange={(e) => setPayRef(e.target.value)}
-              placeholder="Transaction reference"
+              placeholder={t("checkout.referencePlaceholder")}
               aria-invalid={missingPaymentRef}
               className="mt-2"
             />
@@ -576,9 +582,11 @@ export function CheckoutForm({
         disabled={submitting || !name || !phone || minShortfall > 0 || missingPaymentRef}
         className="card-lift w-full rounded-full py-6 text-base transition-all active:scale-[0.98]"
       >
-        {submitting ? "Placing…" : `Place order (${selectedMethod ? selectedMethod.label : "Cash"}) — ${formatMoney(totals.total, currency)}`}
+        {submitting
+          ? t("checkout.placing")
+          : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
-      <p className="text-xs text-muted-foreground">Final price is confirmed by the restaurant.</p>
+      <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
     </div>
   );
 }

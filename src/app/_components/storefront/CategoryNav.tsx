@@ -1,7 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
+import { useI18n } from "@/lib/i18n/client";
 
-export function CategoryNav({ categories }: { categories: { id: string; nameEn: string }[] }) {
+export function CategoryNav({ categories }: { categories: { id: string; nameEn: string; nameAr?: string | null }[] }) {
+  const { text } = useI18n();
   const [active, setActive] = useState(categories[0]?.id ?? "");
 
   useEffect(() => {
@@ -29,7 +31,7 @@ export function CategoryNav({ categories }: { categories: { id: string; nameEn: 
             onClick={(e) => { e.preventDefault(); document.getElementById(`category-${c.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" }); }}
             className={`whitespace-nowrap rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${active === c.id ? "bg-ink text-background" : "bg-card text-ink"}`}
           >
-            {c.nameEn}
+            {text(c.nameEn, c.nameAr)}
           </a>
         ))}
       </div>

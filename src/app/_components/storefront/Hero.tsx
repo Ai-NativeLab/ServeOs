@@ -1,4 +1,5 @@
 import { LogoMark } from "@/components/brand/LogoMark";
+import { LanguageSwitch } from "./LanguageSwitch";
 
 export function Hero({
   name, logoUrl, coverImageUrl, tagline, cuisine, area, openLabel, etaLabel, minOrderLabel,
@@ -15,6 +16,13 @@ export function Hero({
           ? <img src={coverImageUrl} alt="" width={1200} height={512} loading="eager" className="h-full w-full object-cover" />
           : <div className="h-full w-full bg-secondary" />}
         <div className="absolute inset-0 bg-gradient-to-b from-ink/10 to-ink/75" />
+        {/* The storefront header's language switch: top corner of the cover, on
+            the trailing edge in either direction. */}
+        <div className="absolute inset-x-0 top-0 p-4 sm:p-6">
+          <div className="mx-auto flex w-full max-w-5xl justify-end">
+            <LanguageSwitch />
+          </div>
+        </div>
         <div className="absolute inset-x-0 bottom-0 p-4 sm:p-6">
           <div className="mx-auto flex w-full max-w-5xl flex-wrap gap-2">
             {openLabel && <span className="sf-chip">{openLabel}</span>}

@@ -1,15 +1,20 @@
 import { isDimensionalUom, type UnitOfMeasure } from "@/server/catalog/uom-values";
+import { localizedText, type Locale } from "@/lib/i18n";
 
 export type CartLine = {
   productId: string;
   variantId?: string;
   variantNameEn?: string;
+  variantNameAr?: string;
   nameEn: string;
   nameAr: string;
   quantity: number;
   unitPrice: number; // base + selected modifier deltas, for display only
   selectedOptionIds: string[];
   modifierSummaryEn: string;
+  /** Arabic twin of the summary. Optional: carts saved before the storefront
+   *  was translated have none, and fall back to the English one. */
+  modifierSummaryAr?: string;
   /** P4: the cut-list dimensions this line was priced from (client-computed
    *  preview; the server re-derives unitPrice from these at placeOrder). */
   dimensions?: { lengthMm?: number; widthMm?: number; thicknessMm?: number };
@@ -18,6 +23,16 @@ export type CartLine = {
 };
 
 export type Cart = { branchId: string | null; lines: CartLine[] };
+
+/** The line's product name in the shopper's language (Arabic falls back to English). */
+export function lineName(line: Pick<CartLine, "nameEn" | "nameAr">, locale: Locale): string {
+  return localizedText(locale, line.nameEn, line.nameAr);
+}
+
+/** The line's chosen options / variant in the shopper's language. */
+export function lineSummary(line: Pick<CartLine, "modifierSummaryEn" | "modifierSummaryAr">, locale: Locale): string {
+  return localizedText(locale, line.modifierSummaryEn, line.modifierSummaryAr);
+}
 
 const KEY = "serveos.cart";
 

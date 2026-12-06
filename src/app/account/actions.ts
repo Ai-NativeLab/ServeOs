@@ -11,6 +11,7 @@ import { CUSTOMER_COOKIE, currentCustomer } from "@/server/customers/require-cus
 import { withTenant } from "@/db/with-tenant";
 import { customers } from "@/server/customers/schema";
 import { eq, and } from "drizzle-orm";
+import { getI18n } from "@/lib/i18n/server";
 
 /** Tenant always resolves from the storefront host — never from a form field. */
 async function storefrontTenant() {
@@ -30,7 +31,8 @@ async function storefrontTenantId(): Promise<string | null> {
 async function validateCustomerPhone(phone: string): Promise<string | null> {
   const tenant = await storefrontTenant();
   if (!isValidCustomerPhone(phone, tenant?.country)) {
-    return `Please enter a valid mobile number (${getPhoneFormatHint(tenant?.country)}).`;
+    const { t, locale } = await getI18n();
+    return t("account.errPhone", { hint: getPhoneFormatHint(tenant?.country, locale) });
   }
   return null;
 }
@@ -46,14 +48,15 @@ export async function customerRegisterAction(
   _prev: { error?: string } | undefined,
   formData: FormData,
 ): Promise<{ error?: string }> {
+  const { t, locale } = await getI18n();
   const tenantId = await storefrontTenantId();
-  if (!tenantId) return { error: "This page only works on a shop's own site." };
+  if (!tenantId) return { error: t("account.errWrongHost") };
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   const phone = String(formData.get("phone") ?? "").trim();
-  if (!name || !email) return { error: "Name and email are required." };
-  if (password.length < 8) return { error: "Password must be at least 8 characters." };
+  if (!name || !email) return { error: t("account.errNameEmail") };
+  if (password.length < 8) return { error: t("account.errPasswordShort") };
   if (phone) {
     const phoneError = await validateCustomerPhone(phone);
     if (phoneError) return { error: phoneError };
@@ -64,7 +67,12 @@ export async function customerRegisterAction(
     const h = await headers();
     await setSessionCookie(await createCustomerSession(tenantId, customer.id, h.get("user-agent") ?? undefined));
   } catch (e) {
-    return { error: e instanceof Error ? e.message : "Registration failed." };
+    // The service's messages are English. The one a customer can act on —
+    // the address is taken — is translated; anything else is the generic line.
+    if (e instanceof Error && e.message === "An account with this email already exists") {
+      return { error: t("account.errEmailExists") };
+    }
+    return { error: locale === "en" && e instanceof Error ? e.message : t("account.errRegistration") };
   }
   revalidatePath("/account");
   return {};
@@ -74,8 +82,9 @@ export async function customerLoginAction(
   _prev: { error?: string } | undefined,
   formData: FormData,
 ): Promise<{ error?: string }> {
+  const { t } = await getI18n();
   const tenantId = await storefrontTenantId();
-  if (!tenantId) return { error: "This page only works on a shop's own site." };
+  if (!tenantId) return { error: t("account.errWrongHost") };
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
 
@@ -84,7 +93,7 @@ export async function customerLoginAction(
     const h = await headers();
     await setSessionCookie(await createCustomerSession(tenantId, customer.id, h.get("user-agent") ?? undefined));
   } catch (e) {
-    if (e instanceof CustomerAuthError) return { error: e.message };
+    if (e instanceof CustomerAuthError) return { error: t("account.errCredentials") };
     throw e;
   }
   revalidatePath("/account");
@@ -104,15 +113,16 @@ export async function customerUpdateProfileAction(
   _prev: { error?: string; saved?: boolean } | undefined,
   formData: FormData,
 ): Promise<{ error?: string; saved?: boolean }> {
+  const { t } = await getI18n();
   const tenantId = await storefrontTenantId();
-  if (!tenantId) return { error: "This page only works on a shop's own site." };
+  if (!tenantId) return { error: t("account.errWrongHost") };
   const me = await currentCustomer(tenantId);
-  if (!me) return { error: "Please sign in first." };
+  if (!me) return { error: t("account.errSignInFirst") };
 
   const name = String(formData.get("name") ?? "").trim();
   const phone = String(formData.get("phone") ?? "").trim();
   const defaultAddressText = String(formData.get("defaultAddressText") ?? "").trim();
-  if (!name) return { error: "Name is required." };
+  if (!name) return { error: t("account.errNameRequired") };
   if (phone) {
     const phoneError = await validateCustomerPhone(phone);
     if (phoneError) return { error: phoneError };

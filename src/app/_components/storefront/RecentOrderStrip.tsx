@@ -1,9 +1,18 @@
 "use client";
 import { useEffect, useState } from "react";
+import { useI18n } from "@/lib/i18n/client";
+import type { MessageKey } from "@/lib/i18n";
 import { loadRecentOrders, updateRecentOrderStatus, type RecentOrder } from "../recent-orders";
+
+/** The statuses a remembered order can be in — guards the template key below. */
+const STATUS_KEYS: Record<string, true> = {
+  "status.pending": true, "status.confirmed": true, "status.preparing": true, "status.ready": true,
+  "status.out_for_delivery": true, "status.completed": true, "status.rejected": true, "status.cancelled": true,
+};
 
 export function RecentOrderStrip({ slug }: { slug: string }) {
   const [orders, setOrders] = useState<RecentOrder[]>([]);
+  const { t } = useI18n();
 
   useEffect(() => {
     const current = loadRecentOrders();
@@ -27,8 +36,11 @@ export function RecentOrderStrip({ slug }: { slug: string }) {
           href={`/order/${o.token}`}
           className="card-lift flex items-center justify-between gap-3 rounded-full border border-border bg-card px-4 py-2.5 text-sm hover:shadow-[var(--shadow-card-hover)]"
         >
-          <span className="font-sans font-semibold text-ink">Your order · #{o.orderNumber}</span>
-          <span className="capitalize text-muted-foreground">{(o.status ?? "view").replace(/_/g, " ")} →</span>
+          <span className="font-sans font-semibold text-ink">{t("recent.yourOrder", { number: o.orderNumber })}</span>
+          <span className="capitalize text-muted-foreground">
+            {o.status && `status.${o.status}` in STATUS_KEYS ? t(`status.${o.status}` as MessageKey) : t("recent.view")}{" "}
+            <span aria-hidden className="inline-block rtl:-scale-x-100">→</span>
+          </span>
         </a>
       ))}
     </div>
