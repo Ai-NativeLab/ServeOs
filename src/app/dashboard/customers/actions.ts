@@ -2,7 +2,7 @@
 import { revalidatePath } from "next/cache";
 import { requireCustomersPermission } from "../customers-permission";
 import { actionAudit } from "@/server/audit/action-context";
-import { setTradeApproval } from "@/server/customers/service";
+import { setCustomerStatus, setTradeApproval } from "@/server/customers";
 
 export async function setTradeApprovalAction(
   _prev: { error?: string } | undefined,
@@ -20,4 +20,25 @@ export async function setTradeApprovalAction(
   }
   revalidatePath("/dashboard/customers");
   return {};
+}
+
+/**
+ * Disable a registered customer (they are signed out and cannot sign back in)
+ * or enable them again. Gated by `customers:manage` and audited under the
+ * staff member. Returns `{ error }` rather than throwing so the form can show
+ * the message.
+ */
+export async function setCustomerStatusAction(formData: FormData): Promise<void | { error: string }> {
+  const ctx = await requireCustomersPermission();
+  const customerId = String(formData.get("customerId") ?? "");
+  const status = String(formData.get("status") ?? "");
+  if (status !== "active" && status !== "disabled") return { error: "Unknown status" };
+
+  try {
+    await setCustomerStatus(ctx.tenantId, customerId, status, await actionAudit(ctx));
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "Could not update the customer." };
+  }
+  revalidatePath("/dashboard/customers");
+  revalidatePath(`/dashboard/customers/${customerId}`);
 }

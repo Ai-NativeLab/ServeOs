@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gt } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { phoneKey } from "@/lib/phone";
+import { isUuid } from "@/lib/uuid";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -211,6 +212,7 @@ export async function setCustomerStatus(
   status: Customer["status"],
   audit: AuditActorInput,
 ): Promise<Customer> {
+  if (!isUuid(customerId)) throw new Error("Customer not found");
   return withTenant(tenantId, async (tx) => {
     const [current] = await tx.select().from(customers)
       .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).limit(1).for("update");
