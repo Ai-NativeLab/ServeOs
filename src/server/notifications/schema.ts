@@ -9,6 +9,9 @@ import { users } from "@/server/auth/schema";
 export const notificationTypeEnum = pgEnum("notification_type", [
   "low_stock", "reorder_suggested", "po_sent", "po_received",
   "shift_variance", "reconciliation_exception", "refund_issued", "system_alert",
+  // A new online (web / WhatsApp) order — raised by placeOrder. Snake case like
+  // its neighbours; the audit action for the same moment is `order.placed`.
+  "order_placed",
 ]);
 export const notificationSeverityEnum = pgEnum("notification_severity", ["info", "warning", "critical"]);
 export const outboxStatusEnum = pgEnum("outbox_status", ["queued", "sending", "sent", "failed"]);

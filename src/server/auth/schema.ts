@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, uniqueIndex, boolean } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 
@@ -13,6 +13,10 @@ export const users = pgTable(
     passwordHash: text("password_hash"),
     locale: text("locale").notNull().default("ar"),
     status: text("status").notNull().default("active"),
+    /** The user's own switch for new-order alerts in the dashboard (sound +
+     *  browser notification). On by default; push is governed separately, by
+     *  whether a device holds a subscription. */
+    orderAlertsEnabled: boolean("order_alerts_enabled").notNull().default(true),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

@@ -18,6 +18,7 @@ export * from "../server/pos/refund-schema";
 export * from "../server/audit/schema";
 export * from "../server/whatsapp/schema";
 export * from "../server/notifications/schema";
+export * from "../server/order-alerts/schema";
 export * from "../server/customers/schema";
 export * from "../server/catalog/uom";
 export * from "../server/prescriptions/schema";
