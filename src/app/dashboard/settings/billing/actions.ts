@@ -6,6 +6,8 @@ import { actionAudit } from "@/server/audit/action-context";
 import { createPlanInvoice, submitInvoiceProof, listInvoicesForTenant } from "@/server/billing/service";
 import { OutstandingInvoiceExistsError } from "@/server/billing/errors";
 import type { Invoice } from "@/server/billing/schema";
+import { DEFAULT_TERM_KEY, OFFERED_TERMS } from "@/shared/billing-terms";
+import { domainErrorValue } from "../../action-errors";
 
 export async function requestUpgradeAction(planKey: string) {
   const ctx = await requireBillingPermission();
@@ -15,16 +17,29 @@ export async function requestUpgradeAction(planKey: string) {
 
 const OUTSTANDING_STATUSES = new Set<Invoice["status"]>(["open", "pending_verification"]);
 
-export async function subscribeToPlanAction(planId: string) {
-  const { tenantId } = await requireBillingPermission();
-  // Guard: never open a second plan invoice while one is still open or
-  // pending_verification — otherwise an admin could later confirm the wrong
-  // (out-of-order) invoice and mis-set the plan. See Task 10 brief.
-  const existing = await listInvoicesForTenant(tenantId);
-  if (existing.some((inv) => OUTSTANDING_STATUSES.has(inv.status))) {
-    throw new OutstandingInvoiceExistsError();
+/**
+ * Self-serve upgrade, step one: choose a plan and a term, get an invoice. The
+ * invoice is then paid by proof (submitInvoiceProofAction) and confirmed by a
+ * platform admin — the manual BillingProvider.
+ */
+export async function subscribeToPlanAction(planId: string, formData: FormData) {
+  const ctx = await requireBillingPermission();
+  // Only a term buyers are offered: `monthly` exists in the code but is below
+  // the three-month minimum, and a crafted form must not be able to choose it.
+  const term = OFFERED_TERMS.find((t) => t.key === String(formData.get("term") ?? DEFAULT_TERM_KEY));
+  if (!term) return { error: "Choose a billing term." };
+  try {
+    // Guard: never open a second plan invoice while one is still open or
+    // pending_verification — otherwise an admin could later confirm the wrong
+    // (out-of-order) invoice and mis-set the plan. See Task 10 brief.
+    const existing = await listInvoicesForTenant(ctx.tenantId);
+    if (existing.some((inv) => OUTSTANDING_STATUSES.has(inv.status))) {
+      throw new OutstandingInvoiceExistsError();
+    }
+    await createPlanInvoice(ctx.tenantId, planId, { term: term.key, audit: await actionAudit(ctx) });
+  } catch (e) {
+    return domainErrorValue(e);
   }
-  await createPlanInvoice(tenantId, planId);
   revalidatePath("/dashboard/settings/billing");
 }
 
