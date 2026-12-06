@@ -7,7 +7,11 @@ export const tenantOfflineMethods = pgTable("tenant_offline_methods", {
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   type: text("type").notNull(),          // OfflineMethodType
   label: text("label").notNull(),        // e.g. "Vodafone Cash"
-  payToDetail: text("pay_to_detail"),    // number / InstaPay address / IBAN; null for cash
+  payToDetail: text("pay_to_detail"),    // number / InstaPay address / account number or IBAN; null for cash
+  /** Bank transfer only: the bank's name and the account holder, shown to the
+   *  shopper beside the account number (which is `payToDetail`). */
+  bankName: text("bank_name"),
+  accountHolder: text("account_holder"),
   enabled: boolean("enabled").notNull().default(true),
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

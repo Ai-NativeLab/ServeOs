@@ -47,10 +47,34 @@ export function validatePayToDetail(
   }
 
   if (type === "bank") {
-    return clean.length >= 4;
+    // An IBAN (country code, two check digits, the BBAN) or a plain account
+    // number. Free text ("ask at the till") is exactly what this refuses —
+    // the shopper copies this value into their banking app.
+    const account = normalizeAccountNumber(clean);
+    return /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(account) || /^\d{6,34}$/.test(account);
   }
 
   return true;
+}
+
+/** An account number / IBAN as stored: no spaces or dashes, upper-case. */
+export function normalizeAccountNumber(raw: string): string {
+  return raw.replace(/[\s-]/g, "").toUpperCase();
+}
+
+/**
+ * Whether a configured method is complete enough to show a shopper: its pay-to
+ * detail in the right shape, and — for a bank transfer — the bank's name and
+ * the account holder as well. One rule for the settings page's warning, the
+ * save, and the checkout's decision to offer the method at all.
+ */
+export function isMethodConfigValid(
+  method: { type: string; payToDetail?: string | null; bankName?: string | null; accountHolder?: string | null },
+  country: string = "EG",
+): boolean {
+  if (!validatePayToDetail(method.type as OfflineMethodType, method.payToDetail, country)) return false;
+  if (method.type !== "bank") return true;
+  return Boolean(method.bankName?.trim()) && Boolean(method.accountHolder?.trim());
 }
 
 export function getPayToDetailHint(
