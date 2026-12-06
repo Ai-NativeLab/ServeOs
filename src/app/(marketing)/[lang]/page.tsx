@@ -33,12 +33,12 @@ const META: Record<Locale, { title: string; description: string }> = {
   ar: {
     title: "ServeOS — نظام واحد للمحل: طلبات، كاشير، وواتساب",
     description:
-      "قائمتك أونلاين، والطلبات من الطاولة ومن واتساب ومن متجرك — كلها في لوحة تحكم واحدة. بالعربي وبالجنيه المصري.",
+      "قائمتك أونلاين، والطلبات من رمز متجرك ومن واتساب ومن صفحتك — كلها في لوحة تحكم واحدة. بالعربي وبالجنيه المصري.",
   },
   en: {
     title: "ServeOS — one system for orders, counter and WhatsApp",
     description:
-      "Your menu online and orders from the table, WhatsApp and your storefront in one dashboard. Arabic-first, priced in EGP.",
+      "Your menu online and orders from your store's QR code, WhatsApp and your storefront in one dashboard. Arabic-first, priced in EGP.",
   },
 };
 

@@ -7,8 +7,8 @@ export const FAQ: Localized<FaqContent> = {
     eyebrow: "أسئلة شائعة",
     heading: "الأسئلة التي تسبق الاشتراك عادةً.",
     items: [
-      { q: "هل أحتاج أجهزة معيّنة؟", a: "لا. يعمل ServeOS من المتصفح على أي حاسوب محمول أو جهاز لوحي أو هاتف. وإن كانت لديك طابعة أو درج نقدية، فهما يعملان معه." },
-      { q: "هل بياناتي ملكي؟", a: "نعم. المنتجات والطلبات والعملاء ملكك، ويمكنك تصديرها في أي وقت." },
+      { q: "هل أحتاج أجهزة معيّنة؟", a: "لا. المتجر ولوحة التحكم يعملان من المتصفح على أي حاسوب أو جهاز لوحي أو هاتف. أما نقطة البيع فتطبيق لويندوز وماك، ويطبع الإيصالات على الطابعة التي لديك بالفعل." },
+      { q: "هل بياناتي ملكي؟", a: "نعم. المنتجات والطلبات والعملاء ملكك وتبقى ملكك. وتصدير البيانات من لوحة التحكم قادم قريبًا." },
       { q: "ماذا يحدث إذا أوقفت الاشتراك؟", a: "ينتقل حسابك إلى الباقة المجانية وتبقى بياناتك كما هي. لا يُحذف شيء عند الإيقاف." },
       { q: "هل يعمل دون إنترنت؟", a: "تواصل نقطة البيع العمل عند انقطاع الاتصال وتُزامن بياناتها فور عودته. أما المتجر وواتساب فيحتاجان اتصالًا." },
       {
@@ -22,8 +22,8 @@ export const FAQ: Localized<FaqContent> = {
     eyebrow: "FAQ",
     heading: "What people ask before signing up.",
     items: [
-      { q: "Do I need specific hardware?", a: "No. ServeOS runs in the browser on any laptop, tablet or phone. If you already have a printer or cash drawer, they work with it." },
-      { q: "Is my data mine?", a: "Yes. Your products, orders and customers are yours, and you can export them at any time." },
+      { q: "Do I need specific hardware?", a: "No. The storefront and dashboard run in the browser on any laptop, tablet or phone. The point of sale is an app for Windows and Mac, and it prints receipts on the printer you already have." },
+      { q: "Is my data mine?", a: "Yes. Your products, orders and customers are yours, and they stay yours. Export from the dashboard is coming soon." },
       { q: "What happens if I stop paying?", a: "Your account drops to the free plan and your data stays. Nothing is deleted on cancellation." },
       { q: "Does it work offline?", a: "The point of sale keeps selling through a dropout and syncs when the connection returns. The storefront and WhatsApp need a connection." },
       {

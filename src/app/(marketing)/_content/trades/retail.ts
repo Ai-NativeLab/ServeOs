@@ -5,10 +5,10 @@ import type { TradeContent } from "./index";
 export const retail: Localized<TradeContent> = {
   ar: {
     label: "متاجر",
-    badge: "باركود · متجر إلكتروني · كاونتر",
+    badge: "مقاسات وألوان · متجر إلكتروني · كاونتر",
     headlineLead: "ألا تملك موقعًا لمتجرك؟",
     subhead:
-      "كتالوجك على الإنترنت، ومنضدتك متزامنة معه — يشتري العميل من المتجر، أو بمسح باركود، أو من متجرك الإلكتروني. والمخزون والمبيعات والفواتير كلها تصل إلى لوحة تحكم واحدة.",
+      "كتالوجك على الإنترنت، ومنضدتك متزامنة معه — يشتري العميل من المنضدة أو من متجرك الإلكتروني. والمخزون والمبيعات والفواتير كلها تصل إلى لوحة تحكم واحدة.",
     photoCaption: "من الرف للفاتورة في نفس النظام.",
     features: [
       { icon: ScanBarcode, title: "الدفع بالباركود", description: "امسح، وسجّل، وانتهى الأمر — منضدة تواكب الطابور.", roadmap: true },
@@ -19,16 +19,16 @@ export const retail: Localized<TradeContent> = {
       { icon: ChartColumn, title: "تقارير لحظية", description: "اعرف ما يُباع، ومتى، وفي أي فرع — أولًا بأول." },
     ],
     steps: [
-      { title: "أنشئ كتالوجك", description: "المنتجات والمقاسات والباركود — بالعربية والإنجليزية." },
-      { title: "يشتري العميل", description: "من المنضدة، أو بمسح باركود، أو من رابط متجرك." },
+      { title: "أنشئ كتالوجك", description: "المنتجات والمقاسات والأسعار — بالعربية والإنجليزية." },
+      { title: "يشتري العميل", description: "من المنضدة أو من رابط متجرك." },
       { title: "كل شيء في لوحة واحدة", description: "تتحدّث المبيعات والمخزون والفواتير معًا." },
     ],
     ticket: {
       ref: "بيع #١٠٤٢",
-      channel: "منضدة · باركود",
+      channel: "منضدة · بيع مباشر",
       lines: [
-        { qty: "١×", name: "تيشيرت قطن", meta: "M · رملي · ٨٩٠١٢٣٤٥٦٧", amount: "١٢٠٫٠٠" },
-        { qty: "٢×", name: "جوارب، عبوة ٣", meta: "٨٩٠٤٤٤٥١٢٠", amount: "٩٠٫٠٠" },
+        { qty: "١×", name: "تيشيرت قطن", meta: "مقاس M · رملي", amount: "١٢٠٫٠٠" },
+        { qty: "٢×", name: "جوارب، عبوة ٣", meta: "مقاس ٤٠–٤٤", amount: "٩٠٫٠٠" },
       ],
       status: "جاهز للمحاسبة",
       total: "٢١٠٫٠٠",
@@ -36,10 +36,10 @@ export const retail: Localized<TradeContent> = {
   },
   en: {
     label: "Retail",
-    badge: "Barcode · Storefront · Counter",
+    badge: "Variants · Storefront · Counter",
     headlineLead: "No shop website?",
     subhead:
-      "Your catalogue online, your counter in sync — customers buy in the shop, from a barcode scan, or from your own storefront. Stock, sales, and receipts land in one dashboard.",
+      "Your catalogue online, your counter in sync — customers buy at the counter or from your own storefront. Stock, sales, and receipts land in one dashboard.",
     photoCaption: "From the shelf to the receipt in one system.",
     features: [
       { icon: ScanBarcode, title: "Barcode Checkout", description: "Scan, ring, done — the counter keeps up with a queue.", roadmap: true },
@@ -50,16 +50,16 @@ export const retail: Localized<TradeContent> = {
       { icon: ChartColumn, title: "Live Analytics", description: "See what's selling, when, and in which branch — as it happens." },
     ],
     steps: [
-      { title: "Build your catalogue", description: "Products, variants, and barcodes — in English and Arabic." },
-      { title: "Customers buy", description: "At the counter, by scan, or from your storefront link." },
+      { title: "Build your catalogue", description: "Products, variants, and prices — in English and Arabic." },
+      { title: "Customers buy", description: "At the counter or from your storefront link." },
       { title: "It all lands in your dashboard", description: "Sales, stock, and receipts update together." },
     ],
     ticket: {
       ref: "Sale #1042",
-      channel: "Counter · Barcode",
+      channel: "Counter · Walk-in",
       lines: [
-        { qty: "1×", name: "Cotton Tee", meta: "M · Sand · 8901234567", amount: "120.00" },
-        { qty: "2×", name: "Socks, 3-pack", meta: "8904445120", amount: "90.00" },
+        { qty: "1×", name: "Cotton Tee", meta: "Size M · Sand", amount: "120.00" },
+        { qty: "2×", name: "Socks, 3-pack", meta: "Size 40–44", amount: "90.00" },
       ],
       status: "Ready to pay",
       total: "210.00",

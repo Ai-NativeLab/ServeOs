@@ -57,7 +57,7 @@ export const PRICING: Localized<PricingContent> = {
     },
     features: {
       whatsapp: "الطلب من واتساب",
-      custom_domain: "نطاق خاص",
+      custom_domain: "نطاق خاص (قريبًا)",
       custom_theme: "تخصيص الهوية",
       reservations: "الحجوزات",
       advanced_analytics: "تقارير متقدمة",
@@ -108,7 +108,7 @@ export const PRICING: Localized<PricingContent> = {
     },
     features: {
       whatsapp: "WhatsApp ordering",
-      custom_domain: "Custom domain",
+      custom_domain: "Custom domain (soon)",
       custom_theme: "Custom branding",
       reservations: "Reservations",
       advanced_analytics: "Advanced reporting",
