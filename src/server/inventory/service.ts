@@ -442,6 +442,19 @@ export async function addCountLines(
   }
 }
 
+/**
+ * Reads a count and LOCKS its row for the rest of the transaction.
+ *
+ * Every mutation of a count — saving lines, recounting, completing, cancelling
+ * — starts here, so they run one at a time per count. That is what stops two
+ * people completing the same count from both reading "open" and both posting
+ * every variance: the second waits here, then reads "committed".
+ */
+async function lockCount(tx: Tx, countId: string): Promise<StockCount | undefined> {
+  const [count] = await tx.select().from(stockCounts).where(eq(stockCounts.id, countId)).limit(1).for("update");
+  return count;
+}
+
 export type CountEntry = { itemId: string; countedQty: number | null };
 
 /**
@@ -482,8 +495,7 @@ export async function saveCountEntries(
   // would be the wrong thing to toast at someone who double-clicked Complete —
   // and addCountLines skips the check altogether when no line has changed.
   if (!isUuid(countId)) throw new StockCountInputError("not_found");
-  const [count] = await tx.select({ status: stockCounts.status }).from(stockCounts)
-    .where(eq(stockCounts.id, countId)).limit(1);
+  const count = await lockCount(tx, countId);
   if (!count) throw new StockCountInputError("not_found");
   if (count.status !== "open") throw new StockCountInputError("not_open");
 
@@ -592,7 +604,7 @@ export async function startCount(
 export async function commitCount(
   tx: Tx, tenantId: string, countId: string, byUserId: string | null, audit?: AuditActorInput,
 ): Promise<void> {
-  const [count] = await tx.select().from(stockCounts).where(eq(stockCounts.id, countId)).limit(1);
+  const count = await lockCount(tx, countId);
   if (!count) throw new InventoryConfigError("stock count not found");
   if (count.status !== "open") throw new InventoryConfigError(`stock count is already ${count.status}`);
 
@@ -642,9 +654,14 @@ export async function commitCount(
     await syncLinkedSellable(tx, itemId, count.locationId);
   }
 
-  await tx.update(stockCounts)
+  // Conditional on still being open, as well as the row lock above: if anything
+  // ever closes a count without taking that lock, this throws and the postings
+  // above roll back with it rather than landing a second time.
+  const closed = await tx.update(stockCounts)
     .set({ status: "committed", committedByUserId: byUserId, committedAt: new Date() })
-    .where(eq(stockCounts.id, countId));
+    .where(and(eq(stockCounts.id, countId), eq(stockCounts.status, "open")))
+    .returning({ id: stockCounts.id });
+  if (closed.length === 0) throw new InventoryConfigError("stock count is no longer open");
 
   if (audit) {
     await recordAuditEvent({ tenantId, actorUserId: audit.actorUserId, fingerprint: audit.fingerprint }, {
