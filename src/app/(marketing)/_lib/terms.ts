@@ -1,25 +1,17 @@
 /**
  * Billing terms shown on the pricing section. Quarterly is the minimum
- * commitment — there is no monthly term by design.
+ * commitment — there is no monthly term on offer, by design.
  *
- * These are DISPLAY maths only. What a subscription actually records when a
- * term is chosen is owned by the plans/billing spec, not by this page.
+ * NOT display maths any more: these are re-exports of the shared definition in
+ * `@/shared/billing-terms`, which is also what raises the invoice and sets the
+ * activation length. Change a discount there and the page, the invoice and the
+ * subscription period all move together.
  */
-export const TERMS = [
-  { key: "quarterly", months: 3, discount: 0 },
-  { key: "halfYearly", months: 6, discount: 0.1 },
-  { key: "annual", months: 12, discount: 0.2 },
-] as const;
+import { OFFERED_TERMS, type OfferedTerm, type OfferedTermKey } from "@/shared/billing-terms";
 
-export type Term = (typeof TERMS)[number];
-export type TermKey = Term["key"];
+export { termTotal, monthlyEquivalent } from "@/shared/billing-terms";
 
-/** Total charged for one term, in whole pounds. */
-export function termTotal(priceMonthly: number, months: number, discount: number): number {
-  return Math.round(priceMonthly * months * (1 - discount));
-}
+export const TERMS = OFFERED_TERMS;
 
-/** What that total works out to per month — the number buyers compare on. */
-export function monthlyEquivalent(priceMonthly: number, months: number, discount: number): number {
-  return Math.round(termTotal(priceMonthly, months, discount) / months);
-}
+export type Term = OfferedTerm;
+export type TermKey = OfferedTermKey;
