@@ -52,7 +52,7 @@ describe("dashboardNavItems", () => {
 });
 
 describe("fiscal nav (Spec 11)", () => {
-  it("is hidden unless the tenant is Egyptian AND the user is the owner", () => {
+  it("is hidden unless the tenant has a tax authority we file with (Egypt, Saudi Arabia) AND the user is the owner", () => {
     const hrefs = (roles: Parameters<typeof dashboardNavItems>[0], country?: string | null) =>
       dashboardNavItems(roles, "Menu", country).map((i) => i.href);
 
@@ -61,7 +61,10 @@ describe("fiscal nav (Spec 11)", () => {
     // fiscal:manage is owner-only, so no other role sees it even in Egypt.
     expect(hrefs(["manager"], "EG")).not.toContain("/dashboard/fiscal");
     expect(hrefs(["staff"], "EG")).not.toContain("/dashboard/fiscal");
-    // ETA e-invoicing is an Egypt-specific obligation — an owner elsewhere
+    // Saudi Arabia: the same screen address serves ZATCA (#221), owner only.
+    expect(hrefs(["owner"], "SA")).toContain("/dashboard/fiscal");
+    expect(hrefs(["manager"], "SA")).not.toContain("/dashboard/fiscal");
+    // Fiscal filing exists for Egypt and Saudi Arabia only — an owner elsewhere
     // would get a setup screen that can never submit anything.
     expect(hrefs(["owner"], "AE")).not.toContain("/dashboard/fiscal");
     expect(hrefs(["owner"], null)).not.toContain("/dashboard/fiscal");
