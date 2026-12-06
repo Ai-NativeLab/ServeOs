@@ -1146,3 +1146,105 @@ describe("placeOrder — the optional fiscal email", () => {
     expect(res.orderNumber).toBeGreaterThan(0);
   });
 });
+
+describe("placeOrder — new-order alerts", () => {
+  async function withStaff(slug: string) {
+    const ctx = await setup(slug);
+    const { roles, userRoles } = await import("@/server/auth/schema");
+    const mk = async (name: string, key: "owner" | "manager" | "staff") => {
+      const [u] = await db.insert(users).values({ tenantId: ctx.t.id, name, email: `${key}-${slug}@x.com` }).returning();
+      const [r] = await db.insert(roles).values({ tenantId: ctx.t.id, key, name: key }).returning();
+      await db.insert(userRoles).values({ userId: u.id, roleId: r.id });
+      return u;
+    };
+    return { ...ctx, owner: await mk("Owner", "owner"), manager: await mk("Manager", "manager"), staff: await mk("Staff", "staff") };
+  }
+  const feed = async (tenantId: string) => {
+    const { notifications, notificationOutbox } = await import("@/server/notifications/schema");
+    return withTenant(tenantId, async (tx) => ({
+      rows: await tx.select().from(notifications),
+      outbox: await tx.select().from(notificationOutbox),
+    }));
+  };
+  const webOrder = (c: { branch: { id: string }; pizza: { id: string } }) => ({
+    branchId: c.branch.id, fulfillmentType: "pickup" as const,
+    customerName: "Ahmed", customerPhone: "01000000000",
+    lines: [{ productId: c.pizza.id, quantity: 1, selectedOptionIds: [] }],
+  });
+
+  it("a web order notifies owner and managers in-app and queues their email", async () => {
+    const c = await withStaff("po-alert-1");
+    const res = await placeOrder(c.t.id, webOrder(c));
+    const { rows, outbox } = await feed(c.t.id);
+    expect(rows.map((r) => r.targetRole).sort()).toEqual(["manager", "owner"]);
+    expect(rows[0]).toMatchObject({ type: "order_placed", entityType: "order", entityId: res.orderId, title: `New order #${res.orderNumber}` });
+    expect(outbox.map((o) => o.toEmail).sort()).toEqual([c.manager.email, c.owner.email].sort());
+    expect(outbox[0]).toMatchObject({ template: "order_placed", subject: `New order #${res.orderNumber}` });
+  });
+
+  it("a WhatsApp order alerts the same way", async () => {
+    const c = await withStaff("po-alert-2");
+    await placeOrder(c.t.id, { ...webOrder(c), channel: "whatsapp" });
+    expect((await feed(c.t.id)).rows).toHaveLength(2);
+  });
+
+  it("a POS sale raises no alert at all", async () => {
+    const c = await withStaff("po-alert-3");
+    const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const provider = new FakePushProvider();
+    const release = usePushProvider(provider);
+    try {
+      await placeOrder(c.t.id, { ...webOrder(c), channel: "pos", cashierUserId: c.user.id });
+    } finally { release(); }
+    const { rows, outbox } = await feed(c.t.id);
+    expect(rows).toHaveLength(0);
+    expect(outbox).toHaveLength(0);
+    expect(provider.sent).toHaveLength(0);
+  });
+
+  it("with the tenant's email toggle off, the in-app alert stays and no email is queued", async () => {
+    const c = await withStaff("po-alert-4");
+    const { setOrderEmailAlerts } = await import("@/server/tenancy/settings");
+    await setOrderEmailAlerts(c.t.id, false);
+    await placeOrder(c.t.id, webOrder(c));
+    const { rows, outbox } = await feed(c.t.id);
+    expect(rows).toHaveLength(2);
+    expect(outbox).toHaveLength(0);
+  });
+
+  it("pushes to subscribed devices as soon as the order commits — no outbox worker involved", async () => {
+    const c = await withStaff("po-alert-5");
+    const { usePushProvider, FakePushProvider, savePushSubscription } = await import("@/server/order-alerts");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const provider = new FakePushProvider();
+    const release = usePushProvider(provider);
+    let res;
+    try { res = await placeOrder(c.t.id, webOrder(c)); } finally { release(); }
+    expect(provider.sent).toHaveLength(1);
+    expect(provider.sent[0].message).toMatchObject({
+      title: `New order #${res.orderNumber}`, url: `/dashboard/orders/${res.orderId}`,
+    });
+    // The email is still only queued — nothing drained it.
+    expect((await feed(c.t.id)).outbox.every((o) => o.status === "queued")).toBe(true);
+  });
+
+  it("a failing push never fails the order", async () => {
+    const c = await withStaff("po-alert-6");
+    const { usePushProvider, savePushSubscription } = await import("@/server/order-alerts");
+    await savePushSubscription(c.t.id, c.owner.id, { endpoint: "https://push.example/o", keys: { p256dh: "p", auth: "a" } });
+    const release = usePushProvider({ name: "broken", send: async () => { throw new Error("push service down"); } });
+    try {
+      await expect(placeOrder(c.t.id, webOrder(c))).resolves.toMatchObject({ orderNumber: 1 });
+    } finally { release(); }
+  });
+
+  it("an order that rolls back leaves no alert behind", async () => {
+    const c = await withStaff("po-alert-7");
+    await expect(placeOrder(c.t.id, { ...webOrder(c), onPlaced: async () => { throw new Error("late failure"); } }))
+      .rejects.toThrow(/late failure/);
+    const { rows, outbox } = await feed(c.t.id);
+    expect(rows).toHaveLength(0);
+    expect(outbox).toHaveLength(0);
+  });
+});

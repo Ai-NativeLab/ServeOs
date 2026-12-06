@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from "vitest";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
@@ -369,8 +369,12 @@ const failedAuditsFor = (tenantId: string) =>
     eq(auditEvents.action, "eta.submission.failed"),
   )));
 
+// The fiscal worker's own alerts. A web order placed through placeOrder also
+// raises `order_placed` rows for the merchant (new-order alerts); those are not
+// this module's and are excluded so the counts below stay about ETA failures.
 const notificationsFor = (tenantId: string) =>
-  withTenant(tenantId, (tx) => tx.select().from(notifications).where(eq(notifications.tenantId, tenantId)));
+  withTenant(tenantId, (tx) => tx.select().from(notifications)
+    .where(and(eq(notifications.tenantId, tenantId), ne(notifications.type, "order_placed"))));
 
 const chainFor = (tenantId: string) =>
   withTenant(tenantId, (tx) => tx.select().from(etaDeviceChains).where(eq(etaDeviceChains.tenantId, tenantId)));

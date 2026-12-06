@@ -176,3 +176,25 @@ describe("tenant plan upgrade requests", () => {
     expect(typeof req?.requestedAt).toBe("string");
   });
 });
+
+describe("new-order email alerts toggle", () => {
+  it("is on by default, and remembers being switched off and back on", async () => {
+    const { getOrderEmailAlerts, setOrderEmailAlerts } = await import("./settings");
+    const t = await makeTenant("order-email-toggle");
+    expect(await getOrderEmailAlerts(t.id)).toBe(true);
+    await setOrderEmailAlerts(t.id, false);
+    expect(await getOrderEmailAlerts(t.id)).toBe(false);
+    await setOrderEmailAlerts(t.id, true);
+    expect(await getOrderEmailAlerts(t.id)).toBe(true);
+  });
+
+  it("audits each change with the new value", async () => {
+    const { setOrderEmailAlerts } = await import("./settings");
+    const { auditEvents } = await import("@/server/audit/schema");
+    const t = await makeTenant("order-email-audit");
+    await setOrderEmailAlerts(t.id, false);
+    const events = await withTenant(t.id, (tx) => tx.select().from(auditEvents));
+    expect(events.map((e) => e.action)).toEqual(["settings.order_email_alerts_changed"]);
+    expect(events[0].metadata).toMatchObject({ enabled: false });
+  });
+});
