@@ -26,10 +26,10 @@ export function SignupChart({ data }: { data: { day: string; count: number }[] }
   );
 }
 
-export function MrrChart({ data }: { data: { day: string; mrr: number }[] }) {
+export function MrrChart({ data, currency }: { data: { day: string; mrr: number }[]; currency: string }) {
   return (
     <Card>
-      <CardHeader><CardTitle>MRR trend, EGP (30d)</CardTitle></CardHeader>
+      <CardHeader><CardTitle>MRR trend, {currency} (30d)</CardTitle></CardHeader>
       <CardContent>
         <ResponsiveContainer width="100%" height={220}>
           <AreaChart data={data}>

@@ -13,7 +13,7 @@ import {
   getPlatformSignups,
   getTenantsByStatus,
   getPlatformMrrByCurrency,
-  getPlatformMrrTrend,
+  getPlatformMrrTrends,
   getTrialsEndingSoon,
 } from "@/server/analytics/platform";
 import { SignupChart, MrrChart, StatusChart } from "@/components/admin/charts";
@@ -31,12 +31,12 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 
 export default async function AdminOverview() {
   await requireSuperAdminOrRedirect();
-  const [byStatus, signups, mrr, mrrTrend, trialsSoon, pending, recent] =
+  const [byStatus, signups, mrr, mrrTrends, trialsSoon, pending, recent] =
     await Promise.all([
       getTenantsByStatus(),
       getPlatformSignups(30),
       getPlatformMrrByCurrency(),
-      getPlatformMrrTrend(30),
+      getPlatformMrrTrends(30),
       getTrialsEndingSoon(7),
       listPendingApplications(),
       db
@@ -87,7 +87,9 @@ export default async function AdminOverview() {
       </div>
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-6">
         <SignupChart data={signups} />
-        <MrrChart data={mrrTrend} />
+        {mrrTrends.map((trend) => (
+          <MrrChart key={trend.currency} data={trend.points} currency={trend.currency} />
+        ))}
         <StatusChart data={byStatus} />
       </div>
       <Card>
