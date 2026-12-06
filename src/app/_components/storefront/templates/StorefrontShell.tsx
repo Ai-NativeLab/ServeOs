@@ -11,9 +11,11 @@ import { StorefrontMenu } from "@/app/_components/StorefrontMenu";
 import { StorefrontFooter } from "../StorefrontFooter";
 import { BranchSelector } from "@/app/_components/BranchSelector";
 import { EmptyState } from "@/components/dashboard/EmptyState";
+import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
 
 export type StorefrontTemplateProps = {
-  tenant: Pick<Tenant, "name" | "logoUrl" | "coverImageUrl" | "tagline" | "cuisine" | "currency">;
+  tenant: Pick<Tenant, "name" | "logoUrl" | "coverImageUrl" | "tagline" | "cuisine" | "currency" | "primaryColor">;
+  /** The vertical's accent — the fallback when the merchant has not chosen a colour. */
   accent: string;
   config: VerticalStorefrontCopy;
   banners: Banner[];
@@ -36,20 +38,24 @@ export type StorefrontTemplateProps = {
 
 export function StorefrontShell(props: StorefrontTemplateProps) {
   const {
-    tenant, accent, config, banners, menu, branches, branchSummaries,
+    tenant, accent: verticalAccent, config, banners, menu, branches, branchSummaries,
     activeBranch, openState, paused, orderingEnabled, slug, popularIds,
     whatsappNumber, openLabel, etaLabel, minOrderLabel,
   } = props;
 
+  // The merchant's own colour wins when they picked one (with a foreground
+  // chosen by contrast); otherwise the vertical's accent, exactly as before.
+  const { accent, foreground } = resolveStorefrontAccent(tenant.primaryColor, verticalAccent);
+
   return (
-    // The vertical's accent is scoped onto --primary for the whole storefront
+    // The accent is scoped onto --primary for the whole storefront
     // subtree, rather than threaded as a prop into each control. Product cards,
     // the search focus ring and CartBar all style off --primary, so they were
     // rendering restaurant coral under a green pharmacy / amber timber heading —
     // and every NEW control would have inherited that bug unless someone
     // remembered to pass accent down. Overriding the token fixes them all at
     // once and keeps future components correct by default.
-    <main className="min-h-screen bg-background" style={{ "--primary": accent } as React.CSSProperties}>
+    <main className="min-h-screen bg-background" style={{ "--primary": accent, ...brandStyle(accent, foreground) } as React.CSSProperties}>
       <Hero
         name={tenant.name}
         logoUrl={tenant.logoUrl}

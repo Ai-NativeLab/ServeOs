@@ -130,6 +130,7 @@ export default async function Home({
           tagline: tenant.tagline,
           cuisine: tenant.cuisine,
           currency: tenant.currency,
+          primaryColor: tenant.primaryColor,
         }}
         banners={banners}
         menu={menu}
