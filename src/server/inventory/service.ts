@@ -19,6 +19,7 @@ import {
   type CountLineState,
 } from "./errors";
 import { isUuid } from "@/lib/uuid";
+import { countQtyProblem } from "@/lib/count-qty";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -592,6 +593,14 @@ async function applyCountEntries(
   }
   if (items.length !== itemIds.length) throw new StockCountInputError("unknown_item");
   const nameOf = new Map(items.map((i) => [i.id, i.nameEn]));
+
+  // Counts are in the item's base unit: whole numbers for an `each` item, the
+  // ledger's three decimals otherwise. A finer figure is refused, not rounded.
+  const uomOf = new Map(items.map((i) => [i.id, i.baseUom]));
+  for (const e of entries) {
+    const problem = e.countedQty === null ? null : countQtyProblem(e.countedQty, uomOf.get(e.itemId)!);
+    if (problem) throw new StockCountInputError(problem, nameOf.get(e.itemId));
+  }
 
   // An item not on the count yet is snapshotted now, as it is first added.
   await snapshotLines(tx, count, itemIds);

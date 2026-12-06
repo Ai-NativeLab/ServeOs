@@ -38,3 +38,109 @@ export function formatVariance(variance: number | null): string {
   if (variance > 0) return `+${variance}`;
   return variance < 0 ? `−${Math.abs(variance)}` : "0";
 }
+
+/**
+ * The most a count line can record, in the item's base unit. Far above any
+ * real shelf (a thousand tonnes in grams); it exists so a slipped key or a
+ * hand-built request cannot post a figure that only reads as a mistake once it
+ * is already in the ledger.
+ */
+export const MAX_COUNT_QTY = 1_000_000_000;
+
+/** The ledger's scale: a weighed or measured item is counted to three decimals. */
+const MEASURED_DECIMALS = 3;
+
+export type CountQtyProblem = "whole_units" | "too_many_decimals" | "quantity_too_large";
+
+/**
+ * Decimal places in a number as written. Read from the shortest decimal form
+ * rather than by multiplying, because 123456789.123 × 1000 is not an integer in
+ * floating point even though the figure has exactly three decimals.
+ */
+function decimalPlaces(value: number): number {
+  const text = String(value);
+  if (text.includes("e")) return value < 1 ? Infinity : 0; // 1e-7 has seven; 1e21 has none
+  const dot = text.indexOf(".");
+  return dot < 0 ? 0 : text.length - dot - 1;
+}
+
+/**
+ * What is wrong with a counted quantity for an item held in `baseUom`, if
+ * anything. Counts are entered in the item's base unit, so an item held in
+ * `each` takes whole numbers only — half a box is not a count — and anything
+ * else takes up to the three decimals the ledger stores. A finer figure is
+ * REFUSED, never rounded: silently posting 0.123 for a typed 0.1234 is a
+ * variance nobody entered.
+ *
+ * Shared by the sheet (as it is typed) and the service (as it is saved), so the
+ * two cannot disagree about what a valid count is.
+ */
+export function countQtyProblem(value: number, baseUom: string): CountQtyProblem | null {
+  if (value > MAX_COUNT_QTY) return "quantity_too_large";
+  const places = decimalPlaces(value);
+  if (baseUom === "each") return places > 0 ? "whole_units" : null;
+  return places > MEASURED_DECIMALS ? "too_many_decimals" : null;
+}
+
+export type ReadCount =
+  | { ok: true; value: number | null }
+  | { ok: false; problem: CountQtyProblem | "not_a_number" };
+
+/** A field read against the unit its item is counted in. */
+export function readCountedQty(text: string, baseUom: string): ReadCount {
+  const parsed = parseCountedQty(text);
+  if (!parsed.ok) return { ok: false, problem: "not_a_number" };
+  if (parsed.value === null) return parsed;
+  const problem = countQtyProblem(parsed.value, baseUom);
+  return problem ? { ok: false, problem } : parsed;
+}
+
+export function countQtyMessage(problem: CountQtyProblem | "not_a_number"): string {
+  switch (problem) {
+    case "whole_units": return "this item is counted in whole units, so enter a whole number";
+    case "too_many_decimals": return "enter at most 3 decimal places";
+    case "quantity_too_large": return "that quantity is larger than a count can record";
+    case "not_a_number": return "enter a number of zero or more, or leave it empty";
+  }
+}
+
+/** What the sheet needs to know about a saved line to tell whether its field changed. */
+export type SavedCountLine = {
+  itemId: string; nameEn: string; baseUom: string; countedQty: number | null;
+  version: number; movementQty: number; acknowledgedMovementQty: number | null;
+};
+
+/** One changed line as the sheet sends it. Structurally the service's `CountEntry`. */
+export type ChangedCountEntry = {
+  itemId: string; countedQty: number | null; expectedVersion: number; acknowledgeMovementQty?: number;
+};
+
+const sameQty = (a: number | null, b: number | null): boolean =>
+  a === null || b === null ? a === b : Math.abs(a - b) < 0.0005;
+
+/**
+ * The lines the operator actually changed, and nothing else.
+ *
+ * The sheet used to post every row, so a blank field on a page loaded an hour
+ * ago deleted the line a colleague had counted since. A row is sent only when
+ * its field differs from the saved figure (or its movement has just been
+ * acknowledged), with the version it was typed against so the server can refuse
+ * it if that line has moved on.
+ */
+export function changedCountEntries(
+  rows: SavedCountLine[], values: Record<string, string>, acknowledged: Record<string, boolean>,
+): { entries: ChangedCountEntry[] } | { error: string } {
+  const entries: ChangedCountEntry[] = [];
+  for (const row of rows) {
+    const read = readCountedQty(values[row.itemId] ?? "", row.baseUom);
+    if (!read.ok) return { error: `${row.nameEn}: ${countQtyMessage(read.problem)}` };
+    const acknowledging = acknowledged[row.itemId] === true && row.movementQty !== 0
+      && !sameQty(row.acknowledgedMovementQty, row.movementQty);
+    if (sameQty(read.value, row.countedQty) && !acknowledging) continue;
+    entries.push({
+      itemId: row.itemId, countedQty: read.value, expectedVersion: row.version,
+      ...(acknowledging ? { acknowledgeMovementQty: row.movementQty } : {}),
+    });
+  }
+  return { entries };
+}
