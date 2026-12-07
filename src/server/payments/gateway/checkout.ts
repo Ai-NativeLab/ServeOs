@@ -12,7 +12,7 @@ import { gatewayWebhookUrl, orderReturnUrl } from "./urls";
 import { GatewayNotConnectedError, GatewayPaymentStartError, PaymentNotStartableError } from "./errors";
 import { DomainError, type Locale } from "@/shared/errors";
 import type { GatewayMethod, GatewayProvider } from "./types";
-import { attemptInFlight } from "./timing";
+import { attemptInFlight, GATEWAY_WINDOW_MARGIN_MS, MIN_GATEWAY_WINDOW_MS } from "./timing";
 
 /**
  * Sends the shopper to pay for ONE order: on first checkout and on every retry
@@ -72,6 +72,10 @@ export async function startOrderPayment(
       throw new PaymentNotStartableError(order.cancelReason === "payment_expired" ? "expired" : "cancelled");
     }
     if (!order.paymentDueAt || order.paymentDueAt.getTime() <= now.getTime()) throw new PaymentNotStartableError("expired");
+    // #49 review: the gateway's window closes strictly before our deadline, so
+    // the gateway stops taking a payment before we stop waiting for one.
+    const windowMs = Math.floor((order.paymentDueAt.getTime() - now.getTime() - GATEWAY_WINDOW_MARGIN_MS) / 1000) * 1000;
+    if (windowMs < MIN_GATEWAY_WINDOW_MS) throw new PaymentNotStartableError("expired");
 
     const [{ n }] = await tx.select({ n: count() }).from(paymentAttempts).where(eq(paymentAttempts.orderId, order.id));
     if (Number(n) >= MAX_PAYMENT_ATTEMPTS) throw new PaymentNotStartableError("too_many_attempts");
@@ -88,13 +92,13 @@ export async function startOrderPayment(
     const [attempt] = await tx.insert(paymentAttempts).values({
       tenantId, orderId: order.id, provider, method: order.paymentMethod,
       amount: order.total, amountMinor, currency: tenant.currency, payerEmail,
+      expiresAt: new Date(now.getTime() + windowMs),
     }).returning();
-    return { order, attempt, amountMinor, payerEmail };
+    return { order, attempt, amountMinor, payerEmail, windowMs };
   });
 
-  const { order, attempt, amountMinor, payerEmail } = prepared;
+  const { order, attempt, amountMinor, payerEmail, windowMs } = prepared;
   const method = order.paymentMethod as GatewayMethod;
-  const secondsLeft = Math.max(60, Math.floor(((order.paymentDueAt as Date).getTime() - now.getTime()) / 1000));
 
   // 2. The network call — outside every transaction, so a slow gateway never
   //    holds a pool connection or the order lock.
@@ -115,7 +119,7 @@ export async function startOrderPayment(
       items: [{ name: `Order #${order.orderNumber}`, amountMinor, quantity: 1 }],
       notificationUrl: gatewayWebhookUrl(provider),
       returnUrl: orderReturnUrl(tenant.slug, order.statusToken),
-      expiresInSeconds: secondsLeft,
+      expiresInSeconds: windowMs / 1000,
     });
     if (provider === "paymob" && !isAllowedCheckoutUrl(created.checkoutUrl)) throw new GatewayPaymentStartError("unknown", "unexpected_checkout_host");
     checkoutUrl = created.checkoutUrl;
@@ -160,9 +164,17 @@ export async function startOrderPayment(
 export const IN_FLIGHT_MS = 3 * 60_000;
 
 export async function paymentInFlight(tenantId: string, orderId: string, now = new Date()): Promise<boolean> {
-  const [last] = await withTenant(tenantId, (tx) => tx.select({ status: paymentAttempts.status, createdAt: paymentAttempts.createdAt })
-    .from(paymentAttempts).where(eq(paymentAttempts.orderId, orderId)).orderBy(desc(paymentAttempts.createdAt)).limit(1));
-  return !!last && last.status === "created" && now.getTime() - last.createdAt.getTime() < IN_FLIGHT_MS;
+  const { last, dueAt } = await withTenant(tenantId, async (tx) => ({
+    last: (await tx.select({ status: paymentAttempts.status, createdAt: paymentAttempts.createdAt, expiresAt: paymentAttempts.expiresAt })
+      .from(paymentAttempts).where(eq(paymentAttempts.orderId, orderId)).orderBy(desc(paymentAttempts.createdAt)).limit(1))[0],
+    dueAt: (await tx.select({ dueAt: orders.paymentDueAt }).from(orders).where(eq(orders.id, orderId)).limit(1))[0]?.dueAt ?? null,
+  }));
+  if (!last || last.status !== "created") return false;
+  if (now.getTime() - last.createdAt.getTime() < IN_FLIGHT_MS) return true;
+  // #49 review: past the deadline, "Pay now" can no longer start anything; while
+  // a payment may still be landing (grace), the page says "confirming" rather
+  // than inviting a payment that would be refused.
+  return !!dueAt && dueAt.getTime() <= now.getTime() && attemptInFlight(last, dueAt, now);
 }
 
 /**

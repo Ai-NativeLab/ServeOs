@@ -4,14 +4,16 @@ import { expireOverdueOnlineOrders, expireUnpaidOnlineOrder, isAwaitingOnlinePay
 import type { Order } from "@/server/ordering/schema";
 
 /**
- * When unpaid online orders expire (addendum §A5). Three triggers, because the
- * platform's only built-in cron is daily (Vercel Hobby):
- *   1. lazily, whenever the shopper's order page or its status poll reads an
- *      overdue order (`expireIfOverdue`) — the shopper always sees the truth;
- *   2. before every new web order of the same store (`placeOrder`) — stock held
- *      by an abandoned payment is released exactly when someone else wants it;
- *   3. a sweep across stores (`sweepExpiredOnlinePayments`, behind
- *      `/api/payments/worker`) for everything else, e.g. the merchant's view.
+ * When unpaid online orders expire (addendum §A5). An order expires only once
+ * its deadline has passed AND no payment attempt for it may still be landing —
+ * an attempt's gateway window plus `PAYMENT_GRACE_MS` (`./timing`), checked in
+ * `expireUnpaidOnlineOrder` under the order's row lock. Two triggers:
+ *   1. the payments worker's sweep (`sweepExpiredOnlinePayments`, behind
+ *      `/api/payments/worker`, every 15 minutes) — the one that releases stock;
+ *   2. the order's OWN page and status poll (`expireIfOverdue`), so its shopper
+ *      sees "expired" as soon as it is true — and never before.
+ * Another shopper's checkout is deliberately NOT a trigger (#49 review): it ran
+ * the deadline check from requests that had nothing to do with the order.
  */
 export async function expireIfOverdue(tenantId: string, order: Pick<Order, "id" | "paymentMethod" | "paymentStatus" | "status" | "paymentDueAt">, now = new Date()): Promise<boolean> {
   if (!isAwaitingOnlinePayment(order) || order.status !== "pending" || !order.paymentDueAt || order.paymentDueAt.getTime() > now.getTime()) return false;

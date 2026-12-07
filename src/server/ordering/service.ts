@@ -241,11 +241,6 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     paymentReference = input.paymentReference.trim();
   }
 
-  // #49: release stock still held by this store's expired online orders before
-  // judging this one's stock. Web only (the till's own stock rule stays as it
-  // was); a no-op query on the partial index for a store with no gateway.
-  if (!input.replay && (input.channel ?? "web") === "web") await expireOverdueOnlineOrders(tenantId, input.now ?? new Date());
-
   await requireFeature(tenantId, "online_ordering");
   const pricing = await getCheckoutPricing(tenantId);
   // Replay: every time-dependent check evaluates as of the till's own clock,
@@ -795,6 +790,16 @@ export async function expireUnpaidOnlineOrder(tenantId: string, orderId: string,
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const expired = await withTenant(tenantId, async (tx) => {
+    // Serialized with startOrderPayment (which locks the same row) so a retry
+    // cannot start between the in-flight check below and the cancel.
+    const [current] = await tx.select({ paymentDueAt: orders.paymentDueAt }).from(orders).where(eq(orders.id, orderId)).for("update").limit(1);
+    if (!current) return null;
+    // #49 review: never while a payment may still be landing — an attempt whose
+    // gateway window has not ended PAYMENT_GRACE_MS ago. The deadline alone is
+    // not enough: the shopper may have paid in the window's last seconds.
+    const open = await tx.select({ status: paymentAttempts.status, expiresAt: paymentAttempts.expiresAt })
+      .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, orderId), eq(paymentAttempts.status, "created")));
+    if (open.some((a) => attemptInFlight(a, current.paymentDueAt, now))) return null;
     const [updated] = await tx.update(orders)
       .set({ status: "cancelled", cancelReason: "payment_expired", updatedAt: now })
       .where(and(
