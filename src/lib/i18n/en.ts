@@ -99,6 +99,7 @@ export const en = {
   "exitOffer.use": "Use code",
   "exitOffer.dismiss": "No thanks",
   "urgency.onlyLeft": "Only {count} left",
+  "urgency.lowStock": "Low stock",
   "urgency.offerEndsIn": "Offer ends in {time}",
   "urgency.recentlyOrdered": "{product} was ordered {ago}",
   "urgency.recentlyOrderedIn": "{product} was ordered in {area} {ago}",

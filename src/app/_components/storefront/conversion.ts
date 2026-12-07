@@ -10,8 +10,9 @@ export type StorefrontConversion = {
   quantityTiers: Record<string, QuantityTier[]>;
   /** Suggested product ids per product (§4): merchant-chosen, else often bought together. */
   crossSell: Record<string, string[]>;
-  /** §6: real stock of tracked products at or below the store's threshold. */
-  lowStock: Record<string, number>;
+  /** §6: tracked products at or below the store's threshold: the real count
+   *  when the store shows counts, else null (low, count not sent). */
+  lowStock: Record<string, number | null>;
   /** §6: the real end time (ISO) of a live offer reaching the product, ≤ 72 h away. */
   offerEnds: Record<string, string>;
   /** §6: show the "recently ordered" popup (real completed orders only). */

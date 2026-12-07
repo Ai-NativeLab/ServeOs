@@ -3,11 +3,19 @@ import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n/client";
 import { remaining } from "@/lib/urgency";
 
-/** "Only N left" — real stock of a tracked product (conversion spec §6). */
-export function LowStockBadge({ count }: { count: number | undefined }) {
+/**
+ * The low-stock badge (conversion spec §6): undefined = not low; null = low,
+ * the count not sent ("Low stock"); a number = the real count the store
+ * chose to show ("Only 3 left").
+ */
+export function LowStockBadge({ count }: { count: number | null | undefined }) {
   const { t } = useI18n();
-  if (!count || count <= 0) return null;
-  return <span className="text-xs font-semibold text-destructive" data-testid="low-stock">{t("urgency.onlyLeft", { count })}</span>;
+  if (count === undefined || (count !== null && count <= 0)) return null;
+  return (
+    <span className="text-xs font-semibold text-destructive" data-testid="low-stock">
+      {count === null ? t("urgency.lowStock") : t("urgency.onlyLeft", { count })}
+    </span>
+  );
 }
 
 /** A countdown to a real offer's real end time; gone once it has passed. */

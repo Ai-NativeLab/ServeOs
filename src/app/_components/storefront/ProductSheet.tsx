@@ -26,7 +26,7 @@ export function ProductSheet({
   onAddSuggestion?: (p: MenuProduct) => void;
   onOpenSuggestion?: (p: MenuProduct) => void;
   /** Honest urgency (conversion spec §6): real stock left, a real offer end. */
-  lowStock?: number;
+  lowStock?: number | null;
   offerEndsAt?: string;
 }) {
   const { t, money, text: pick, locale } = useI18n();

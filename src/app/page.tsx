@@ -1,7 +1,7 @@
 import { headers } from "next/headers";
 import { quantityTiersByProduct } from "./_components/storefront/quantity-tiers";
 import type { StorefrontConversion } from "./_components/storefront/conversion";
-import { crossSellMap, getConversionSettings, lowStockCounts } from "@/server/conversion";
+import { crossSellMap, getConversionSettings, lowStockBadges } from "@/server/conversion";
 import { offerEndsByProduct } from "@/lib/urgency";
 import { loadPromotionRules } from "@/server/promotions";
 import { liveFreeDeliveryThreshold } from "@/lib/promotions";
@@ -97,7 +97,8 @@ export default async function Home({
       quantityTiers: ruleCtx ? quantityTiersByProduct(webRules, ruleCtx) : {},
       crossSell: await crossSellMap(tenant.id, { oftenBoughtTogether: conversionSettings.crossSell.oftenBoughtTogether, now }),
       // Honest urgency (#237 §6): every figure is a real record; all off by default.
-      lowStock: await lowStockCounts(tenant.id, urgency.lowStockThreshold),
+      // Low or not — the count only when the store chose to show counts.
+      lowStock: await lowStockBadges(tenant.id, { threshold: urgency.lowStockThreshold, showCount: urgency.lowStockShowCount }),
       offerEnds: urgency.countdown && ruleCtx
         ? offerEndsByProduct(webRules, ruleCtx, menu.categories.flatMap((c) => c.products.map((p) => p.id)))
         : {},

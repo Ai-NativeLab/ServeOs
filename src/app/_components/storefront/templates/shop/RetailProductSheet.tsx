@@ -33,7 +33,7 @@ export function RetailProductSheet({
   onAddSuggestion?: (p: MenuProduct) => void;
   onOpenSuggestion?: (p: MenuProduct) => void;
   /** Honest urgency (conversion spec §6): real stock left, a real offer end. */
-  lowStock?: number;
+  lowStock?: number | null;
   offerEndsAt?: string;
   currency: string;
 }) {

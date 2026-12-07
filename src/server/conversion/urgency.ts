@@ -9,13 +9,21 @@ import { products } from "@/server/catalog/schema";
 import { orders, orderItems } from "@/server/ordering/schema";
 import { deliveryAreas } from "@/server/branches/schema";
 
-/** "Only N left": tracked products with 0 < stock ≤ threshold, by product id. */
-export async function lowStockCounts(tenantId: string, threshold: number | null): Promise<Record<string, number>> {
+/**
+ * The low-stock badge per product: tracked products with 0 < stock ≤
+ * threshold. The value is the count only when the store chose to show counts
+ * ("Only 3 left"); otherwise null — the page learns that the product is low,
+ * never how many the store holds (review #237).
+ */
+export async function lowStockBadges(
+  tenantId: string, opts: { threshold: number | null; showCount: boolean },
+): Promise<Record<string, number | null>> {
+  const { threshold } = opts;
   if (threshold === null) return {};
   const rows = await withTenant(tenantId, (tx) => tx.select({ id: products.id, stock: products.stockQuantity }).from(products)
     .where(and(eq(products.trackStock, true), eq(products.isPublished, true), isNotNull(products.stockQuantity),
       gt(products.stockQuantity, 0), lte(products.stockQuantity, threshold))));
-  return Object.fromEntries(rows.map((r) => [r.id, r.stock as number]));
+  return Object.fromEntries(rows.map((r) => [r.id, opts.showCount ? (r.stock as number) : null]));
 }
 
 /**

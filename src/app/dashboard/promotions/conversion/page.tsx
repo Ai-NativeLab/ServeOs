@@ -173,13 +173,14 @@ export default async function ConversionPage({ searchParams }: { searchParams: P
         <ToastForm action={updateConversionSettingsAction} successMessage="Saved" className="grid gap-3 md:grid-cols-2">
           <input type="hidden" name="section" value="urgency" />
           <div className="grid gap-1.5">
-            <Label htmlFor="lowStockThreshold">&quot;Only N left&quot; at or below (blank = off)</Label>
+            <Label htmlFor="lowStockThreshold">Low-stock badge at or below (blank = off)</Label>
             <Input id="lowStockThreshold" name="lowStockThreshold" inputMode="numeric" defaultValue={settings.urgency.lowStockThreshold ?? ""} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="recentOrdersWindowHours">Recently ordered: window (hours)</Label>
             <Input id="recentOrdersWindowHours" name="recentOrdersWindowHours" inputMode="numeric" defaultValue={settings.urgency.recentOrdersWindowHours} />
           </div>
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="lowStockShowCount" defaultChecked={settings.urgency.lowStockShowCount} /> Show the count (&quot;Only 3 left&quot;) instead of &quot;Low stock&quot;</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="countdown" defaultChecked={settings.urgency.countdown} /> Offer countdown</label>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="recentOrders" defaultChecked={settings.urgency.recentOrders} /> Recently ordered popup (3 per visit at most)</label>
           <div><SubmitButton>Save</SubmitButton></div>

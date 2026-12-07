@@ -20,8 +20,9 @@ describe("conversion dashboard forms", () => {
 
   it("reads each settings section; an unticked box is off", () => {
     expect(parseSettingsForm(fd([["section", "urgency"], ["lowStockThreshold", ""], ["recentOrders", "on"]]))).toEqual({
-      urgency: { lowStockThreshold: null, countdown: false, recentOrders: true, recentOrdersWindowHours: 48 },
+      urgency: { lowStockThreshold: null, lowStockShowCount: false, countdown: false, recentOrders: true, recentOrdersWindowHours: 48 },
     });
+    expect(parseSettingsForm(fd([["section", "urgency"], ["lowStockThreshold", "5"], ["lowStockShowCount", "on"]])).urgency?.lowStockShowCount).toBe(true);
     expect(parseSettingsForm(fd([["section", "exitOffer"], ["couponCode", "STAY10"], ["messageEn", "Wait"], ["messageAr", "انتظر"]]))).toEqual({
       exitOffer: { enabled: false, couponCode: "STAY10", messageEn: "Wait", messageAr: "انتظر" },
     });

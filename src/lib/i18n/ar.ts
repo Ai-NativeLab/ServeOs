@@ -110,6 +110,7 @@ export const ar: ArabicMessages = {
   "exitOffer.use": "استخدم الكود",
   "exitOffer.dismiss": "لا، شكرًا",
   "urgency.onlyLeft": "متبقٍ {count} فقط",
+  "urgency.lowStock": "الكمية محدودة",
   "urgency.offerEndsIn": "ينتهي العرض خلال {time}",
   "urgency.recentlyOrdered": "تم طلب {product} {ago}",
   "urgency.recentlyOrderedIn": "تم طلب {product} في {area} {ago}",

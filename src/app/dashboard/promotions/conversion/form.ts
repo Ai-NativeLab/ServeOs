@@ -43,6 +43,7 @@ export function parseSettingsForm(f: FormData): ConversionSettingsPatch {
   return {
     urgency: {
       lowStockThreshold: str(f, "lowStockThreshold") === "" ? null : Number(str(f, "lowStockThreshold")),
+      lowStockShowCount: on("lowStockShowCount"),
       countdown: on("countdown"),
       recentOrders: on("recentOrders"),
       recentOrdersWindowHours: Number(str(f, "recentOrdersWindowHours") || "48"),

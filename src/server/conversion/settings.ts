@@ -26,8 +26,11 @@ export type ConversionSettings = {
   exitOffer: { enabled: boolean; couponCode: string | null; messageEn: string; messageAr: string };
   /** §6: honest urgency — every element is driven by a real record. */
   urgency: {
-    /** "Only N left" at or below this stock; null = off. */
+    /** The low-stock badge at or below this stock; null = off. */
     lowStockThreshold: number | null;
+    /** Show the count ("Only 3 left") rather than just "Low stock". Off by
+     *  default: the page then never carries a stock figure. */
+    lowStockShowCount: boolean;
     /** A countdown only where a real offer has a real end time. */
     countdown: boolean;
     /** "Recently ordered" from real completed orders, product and area only. */
@@ -40,7 +43,7 @@ export const DEFAULT_CONVERSION_SETTINGS: ConversionSettings = {
   crossSell: { oftenBoughtTogether: false },
   postPurchase: { enabled: false, productId: null, couponCode: null },
   exitOffer: { enabled: false, couponCode: null, messageEn: "", messageAr: "" },
-  urgency: { lowStockThreshold: null, countdown: false, recentOrders: false, recentOrdersWindowHours: 48 },
+  urgency: { lowStockThreshold: null, lowStockShowCount: false, countdown: false, recentOrders: false, recentOrdersWindowHours: 48 },
 };
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
@@ -147,6 +150,7 @@ export async function updateConversionSettings(
       if (!Number.isInteger(u.recentOrdersWindowHours) || u.recentOrdersWindowHours < 1 || u.recentOrdersWindowHours > 168) {
         throw new ConversionSettingsError("the recent-orders window is 1 to 168 hours");
       }
+      u.lowStockShowCount = u.lowStockShowCount === true;
       u.countdown = u.countdown === true;
       u.recentOrders = u.recentOrders === true;
     }

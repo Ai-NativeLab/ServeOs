@@ -11,7 +11,9 @@ import { setVatEnabled } from "@/server/tenancy/settings";
 import { placeOrder } from "@/server/ordering/service";
 import { orders } from "@/server/ordering/schema";
 import { products } from "@/server/catalog/schema";
-import { lowStockCounts, recentOrderNotices } from "./urgency";
+import { lowStockBadges, recentOrderNotices } from "./urgency";
+import { getConversionSettings, updateConversionSettings } from "./settings";
+import { emptyFingerprint } from "@/server/audit/fingerprint";
 
 // Conversion spec §0, §6: urgency from real records only.
 
@@ -39,12 +41,31 @@ describe("low stock", () => {
     const { t, tea, cake } = await setup("urg-stock");
     await updateProduct(t.id, tea.id, { trackStock: true, stockQuantity: 3 });
     await updateProduct(t.id, cake.id, { trackStock: true, stockQuantity: 9 });
-    expect(await lowStockCounts(t.id, null)).toEqual({});
-    expect(await lowStockCounts(t.id, 5)).toEqual({ [tea.id]: 3 });
+    const counts = (threshold: number | null) => lowStockBadges(t.id, { threshold, showCount: true });
+    expect(await counts(null)).toEqual({});
+    expect(await counts(5)).toEqual({ [tea.id]: 3 });
     await updateProduct(t.id, tea.id, { stockQuantity: 0 });
-    expect(await lowStockCounts(t.id, 5)).toEqual({}); // sold out is not "only 0 left"
+    expect(await counts(5)).toEqual({}); // sold out is not "only 0 left"
     await updateProduct(t.id, cake.id, { trackStock: false });
-    expect(await lowStockCounts(t.id, 50)).toEqual({});
+    expect(await counts(50)).toEqual({});
+  });
+
+  it("sends only that a product is low — no count — unless the store shows counts", async () => {
+    const { t, tea, cake } = await setup("urg-stock-state");
+    await updateProduct(t.id, tea.id, { trackStock: true, stockQuantity: 3 });
+    await updateProduct(t.id, cake.id, { trackStock: true, stockQuantity: 40 });
+    const hidden = await lowStockBadges(t.id, { threshold: 5, showCount: false });
+    expect(hidden).toEqual({ [tea.id]: null });
+    expect(Object.values(hidden).every((v) => v === null)).toBe(true);
+    // Counts shown: still only for products at or below the threshold.
+    expect(await lowStockBadges(t.id, { threshold: 5, showCount: true })).toEqual({ [tea.id]: 3 });
+  });
+
+  it("the show-counts switch is off by default and saved as a setting", async () => {
+    const { t } = await setup("urg-stock-setting");
+    expect((await getConversionSettings(t.id)).urgency.lowStockShowCount).toBe(false);
+    const saved = await updateConversionSettings(t.id, { urgency: { lowStockThreshold: 5, lowStockShowCount: true } }, { fingerprint: emptyFingerprint() });
+    expect(saved.urgency.lowStockShowCount).toBe(true);
   });
 });
 
