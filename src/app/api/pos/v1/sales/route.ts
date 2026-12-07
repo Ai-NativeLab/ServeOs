@@ -4,6 +4,7 @@ import { recordSale, type RecordSaleInput } from "@/server/pos/record-sale";
 import { listSales, endOfDay, type SalesFilters } from "@/server/pos/sales-history";
 import { posAuthResponse, NoOpenShiftError, PosCashierError, PosForbiddenError, PosSaleError } from "@/server/pos/errors";
 import { TotalMismatchError, OrderValidationError, OutOfStockError } from "@/server/ordering/errors";
+import { invalidIdResponse, rows } from "../../../invalid-id";
 
 /** Sales-history search: only pos:sell is needed to LOOK a sale up — returning
  *  money is the privileged step, resolved inside issueRefund. */
@@ -49,6 +50,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Invalid date" }, { status: 400 });
   }
 
+  const invalidId = invalidIdResponse({}, { cashier: sp.get("cashier") || undefined, branchId: sp.get("branchId") || undefined });
+  if (invalidId) return invalidId;
   const filters: SalesFilters = {
     dateFrom,
     dateTo,
@@ -84,6 +87,16 @@ export async function POST(req: NextRequest) {
   if (body.expectedTotal === undefined) {
     return NextResponse.json({ error: "Missing expectedTotal" }, { status: 400 });
   }
+
+  const saleLines = rows(body.lines);
+  const invalidId = invalidIdResponse(
+    { "lines.productId": saleLines.map((l) => l.productId) },
+    {
+      "lines.variantId": saleLines.map((l) => l.variantId),
+      "lines.selectedOptionIds": saleLines.flatMap((l) => (Array.isArray(l.selectedOptionIds) ? l.selectedOptionIds : [])),
+    },
+  );
+  if (invalidId) return invalidId;
 
   try {
     const receipt = await recordSale(ctx, {

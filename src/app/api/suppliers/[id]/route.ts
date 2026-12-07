@@ -2,11 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolvePurchasingContext, resolvePurchasingActor } from "@/app/dashboard/purchasing-permission";
 import { updateSupplier } from "@/server/purchasing/suppliers";
 import { purchasingErrorResponse } from "../../purchasing-errors";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { ctx, denied } = await resolvePurchasingContext("suppliers:manage");
   if (denied) return denied;
   const { id } = await params;
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
   let body: Record<string, unknown>;
   try {
     body = await req.json();

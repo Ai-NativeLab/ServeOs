@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { issueRefund, type RefundInput } from "@/server/pos/refund";
 import { posAuthResponse, PosCashierError, PosForbiddenError, PosRefundError } from "@/server/pos/errors";
+import { invalidIdResponse, rows } from "../../../../../invalid-id";
 
 /** Returns money against a completed sale. Any cashier may *attempt* a refund
  *  (this route asserts only pos:sell, mirroring how the sale route asserts
@@ -49,6 +50,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (lines !== undefined && !Array.isArray(lines)) {
     return NextResponse.json({ error: "Invalid refund lines" }, { status: 400 });
   }
+
+  const invalidId = invalidIdResponse({ id, "lines.orderItemId": rows(lines).map((l) => l.orderItemId) }, { shiftId: input.shiftId });
+  if (invalidId) return invalidId;
 
   try {
     const result = await issueRefund(

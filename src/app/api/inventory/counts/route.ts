@@ -4,14 +4,18 @@ import { withTenant } from "@/db/with-tenant";
 import { listCounts } from "@/server/inventory/read";
 import { openCount } from "@/server/inventory/service";
 import { InventoryConfigError } from "@/server/inventory/errors";
-import type { StockCount } from "@/server/inventory/schema";
+import { stockCountStatusEnum } from "@/server/inventory/schema";
+import { enumQueryParam } from "../../invalid-param";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function GET(req: NextRequest) {
   const { ctx, denied } = await resolveInventoryContext("inventory:view");
   if (denied) return denied;
   const p = req.nextUrl.searchParams;
+  const status = enumQueryParam(p, "status", stockCountStatusEnum.enumValues);
+  if (status.invalid) return status.invalid;
   return NextResponse.json(await listCounts(ctx.tenantId, {
-    status: (p.get("status") as StockCount["status"]) ?? undefined,
+    status: status.value,
     limit: p.get("limit") ? Number(p.get("limit")) : undefined,
   }));
 }
@@ -36,6 +40,9 @@ export async function POST(req: NextRequest) {
   if (!lines.every((l) => l && typeof l.itemId === "string" && Number.isFinite(l.countedQty))) {
     return NextResponse.json({ error: "each line needs an itemId and a numeric countedQty" }, { status: 400 });
   }
+
+  const invalidId = invalidIdResponse({ branchId: body.branchId, locationId: body.locationId, "lines.itemId": lines.map((l) => l.itemId) });
+  if (invalidId) return invalidId;
 
   try {
     // Opening with lines is a convenience for a one-pass count; openCount uses

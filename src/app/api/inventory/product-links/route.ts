@@ -4,6 +4,7 @@ import { CapabilityNotEnabledError } from "@/server/verticals/errors";
 import { listProductLinks, linkProduct, unlinkProduct } from "@/server/inventory/recipes";
 import { InventoryConfigError } from "@/server/inventory/errors";
 import { webFingerprint } from "@/server/audit/fingerprint";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function GET() {
   const { ctx, denied } = await resolveInventoryContext("inventory:view");
@@ -31,6 +32,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "itemId is required for a finished_good link" }, { status: 400 });
   }
 
+  const invalidId = invalidIdResponse(
+    { productId: body.productId, ...(body.linkType === "recipe" ? { recipeId: body.recipeId } : { itemId: body.itemId }) },
+    { variantId: body.variantId },
+  );
+  if (invalidId) return invalidId;
+
   try {
     const link = await linkProduct(ctx.tenantId, body.linkType === "recipe"
       ? { productId: body.productId, variantId: body.variantId ?? null, linkType: "recipe", recipeId: body.recipeId }
@@ -50,6 +57,9 @@ export async function DELETE(req: NextRequest) {
   const p = req.nextUrl.searchParams;
   const productId = p.get("productId");
   if (!productId) return NextResponse.json({ error: "productId is required" }, { status: 400 });
+
+  const invalidId = invalidIdResponse({ productId }, { variantId: p.get("variantId") || undefined });
+  if (invalidId) return invalidId;
 
   try {
     await unlinkProduct(ctx.tenantId, productId, p.get("variantId"),

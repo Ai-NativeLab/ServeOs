@@ -3,11 +3,14 @@ import { resolvePurchasingContext, resolvePurchasingActor } from "@/app/dashboar
 import { getPurchaseOrder, updateDraftPo } from "@/server/purchasing/service";
 import { PoNotFoundError, InvalidPoTransitionError, NoBranchError } from "@/server/purchasing/errors";
 import { parseLines } from "../validation";
+import { invalidIdResponse } from "../../invalid-id";
 
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { ctx, denied } = await resolvePurchasingContext("purchasing:manage");
   if (denied) return denied;
   const { id } = await params;
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
   const po = await getPurchaseOrder(ctx.tenantId, id);
   if (!po) return NextResponse.json({ error: "Purchase order not found" }, { status: 404 });
   return NextResponse.json({ purchaseOrder: po });
@@ -34,6 +37,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
   }
   const lines = parseLines(body.lines);
   if ("error" in lines) return NextResponse.json({ error: lines.error }, { status: 400 });
+  const invalidId = invalidIdResponse({ id, supplierId: body.supplierId, branchId: body.branchId, "lines.itemId": lines.map((l) => l.itemId) });
+  if (invalidId) return invalidId;
   try {
     await updateDraftPo(await resolvePurchasingActor(ctx), id, {
       supplierId: body.supplierId,

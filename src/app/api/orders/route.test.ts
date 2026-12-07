@@ -38,13 +38,16 @@ vi.mock("next/headers", () => ({
 }));
 
 import { POST } from "./route";
+import { getTenantBySlug } from "@/server/tenancy";
 
 
 const req = (body: Record<string, unknown>) =>
   new NextRequest("http://localhost/api/orders", {
     method: "POST",
-    body: JSON.stringify({ slug: "roma", branchId: "b-1", fulfillmentType: "pickup",
-      customerName: "C", customerPhone: "01012345678", lines: [{ productId: "p-1", quantity: 1, selectedOptionIds: [] }], ...body }),
+    // Well-formed ids: since #176 the route refuses anything else on shape alone.
+    body: JSON.stringify({ slug: "roma", branchId: "0b0e8c55-7d0c-4f43-9d5f-2f6a3a1e9c01", fulfillmentType: "pickup",
+      customerName: "C", customerPhone: "01012345678",
+      lines: [{ productId: "5a7c2f10-1e2d-4b3c-8a4f-6d7e8f9a0b02", quantity: 1, selectedOptionIds: [] }], ...body }),
     headers: { "content-type": "application/json" },
   });
 
@@ -77,5 +80,48 @@ describe("/api/orders prescriptionId (#187 review)", () => {
     const id = "6f1c2e0a-3b4d-4c5e-8f90-123456789abc";
     await POST(req({ prescriptionId: id }));
     expect((placeOrderMock.mock.lastCall?.[1] ?? {}).prescriptionId).toBe(id);
+  });
+});
+
+describe("/api/orders id shape (#176)", () => {
+  const BRANCH = "0b0e8c55-7d0c-4f43-9d5f-2f6a3a1e9c01";
+  const PRODUCT = "5a7c2f10-1e2d-4b3c-8a4f-6d7e8f9a0b02";
+  const line = (over: Record<string, unknown> = {}) => ({ productId: PRODUCT, quantity: 1, selectedOptionIds: [], ...over });
+  const refused = async (body: Record<string, unknown>, field: string) => {
+    placeOrderMock.mockClear();
+    vi.mocked(getTenantBySlug).mockClear();
+    const res = await POST(req({ branchId: BRANCH, lines: [line()], ...body }));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ code: "invalid_id", field });
+    // Refused on shape alone: no tenant lookup, no order query.
+    expect(getTenantBySlug).not.toHaveBeenCalled();
+    expect(placeOrderMock).not.toHaveBeenCalled();
+  };
+
+  it("refuses a productId that is not a UUID with 422 before any query runs", async () => {
+    await refused({ lines: [line({ productId: "not-a-uuid" })] }, "lines.productId");
+  });
+
+  it("refuses a branchId that is not a UUID with 422 before any query runs", async () => {
+    await refused({ branchId: "not-a-uuid" }, "branchId");
+  });
+
+  it("refuses a missing branchId rather than querying for the empty string", async () => {
+    await refused({ branchId: undefined }, "branchId");
+  });
+
+  it.each([
+    ["areaId", { areaId: "nope" }, "areaId"],
+    ["variantId", { lines: [line({ variantId: "nope" })] }, "lines.variantId"],
+    ["selectedOptionIds", { lines: [line({ selectedOptionIds: ["nope"] })] }, "lines.selectedOptionIds"],
+  ])("refuses a malformed optional %s", async (_name, body, field) => {
+    await refused(body, field);
+  });
+
+  it("places the order when every id is a UUID and the optional ones are absent", async () => {
+    placeOrderMock.mockClear();
+    const res = await POST(req({ branchId: BRANCH, lines: [line()] }));
+    expect(res.status).toBe(201);
+    expect(placeOrderMock).toHaveBeenCalledOnce();
   });
 });

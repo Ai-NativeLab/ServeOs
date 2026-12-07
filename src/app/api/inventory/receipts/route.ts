@@ -5,6 +5,7 @@ import { receiveStock } from "@/server/inventory/service";
 import { DimensionalUomError, InventoryConfigError } from "@/server/inventory/errors";
 import { recordAuditEvent } from "@/server/audit/service";
 import { webFingerprint } from "@/server/audit/fingerprint";
+import { invalidIdResponse } from "../../invalid-id";
 
 /**
  * Goods in. Creates a cost-carrying lot and the balancing `receive` ledger row.
@@ -46,6 +47,9 @@ export async function POST(req: NextRequest) {
       );
     }
   }
+
+  const invalidId = invalidIdResponse({ itemId: body.itemId, locationId: body.locationId });
+  if (invalidId) return invalidId;
 
   try {
     const { lotId } = await withTenant(ctx.tenantId, async (tx) => {

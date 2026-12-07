@@ -3,6 +3,7 @@ import { requirePosCashier, assertPermission } from "@/server/pos/require-cashie
 import { getSale } from "@/server/pos/sales-history";
 import { posAuthResponse, PosCashierError, PosForbiddenError } from "@/server/pos/errors";
 import { OrderNotFoundError } from "@/server/ordering/errors";
+import { invalidIdResponse } from "../../../../invalid-id";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -20,6 +21,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
     if (e instanceof PosForbiddenError) return NextResponse.json({ error: e.message }, { status: 403 });
     throw e;
   }
+
+  const invalidId = invalidIdResponse({ id });
+  if (invalidId) return invalidId;
 
   try {
     const detail = await getSale(ctx.tenantId, id);

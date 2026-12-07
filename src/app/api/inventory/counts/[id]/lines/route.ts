@@ -3,6 +3,7 @@ import { resolveInventoryContext } from "@/app/dashboard/inventory-permission";
 import { withTenant } from "@/db/with-tenant";
 import { addCountLines } from "@/server/inventory/service";
 import { InventoryConfigError } from "@/server/inventory/errors";
+import { invalidIdResponse } from "../../../../invalid-id";
 
 /**
  * Adds counted lines to an open count. Separate from opening the count because
@@ -21,6 +22,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!lines.every((l) => l && typeof l.itemId === "string" && Number.isFinite(l.countedQty))) {
     return NextResponse.json({ error: "each line needs an itemId and a numeric countedQty" }, { status: 400 });
   }
+
+  const invalidId = invalidIdResponse({ id, "lines.itemId": lines.map((l) => l.itemId) });
+  if (invalidId) return invalidId;
 
   try {
     await withTenant(ctx.tenantId, (tx) => addCountLines(tx, ctx.tenantId, id, lines));

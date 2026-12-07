@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolvePurchasingContext, resolvePurchasingActor } from "@/app/dashboard/purchasing-permission";
 import { postReceipt } from "@/server/purchasing/receiving";
 import { InvalidPoInputError, PoNotFoundError, InvalidPoTransitionError, ReceiptUomMismatchError, NoBranchError } from "@/server/purchasing/errors";
+import { invalidIdResponse, rows } from "../../../invalid-id";
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { ctx, denied } = await resolvePurchasingContext("purchasing:manage");
@@ -16,6 +17,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   if (!Array.isArray(body.lines) || body.lines.length === 0) {
     return NextResponse.json({ error: "lines must be a non-empty array" }, { status: 400 });
   }
+  const invalidId = invalidIdResponse({ id, "lines.poLineId": rows(body.lines).map((l) => l.poLineId) });
+  if (invalidId) return invalidId;
   try {
     const lines = (body.lines as unknown[]).map((l) => {
       const row = (l ?? {}) as Record<string, unknown>;

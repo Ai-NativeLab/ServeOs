@@ -4,6 +4,7 @@ import { CapabilityNotEnabledError } from "@/server/verticals/errors";
 import { listRecipes, createRecipe } from "@/server/inventory/recipes";
 import { DimensionalUomError, InventoryConfigError } from "@/server/inventory/errors";
 import { webFingerprint } from "@/server/audit/fingerprint";
+import { invalidIdResponse, rows } from "../../invalid-id";
 
 export async function GET() {
   const { ctx, denied } = await resolveInventoryContext("inventory:view");
@@ -19,6 +20,8 @@ export async function POST(req: NextRequest) {
   if (!body?.nameEn || !body?.nameAr) {
     return NextResponse.json({ error: "nameEn and nameAr are required" }, { status: 400 });
   }
+  const invalidId = invalidIdResponse({ "components.itemId": rows(body.components).map((c) => c.itemId) });
+  if (invalidId) return invalidId;
   try {
     const recipe = await createRecipe(ctx.tenantId, {
       nameEn: body.nameEn, nameAr: body.nameAr,
