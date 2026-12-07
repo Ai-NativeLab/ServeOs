@@ -8,6 +8,9 @@ import { validateCustomerSession } from "@/server/customers/service";
 import { DomainError } from "@/shared/errors";
 import { isUuid } from "@/lib/uuid";
 import { paymentMethodEnum } from "@/server/ordering/schema";
+import { sanitizeAttribution } from "@/lib/tracking/attribution";
+import { CONSENT_COOKIE, hasAdConsent, parseConsent } from "@/lib/tracking/consent";
+import { relayContextFromRequest } from "@/server/tracking/attribution";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -40,7 +43,8 @@ export async function POST(req: NextRequest) {
 
   // A signed-in customer attaches to the order — resolved from the session
   // cookie against THIS tenant, never from the request body.
-  const customerToken = (await cookies()).get(CUSTOMER_COOKIE)?.value;
+  const jar = await cookies();
+  const customerToken = jar.get(CUSTOMER_COOKIE)?.value;
   const customerSession = customerToken ? await validateCustomerSession(tenant.id, customerToken) : null;
 
   // Build the order input from an explicit allowlist — never spread the raw
@@ -88,6 +92,28 @@ export async function POST(req: NextRequest) {
           };
         })
       : [],
+    // G1: where the shopper came from — re-sanitised here whatever the browser
+    // sent — and, ONLY with advertising consent, what a server-side purchase
+    // event needs about the browser. Consent is the shopper's cookie, never a
+    // body field.
+    attribution: (() => {
+      const adConsent = hasAdConsent(parseConsent(jar.get(CONSENT_COOKIE)?.value));
+      return {
+        data: sanitizeAttribution(body.attribution),
+        adConsent,
+        relay: adConsent
+          ? relayContextFromRequest({
+            forwardedFor: req.headers.get("x-forwarded-for"),
+            realIp: req.headers.get("x-real-ip"),
+            userAgent: req.headers.get("user-agent"),
+            fbp: jar.get("_fbp")?.value,
+            ttp: jar.get("_ttp")?.value,
+            referer: req.headers.get("referer"),
+            host: req.headers.get("host"),
+          })
+          : null,
+      };
+    })(),
     // Storefront placement — the actor stays a `customer`; capture the request
     // fingerprint (IP/UA) for the audit trail.
     audit: { fingerprint: webFingerprint(req) },

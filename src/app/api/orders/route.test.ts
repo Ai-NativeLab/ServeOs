@@ -33,8 +33,9 @@ vi.mock("@/server/customers/service", () => ({
   validateCustomerSession: vi.fn(async () => null),
 }));
 
+const cookieJar = new Map<string, string>();
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ get: () => undefined }),
+  cookies: async () => ({ get: (k: string) => (cookieJar.has(k) ? { value: cookieJar.get(k) } : undefined) }),
 }));
 
 import { POST } from "./route";
@@ -135,5 +136,39 @@ describe("/api/orders offline payment fields (R4)", () => {
   it("drops a receipt id that is not a UUID rather than passing it on", async () => {
     await POST(req({ paymentMethod: "instapay", paymentReference: "R", paymentProofId: "nope" }));
     expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentProofId).toBeUndefined();
+  });
+});
+
+describe("/api/orders attribution and consent (G1)", () => {
+  const sent = () => (placeOrderMock.mock.lastCall?.[1] ?? {}) as { attribution?: { data: Record<string, unknown> | null; adConsent: boolean; relay: Record<string, unknown> | null } };
+  const withHeaders = (body: Record<string, unknown>) => {
+    const r = req(body);
+    r.headers.set("x-forwarded-for", "41.33.1.2");
+    r.headers.set("user-agent", "Mozilla/5.0");
+    r.headers.set("host", "roma.serveos.tech");
+    r.headers.set("referer", "https://roma.serveos.tech/checkout");
+    return r;
+  };
+
+  it("forwards the browser's attribution re-sanitised, and no relay context without consent", async () => {
+    cookieJar.clear();
+    await POST(withHeaders({ attribution: { utmSource: "facebook", utmCampaign: "x".repeat(900), referrer: "javascript:1" }, adConsent: true }));
+    const a = sent().attribution!;
+    expect(a.adConsent).toBe(false);
+    expect(a.relay).toBeNull();
+    expect(a.data).toMatchObject({ utmSource: "facebook", referrer: null });
+    expect((a.data!.utmCampaign as string).length).toBe(200);
+  });
+
+  it("takes consent from the shopper's cookie only, and then captures the relay context", async () => {
+    cookieJar.clear();
+    cookieJar.set("serveos_consent", "granted");
+    cookieJar.set("_fbp", "fb.1.1700000000000.42");
+    await POST(withHeaders({}));
+    expect(sent().attribution).toMatchObject({
+      data: null, adConsent: true,
+      relay: { clientIp: "41.33.1.2", userAgent: "Mozilla/5.0", fbp: "fb.1.1700000000000.42", eventSourceUrl: "https://roma.serveos.tech/checkout" },
+    });
+    cookieJar.clear();
   });
 });

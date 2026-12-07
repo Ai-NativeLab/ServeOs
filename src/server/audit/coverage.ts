@@ -118,6 +118,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/onboarding/service.ts",
   // Tracking (G1, #223): the owner's settings write emits `tracking.settings_updated`.
   "src/server/tracking/settings.ts",
+  // The order's attribution row is written on placeOrder's transaction only,
+  // beside `order.placed` — allowlisted below.
+  "src/server/tracking/attribution.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -251,6 +254,8 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // G1: a fact about the order, written on placeOrder's own transaction.
+  "attribution.recordOrderAttribution": "order.placed emitted by placeOrder on the same transaction",
   // Conversation rows are the bot's internal cursor, not a domain mutation.
   // The domain event — the order — is audited inside the same turn:
   // runPlaceOrder emits whatsapp.order_placed on the caller's tx.

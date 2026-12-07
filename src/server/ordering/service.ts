@@ -33,6 +33,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
+import { recordOrderAttribution, type OrderAttributionInput } from "@/server/tracking/attribution";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -146,6 +147,11 @@ export type PlaceOrderInput = {
    * the resulting `pos.replay.price_drift` audit event for diagnosis only.
    */
   replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  /**
+   * G1: where a WEB order came from, plus the consent-gated relay context.
+   * Ignored for every other channel — POS and WhatsApp orders never get a row.
+   */
+  attribution?: OrderAttributionInput;
   /** Runs inside the SAME transaction after the order is written. POS uses this
    *  to make tenders + receipt atomic with the order. Throwing rolls everything back. */
   onPlaced?: (tx: Parameters<Parameters<typeof withTenant>[1]>[0], placed: PlaceOrderResult) => Promise<void>;
@@ -629,6 +635,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // flush this event — see the `replay` field's doc comment.
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
     }).returning();
+
+    if (channel === "web" && input.attribution) {
+      await recordOrderAttribution(tx, tenantId, order.id, input.attribution);
+    }
 
     // Bind the receipt to this order, and record that in the audit trail. This
     // is the ONLY audit row a receipt produces — the anonymous upload itself

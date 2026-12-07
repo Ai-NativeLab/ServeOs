@@ -1,5 +1,6 @@
-import { pgTable, uuid, text, timestamp, pgEnum, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, pgEnum, uniqueIndex, index, boolean } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
+import { orders } from "@/server/ordering/schema";
 
 /** When the server-side purchase event is sent: as the order is placed, or
  *  once it reaches `completed` (cash-on-delivery stores). */
@@ -34,3 +35,46 @@ export const trackingSettings = pgTable("tracking_settings", {
 
 export type TrackingSettingsRow = typeof trackingSettings.$inferSelect;
 export type TrackingPurchaseTrigger = (typeof trackingPurchaseTriggerEnum.enumValues)[number];
+
+/**
+ * Where a web order came from (G1, D11). A table rather than columns on
+ * `orders`: only web orders have it, so POS rows and the till's sync path keep
+ * their shape; fifteen text columns do not widen the hottest table; and it can
+ * be purged on its own schedule. One row per web order (a `direct` row when the
+ * shopper brought nothing), so "direct" is filterable like any other source.
+ *
+ * Every text value is sanitised and length-bound before it gets here
+ * (`@/lib/tracking/attribution`). The relay context — client IP, user agent,
+ * `_fbp`, `_ttp`, page URL — is stored ONLY when the shopper accepted
+ * advertising consent (D13): the `completed` trigger needs it days later, and
+ * without consent there is nothing to keep. The dashboard never shows it.
+ */
+export const orderAttribution = pgTable("order_attribution", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  source: text("source").notNull(),
+  utmSource: text("utm_source"),
+  utmMedium: text("utm_medium"),
+  utmCampaign: text("utm_campaign"),
+  utmTerm: text("utm_term"),
+  utmContent: text("utm_content"),
+  fbclid: text("fbclid"),
+  ttclid: text("ttclid"),
+  gclid: text("gclid"),
+  referrer: text("referrer"),
+  landingPath: text("landing_path"),
+  firstSeenAt: timestamp("first_seen_at", { withTimezone: true }),
+  adConsent: boolean("ad_consent").notNull().default(false),
+  clientIp: text("client_ip"),
+  userAgent: text("user_agent"),
+  fbp: text("fbp"),
+  ttp: text("ttp"),
+  eventSourceUrl: text("event_source_url"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("order_attribution_order").on(t.orderId),
+  index("order_attribution_tenant_source").on(t.tenantId, t.source),
+]);
+
+export type OrderAttributionRow = typeof orderAttribution.$inferSelect;

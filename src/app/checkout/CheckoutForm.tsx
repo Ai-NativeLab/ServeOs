@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 import { emitStorefrontEvent, itemsValue } from "@/lib/tracking/events";
+import { readAttribution } from "@/lib/tracking/attribution";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -242,6 +243,8 @@ export function CheckoutForm({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
           })),
+          // G1: the session's first-visit attribution; the server re-sanitises it.
+          attribution: readAttribution() ?? undefined,
         },
       });
       if (outcome.kind === "upload_failed") {
