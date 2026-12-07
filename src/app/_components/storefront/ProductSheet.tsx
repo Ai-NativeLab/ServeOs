@@ -2,6 +2,8 @@
 import { useEffect, useState } from "react";
 import { productText } from "./bilingual";
 import { useI18n } from "@/lib/i18n/client";
+import { ProductGallery } from "@/app/_components/storefront/ProductGallery";
+import { galleryImages } from "@/app/_components/storefront/gallery-images";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import type { MenuProduct } from "./ProductCard";
@@ -55,19 +57,7 @@ export function ProductSheet({
             24px gutter and the icon eats 16px of it, so without this the X's
             bottom-left corner sits ON the photo — overlapping it by 8px in
             both directions. */}
-        {product.imageUrl && (
-          <div className="relative mt-4 mb-4 aspect-[16/10] w-full flex-none">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={product.imageUrl}
-              alt={text.name}
-              loading="lazy"
-              width={800}
-              height={500}
-              className="sf-img h-full w-full"
-            />
-          </div>
-        )}
+        <ProductGallery images={galleryImages(product)} alt={text.name} />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <SheetHeader>

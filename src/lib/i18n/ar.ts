@@ -98,6 +98,11 @@ export const ar: ArabicMessages = {
   "product.itemCount_few": "{count} أصناف",
   "product.itemCount_many": "{count} صنفاً",
   "product.itemCount_other": "{count} صنف",
+  "gallery.label": "صور المنتج",
+  "gallery.slide": "الصورة {n} من {total}",
+  "gallery.prev": "الصورة السابقة",
+  "gallery.next": "الصورة التالية",
+  "gallery.goTo": "عرض الصورة {n}",
 
   "shop.searchPlaceholder": "ابحث عن منتج أو علامة تجارية…",
   "shop.searchAria": "البحث في المنتجات",

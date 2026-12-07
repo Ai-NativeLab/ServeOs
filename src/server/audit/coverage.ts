@@ -100,6 +100,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/fiscal/read-model.ts",
   "src/server/catalog/service.ts",
   "src/server/catalog/variants.ts",
+  // G9 (#230): product gallery. Every exported writer emits; the two
+  // tx-level primitives are allowlisted below.
+  "src/server/catalog/images.ts",
   "src/server/inventory/service.ts",
   "src/server/inventory/recipes.ts",
   "src/server/purchasing/service.ts",
@@ -280,6 +283,8 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // itself (registered / link sent / code sent / login failed). Emitting a
   // second event per row would double the trail for no new fact.
   "rate-limits.recordRateEvent": "limit counter written on the caller's transaction, beside that caller's own audit event",
+  "images.writeOrder": "position/mirror bookkeeping that only runs on the transaction of an images.ts writer or createProduct/updateProduct, each of which emits its own event",
+  "images.applyPrimaryImageUrl": "the single-image field of createProduct/updateProduct; runs on their transaction beside catalog.product.created / catalog.product.updated",
   "tokens.issueCustomerToken": "customer.password_reset_requested / customer.email_verification_sent emitted by the issuing caller on the same transaction",
   "tokens.consumeCustomerToken": "customer.password_reset / customer.email_verified emitted by the consuming caller on the same transaction",
   "tokens.retireCustomerTokens": "bookkeeping beside an issue or a reset, both of which emit on the same transaction",

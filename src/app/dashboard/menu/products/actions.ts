@@ -13,7 +13,11 @@ import {
   setBranchAvailability,
 } from "@/server/catalog/service";
 import { upsertVariant, deleteVariant, setProductStock } from "@/server/catalog/variants";
+import {
+  addProductImage, removeProductImage, reorderProductImages, setPrimaryProductImage,
+} from "@/server/catalog/images";
 import { actionAudit } from "@/server/audit/action-context";
+import { DomainError } from "@/shared/errors";
 
 export async function createProductAction(formData: FormData) {
   const ctx = await requireMenuPermission();
@@ -42,7 +46,9 @@ export async function updateProductAction(productId: string, formData: FormData)
     basePrice: String(formData.get("basePrice")),
     descriptionEn: formData.get("descriptionEn") ? String(formData.get("descriptionEn")) : undefined,
     descriptionAr: formData.get("descriptionAr") ? String(formData.get("descriptionAr")) : undefined,
-    imageUrl: formData.get("imageUrl") ? String(formData.get("imageUrl")) : null,
+    // G9: images are managed by the gallery card; the field is only sent by
+    // forms that still carry the single-image input.
+    ...(formData.has("imageUrl") ? { imageUrl: formData.get("imageUrl") ? String(formData.get("imageUrl")) : null } : {}),
     isPublished,
     isFeatured,
     ...(hasRetailFields
@@ -139,4 +145,38 @@ export async function setProductStockAction(productId: string, formData: FormDat
   const raw = formData.get("stockQuantity");
   await setProductStock(ctx.tenantId, productId, raw !== null && raw !== "" ? Number(raw) : null, await actionAudit(ctx));
   revalidatePath("/dashboard/menu");
+}
+
+// ── G9: product gallery ──────────────────────────────────────────────────────
+// Called from ProductImagesManager (a client component) with plain arguments.
+// Each re-checks the permission; the services re-check the product's tenant.
+
+export async function addProductImageAction(productId: string, url: string): Promise<{ error?: string }> {
+  const ctx = await requireMenuPermission();
+  try {
+    await addProductImage(ctx.tenantId, productId, url, await actionAudit(ctx));
+  } catch (e) {
+    if (e instanceof DomainError) return { error: e.messageFor("en") };
+    throw e;
+  }
+  revalidatePath(`/dashboard/menu/products/${productId}`);
+  return {};
+}
+
+export async function removeProductImageAction(productId: string, imageId: string): Promise<void> {
+  const ctx = await requireMenuPermission();
+  await removeProductImage(ctx.tenantId, productId, imageId, await actionAudit(ctx));
+  revalidatePath(`/dashboard/menu/products/${productId}`);
+}
+
+export async function reorderProductImagesAction(productId: string, orderedIds: string[]): Promise<void> {
+  const ctx = await requireMenuPermission();
+  await reorderProductImages(ctx.tenantId, productId, orderedIds, await actionAudit(ctx));
+  revalidatePath(`/dashboard/menu/products/${productId}`);
+}
+
+export async function setPrimaryProductImageAction(productId: string, imageId: string): Promise<void> {
+  const ctx = await requireMenuPermission();
+  await setPrimaryProductImage(ctx.tenantId, productId, imageId, await actionAudit(ctx));
+  revalidatePath(`/dashboard/menu/products/${productId}`);
 }

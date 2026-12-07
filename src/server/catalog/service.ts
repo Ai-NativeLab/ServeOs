@@ -10,6 +10,7 @@ import {
   modifierOptions,
   branchProductAvailability,
   productVariants,
+  productImages,
   type Category,
   type NewCategory,
   type Product,
@@ -28,6 +29,7 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { applyPrimaryImageUrl } from "./images";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -166,7 +168,11 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
   );
   await checkQuota(tenantId, "products", Number(value));
   return withTenant(tenantId, async (tx) => {
-    const [row] = await tx.insert(products).values({ ...input, tenantId }).returning();
+    const { imageUrl, ...fields } = input;
+    const [inserted] = await tx.insert(products).values({ ...fields, tenantId }).returning();
+    // G9: the single-image field lands as the gallery's primary (and mirrors back).
+    if (imageUrl) await applyPrimaryImageUrl(tx, tenantId, inserted.id, imageUrl);
+    const row = imageUrl ? { ...inserted, imageUrl: (await tx.select({ u: products.imageUrl }).from(products).where(eq(products.id, inserted.id)))[0].u } : inserted;
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.created", entityType: "product", entityId: row.id,
       summary: `Product "${row.nameEn}" created`,
@@ -180,11 +186,22 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
 export async function updateProduct(tenantId: string, productId: string, input: UpdateProductInput, audit?: AuditActorInput): Promise<Product> {
   return withTenant(tenantId, async (tx) => {
     const [before] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
-    const [row] = await tx.update(products)
-      .set(input)
-      .where(and(eq(products.id, productId), eq(products.tenantId, tenantId)))
-      .returning();
-    if (!row) throw new ProductNotFoundError();
+    const { imageUrl, ...fields } = input;
+    // An image-only update has no column to set; select the row instead.
+    const [updated] = Object.keys(fields).length > 0
+      ? await tx.update(products)
+        .set(fields)
+        .where(and(eq(products.id, productId), eq(products.tenantId, tenantId)))
+        .returning()
+      : await tx.select().from(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).limit(1);
+    if (!updated) throw new ProductNotFoundError();
+    // G9: `imageUrl` keeps its single-image meaning through the gallery —
+    // a URL becomes the primary, null removes the primary, absent = untouched.
+    let row = updated;
+    if (imageUrl !== undefined) {
+      await applyPrimaryImageUrl(tx, tenantId, productId, imageUrl);
+      [row] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
+    }
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.updated", entityType: "product", entityId: row.id,
       summary: `Product "${row.nameEn}" updated`, metadata: auditMeta(audit), actorType: audit?.actorType,
@@ -440,6 +457,11 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
       : [];
     const variantsByProduct = groupBy(variantRows, (v) => v.productId);
 
+    const imageRows = await tx.select({ productId: productImages.productId, url: productImages.url }).from(productImages)
+      .where(inArray(productImages.productId, productIds))
+      .orderBy(productImages.sortOrder, productImages.createdAt);
+    const imagesByProduct = groupBy(imageRows, (i) => i.productId);
+
     const prodsByCat = groupBy(
       prodRows.map((p) => ({
         id: p.id,
@@ -451,6 +473,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         unitOfMeasure: p.unitOfMeasure,
         requiresPrescription: p.requiresPrescription,
         imageUrl: p.imageUrl,
+        images: (imagesByProduct[p.id] ?? []).map((i) => i.url),
         brand: p.brand,
         variants: (variantsByProduct[p.id] ?? []).map((v) => ({
           id: v.id, nameEn: v.nameEn, nameAr: v.nameAr,

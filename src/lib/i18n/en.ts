@@ -83,6 +83,11 @@ export const en = {
   "product.rx": "Rx",
   "product.itemCount_one": "{count} item",
   "product.itemCount_other": "{count} items",
+  "gallery.label": "Product images",
+  "gallery.slide": "Image {n} of {total}",
+  "gallery.prev": "Previous image",
+  "gallery.next": "Next image",
+  "gallery.goTo": "Show image {n}",
 
   "shop.searchPlaceholder": "Search products or brands…",
   "shop.searchAria": "Search products",

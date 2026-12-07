@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { productText } from "../../bilingual";
 import { useI18n } from "@/lib/i18n/client";
+import { ProductGallery } from "@/app/_components/storefront/ProductGallery";
+import { galleryImages } from "@/app/_components/storefront/gallery-images";
 import type { MessageKey } from "@/lib/i18n";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -76,12 +78,7 @@ export function RetailProductSheet({
       <SheetContent className="flex flex-col gap-0" closeLabel={t("common.close")}>
         {/* mt-4 clears the sheet's absolutely-positioned close button — see the
             fuller note in ProductSheet. */}
-        {product.imageUrl && (
-          <div className="relative mt-4 mb-4 aspect-[16/10] w-full flex-none">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={product.imageUrl} alt={text.name} loading="lazy" width={800} height={500} className="sf-img h-full w-full" />
-          </div>
-        )}
+        <ProductGallery images={galleryImages(product)} alt={text.name} />
         <div className="min-h-0 flex-1 overflow-y-auto">
           <SheetHeader>
             {product.brand && <span className="eyebrow text-muted-foreground">{product.brand}</span>}

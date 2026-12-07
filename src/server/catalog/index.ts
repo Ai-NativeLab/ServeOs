@@ -5,6 +5,8 @@ export {
   modifierGroups,
   modifierOptions,
   branchProductAvailability,
+  productImages,
+  type ProductImage,
   type Category,
   type Product,
   type ProductVariant,
@@ -34,3 +36,7 @@ export {
   getPublishedMenu,
 } from "./service";
 export { listVariants, upsertVariant, deleteVariant, setVariantStock, setProductStock, type VariantInput } from "./variants";
+export {
+  listProductImages, addProductImage, removeProductImage, reorderProductImages, setPrimaryProductImage,
+  MAX_PRODUCT_IMAGES, ProductImageError,
+} from "./images";
