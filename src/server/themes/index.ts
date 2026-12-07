@@ -6,10 +6,11 @@
 export { storefrontThemes, type StorefrontThemeRow } from "./schema";
 export {
   getThemeState, getPublishedTheme, saveThemeDraft, discardThemeDraft, publishTheme,
-  revertPublishedTheme, issueThemePreviewToken, getThemeForPreview, validateThemeDraft,
+  revertPublishedTheme, restoreOriginalLook, issueThemePreviewToken, getThemeForPreview, validateThemeDraft,
   PREVIEW_TTL_MS, type ThemeState, type ThemeDraftInput,
 } from "./service";
-export { InvalidThemeError, NoThemeDraftError, NothingToRevertError } from "./errors";
+export { InvalidThemeError, NoThemeDraftError, NothingToRevertError, AlreadyOriginalLookError } from "./errors";
+export { originalLook, themeLook, lookChanges, LOOK_AREAS, type RenderedLook, type LookChange, type LookAreaId } from "./look";
 export {
   parseThemeTokens, parseStoredTheme, normalizeHex, isPresetId, PRESET_IDS, THEME_TOKEN_KEYS, COLOR_TOKENS,
   FONT_PAIRINGS, RADII, DENSITIES, BUTTON_STYLES,

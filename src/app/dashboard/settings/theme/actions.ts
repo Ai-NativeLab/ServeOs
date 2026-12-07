@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { requireStorefrontDesignPermission } from "../theme-permission";
 import { actionAudit } from "@/server/audit/action-context";
 import {
-  saveThemeDraft, publishTheme, discardThemeDraft, revertPublishedTheme, issueThemePreviewToken,
+  saveThemeDraft, publishTheme, discardThemeDraft, revertPublishedTheme, restoreOriginalLook, issueThemePreviewToken,
   type ThemeDraftInput,
 } from "@/server/themes";
 import { buildTenantUrl } from "@/lib/urls";
@@ -48,6 +48,11 @@ export async function discardThemeDraftAction(): Promise<ThemeActionResult> {
 
 export async function revertThemeAction(): Promise<ThemeActionResult> {
   return run((tenantId, audit) => revertPublishedTheme(tenantId, audit));
+}
+
+/** "Return to original look": the pre-theme storefront goes live again (revertible). */
+export async function restoreOriginalLookAction(): Promise<ThemeActionResult> {
+  return run((tenantId, audit) => restoreOriginalLook(tenantId, audit));
 }
 
 /**

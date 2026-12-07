@@ -34,3 +34,14 @@ export class NothingToRevertError extends DomainError {
     return locale === "ar" ? "لا يوجد مظهر سابق للرجوع إليه." : "There is no earlier theme to revert to.";
   }
 }
+
+export class AlreadyOriginalLookError extends DomainError {
+  readonly code = "already_original_look";
+  constructor() {
+    super("The storefront already shows its original look");
+    this.name = "AlreadyOriginalLookError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar" ? "متجرك يعرض مظهره الأصلي بالفعل." : "Your storefront already shows its original look.";
+  }
+}

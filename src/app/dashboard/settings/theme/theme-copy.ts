@@ -1,6 +1,11 @@
 /** Dashboard copy for the theme customizer (English, like the rest of the dashboard). */
-import type { ThemeCorrection } from "@/server/themes/compile";
-import { THEME_TOKEN_KEYS, type ColorToken, type PresetId, type ThemeTokens, type FontPairingId, type RadiusId, type DensityId, type ButtonStyleId } from "@/server/themes/tokens";
+import { FONT_FACES, type ThemeCorrection } from "@/server/themes/compile";
+import { themeLook, type LookAreaId, type LookChange } from "@/server/themes/look";
+import { presetTokens } from "@/server/themes/presets";
+import {
+  BUTTON_STYLES, DENSITIES, FONT_PAIRINGS, RADII, THEME_TOKEN_KEYS,
+  type ColorToken, type PresetId, type ThemeTokens, type FontPairingId, type RadiusId, type DensityId, type ButtonStyleId,
+} from "@/server/themes/tokens";
 
 export const COLOR_LABELS: Record<ColorToken, { label: string; hint: string }> = {
   background: { label: "Page background", hint: "Behind everything" },
@@ -39,7 +44,63 @@ export function correctionNote(c: ThemeCorrection): string {
   }
 }
 
-export type EditorTheme = { preset: PresetId; tokens: ThemeTokens };
+export const LOOK_AREA_LABELS: Record<LookAreaId, string> = {
+  page: "Page background",
+  surface: "Cards & pop-ups",
+  text: "Text",
+  headings: "Headings",
+  mutedText: "Secondary text",
+  buttons: "Buttons",
+  buttonLabels: "Button labels",
+  brandText: "Brand colour as text (prices, links)",
+  focusRing: "Focus rings",
+  softPanels: "Soft panels",
+  highlight: "Highlight",
+  highlightText: "Text on the highlight",
+  softBadges: "Soft badges",
+  borders: "Borders",
+  inputs: "Input outlines",
+  corners: "Corners",
+  spacing: "Spacing",
+  buttonShape: "Button shape",
+  fonts: "Fonts",
+};
+
+/** A rendered CSS value in the customizer's own words. */
+function describeValue(area: LookAreaId, value: string): string {
+  const v = value.toLowerCase();
+  const find = <T extends string>(ids: readonly T[], of: (id: T) => string, labels: Record<T, string>) => {
+    const id = ids.find((x) => of(x) === v);
+    return id ? labels[id] : value;
+  };
+  switch (area) {
+    case "fonts":
+      return find(FONT_PAIRINGS, (f) => FONT_FACES[f].arabic, FONT_SHORT_LABELS);
+    case "corners":
+      return find(RADII, (r) => themeLook({ ...SAMPLE, radius: r })["--radius"], RADIUS_LABELS);
+    case "spacing":
+      return find(DENSITIES, (d) => themeLook({ ...SAMPLE, density: d })["--spacing"], DENSITY_LABELS);
+    case "buttonShape":
+      return find(BUTTON_STYLES, (b) => themeLook({ ...SAMPLE, buttonStyle: b })["--sf-button-radius"], BUTTON_LABELS);
+    default:
+      return v.startsWith("rgba(") ? "a translucent hairline" : v;
+  }
+}
+
+const FONT_SHORT_LABELS: Record<FontPairingId, string> = { grotesk: "Grotesk", editorial: "Editorial", clean: "Clean", friendly: "Friendly" };
+const SAMPLE = presetTokens("classic", "restaurant");
+
+/** One line per thing shoppers will see differently from today. */
+export function lookChangeNote(c: LookChange): string {
+  const line = `${LOOK_AREA_LABELS[c.area]}: ${describeValue(c.area, c.from)} → ${describeValue(c.area, c.to)}`;
+  if (c.area !== "buttonLabels" || !c.contrast) return line;
+  const why = c.contrast.from < 4.5
+    ? ` — the current label reads at only ${c.contrast.from}:1 on the button (AA needs 4.5:1); the new one reaches ${c.contrast.to}:1.`
+    : ` (${c.contrast.from}:1 → ${c.contrast.to}:1 on the button).`;
+  return line + why;
+}
+
+export type EditorTheme ={ preset: PresetId; tokens: ThemeTokens };
 
 export function isDirty(a: EditorTheme, b: EditorTheme): boolean {
   return a.preset !== b.preset || THEME_TOKEN_KEYS.some((k) => a.tokens[k] !== b.tokens[k]);

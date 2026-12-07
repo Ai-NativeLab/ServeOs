@@ -5,11 +5,12 @@ import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { tenants } from "@/server/tenancy/schema";
-import type { VerticalId } from "@/server/verticals";
+import { getVerticalDescriptor, type VerticalId } from "@/server/verticals";
 import { storefrontThemes, type StorefrontThemeRow } from "./schema";
 import { isPresetId, parseStoredTheme, parseThemeTokens, type StoredTheme } from "./tokens";
 import { themeFromLegacy } from "./presets";
-import { InvalidThemeError, NoThemeDraftError, NothingToRevertError } from "./errors";
+import { AlreadyOriginalLookError, InvalidThemeError, NoThemeDraftError, NothingToRevertError } from "./errors";
+import { lookChanges, originalLook, themeLook, type LookChange } from "./look";
 import { requiresCustomTheme } from "./gating";
 import { hasFeature, FeatureNotAvailableError } from "@/server/entitlements";
 
@@ -58,6 +59,20 @@ async function tenantLook(tenantId: string): Promise<{ primaryColor: string | nu
     .select({ primaryColor: tenants.primaryColor, vertical: tenants.vertical })
     .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   return { primaryColor: t?.primaryColor ?? null, vertical: (t?.vertical ?? "restaurant") as VerticalId };
+}
+
+/**
+ * What shoppers would see differently going from `before` to `after` (null =
+ * the original, pre-theme look) — recorded on every event that changes the
+ * live storefront, so the trail says what actually moved, labels included.
+ */
+async function liveChanges(tenantId: string, before: StoredTheme | null, after: StoredTheme | null): Promise<LookChange[]> {
+  const needsOriginal = !before || !after;
+  const original = needsOriginal
+    ? await tenantLook(tenantId).then(({ primaryColor, vertical }) => originalLook(primaryColor, getVerticalDescriptor(vertical).accent))
+    : null;
+  const look = (t: StoredTheme | null) => (t ? themeLook(t.tokens) : original!);
+  return lookChanges(look(before), look(after));
 }
 
 async function legacyThemeFor(tenantId: string): Promise<StoredTheme> {
@@ -167,7 +182,7 @@ export async function publishTheme(tenantId: string, audit?: AuditActorInput): P
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "theme.published", entityType: "theme", entityId: "storefront",
       summary: `Theme published (${draft.preset})`,
-      metadata: { before, after: draft, roleKey: audit?.roleKey ?? null },
+      metadata: { before, after: draft, changes: await liveChanges(tenantId, before, draft), roleKey: audit?.roleKey ?? null },
       actorType: audit?.actorType,
     }, tx);
     return draft;
@@ -193,10 +208,39 @@ export async function revertPublishedTheme(tenantId: string, audit?: AuditActorI
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "theme.reverted", entityType: "theme", entityId: "storefront",
       summary: target.theme ? `Theme reverted to ${target.theme.preset}` : "Theme reverted to the original look",
-      metadata: { before, after: target.theme, roleKey: audit?.roleKey ?? null },
+      metadata: { before, after: target.theme, changes: await liveChanges(tenantId, before, target.theme), roleKey: audit?.roleKey ?? null },
       actorType: audit?.actorType,
     }, tx);
     return target.theme;
+  });
+}
+
+/**
+ * "Reset to Default" (#197): the storefront goes back to the exact rendering
+ * it had before themes existed — the legacy code path, in the store's own
+ * brand colour — as a publish of its own. What it replaces becomes the
+ * one-step revert target, and the editor starts again from the store's own
+ * look. Allowed on every plan: it removes a theme rather than adding one.
+ */
+export async function restoreOriginalLook(tenantId: string, audit?: AuditActorInput): Promise<void> {
+  await withTenant(tenantId, async (tx) => {
+    const row = await readRow(tx, tenantId);
+    const before = parseStoredTheme(row?.published);
+    if (!before) throw new AlreadyOriginalLookError();
+    await tx.update(storefrontThemes).set({
+      published: null,
+      draft: null,
+      previous: { theme: before },
+      publishedAt: new Date(),
+      publishedBy: audit?.actorUserId ?? null,
+      updatedAt: new Date(),
+    }).where(eq(storefrontThemes.tenantId, tenantId));
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "theme.original_restored", entityType: "theme", entityId: "storefront",
+      summary: "Storefront returned to its original look",
+      metadata: { before, after: null, changes: await liveChanges(tenantId, before, null), roleKey: audit?.roleKey ?? null },
+      actorType: audit?.actorType,
+    }, tx);
   });
 }
 

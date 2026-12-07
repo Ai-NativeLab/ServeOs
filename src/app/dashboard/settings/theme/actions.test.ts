@@ -28,6 +28,7 @@ vi.mock("@/server/auth/dashboard-context", async (importOriginal) => ({
 
 import {
   saveThemeDraftAction, publishThemeAction, discardThemeDraftAction, revertThemeAction, issueThemePreviewLinkAction,
+  restoreOriginalLookAction,
 } from "./actions";
 
 let n = 0;
@@ -75,6 +76,17 @@ describe("theme customizer actions", () => {
     const edited = { ...luxe, tokens: { ...luxe.tokens, primary: "#b8860b" } };
     expect(await publishThemeAction(edited)).toEqual({ ok: true });
     expect((await getPublishedTheme(tenantId))?.tokens.primary).toBe("#b8860b");
+  });
+
+  it("returns the store to its original look after two publishes, audited, and answers a second try with a message", async () => {
+    const { tenantId } = await seed("manager");
+    await publishThemeAction(luxe);
+    await publishThemeAction({ ...luxe, tokens: { ...luxe.tokens, primary: "#b8860b" } });
+    expect(await restoreOriginalLookAction()).toEqual({ ok: true });
+    expect(await getPublishedTheme(tenantId)).toBeNull();
+    expect(await restoreOriginalLookAction()).toEqual({ error: "Your storefront already shows its original look." });
+    const trail = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    expect(trail.filter((a) => a.action === "theme.original_restored")).toHaveLength(1);
   });
 
   it("discard returns the draft to the published theme", async () => {

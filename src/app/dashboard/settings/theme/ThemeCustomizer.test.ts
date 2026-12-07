@@ -2,10 +2,12 @@ import { describe, it, expect, vi } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { presetTokens, presetsFor } from "@/server/themes/presets";
+import { originalLook, themeLook } from "@/server/themes/look";
 
 vi.mock("./actions", () => ({
   saveThemeDraftAction: vi.fn(), publishThemeAction: vi.fn(), discardThemeDraftAction: vi.fn(),
-  revertThemeAction: vi.fn(), issueThemePreviewLinkAction: vi.fn(async () => ({ url: "", origin: "" })),
+  revertThemeAction: vi.fn(), restoreOriginalLookAction: vi.fn(), renewThemePreviewLinkAction: vi.fn(),
+  issueThemePreviewLinkAction: vi.fn(async () => ({ url: "", origin: "" })),
 }));
 import { ThemeCustomizer } from "./ThemeCustomizer";
 
@@ -15,6 +17,8 @@ function render(props: Partial<React.ComponentProps<typeof ThemeCustomizer>> = {
   return renderToStaticMarkup(React.createElement(ThemeCustomizer, {
     presets, vertical: "restaurant", canCustomize: true, draftSaved: false, published: null, revert: null,
     initial: { preset: "dark_luxe", tokens: presetTokens("dark_luxe", "restaurant") },
+    live: themeLook(presetTokens("dark_luxe", "restaurant")),
+    original: originalLook(null, "#F0522B"),
     ...props,
   }));
 }
@@ -46,5 +50,29 @@ describe("ThemeCustomizer plan gating", () => {
     });
     expect(html).toContain("stays live");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>Publish<\/button>/);
+  });
+});
+
+describe("ThemeCustomizer compared with what shoppers see today", () => {
+  const classic = { preset: "classic" as const, tokens: presetTokens("classic", "restaurant") };
+
+  it("calls the draft 'your current look' only when it renders identically", () => {
+    const html = render();
+    expect(html).toContain("Editing your current look.");
+    expect(html).not.toContain('data-testid="look-changes"');
+  });
+
+  it("a never-themed store's Classic starting point lists every change, button labels included, and is not 'your current look'", () => {
+    const html = render({ initial: classic, live: originalLook(null, "#F0522B") });
+    expect(html).not.toContain("Editing your current look");
+    expect(html).toContain("Publishing it would change");
+    expect(html).toContain('data-testid="look-changes"');
+    expect(html).toContain("Button labels: #ffffff → #1a0f0a");
+    expect(html).toContain("Secondary text: #948676 → #7c7063");
+  });
+
+  it("offers the original look back once a theme is live", () => {
+    expect(render({ published: { name: "Dark Luxe", at: null } })).toContain("Return to original look");
+    expect(render({ published: null })).not.toContain("Return to original look");
   });
 });

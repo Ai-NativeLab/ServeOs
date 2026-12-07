@@ -16,6 +16,7 @@ import { presetTokens, themeFromLegacy } from "./presets";
 import {
   getThemeState, getPublishedTheme, saveThemeDraft, discardThemeDraft, publishTheme,
   revertPublishedTheme, issueThemePreviewToken, getThemeForPreview, InvalidThemeError, NoThemeDraftError,
+  restoreOriginalLook, AlreadyOriginalLookError,
 } from "./index";
 
 let n = 0;
@@ -123,6 +124,60 @@ describe("publish, discard, revert", () => {
     await withTenant(tenantId, (tx) => tx.insert(storefrontThemes).values({
       tenantId, published: { v: 1, preset: "classic", tokens: { ...dark, text: "red;}body{x" } },
     }));
+    expect(await getPublishedTheme(tenantId)).toBeNull();
+  });
+});
+
+describe("what a publish changes for shoppers", () => {
+  it("the published event records every area that renders differently from before — button labels included", async () => {
+    const { tenantId, audit } = await setup();
+    await saveThemeDraft(tenantId, { preset: "classic", tokens: presetTokens("classic", "restaurant") }, audit);
+    await publishTheme(tenantId, audit);
+    const [ev] = await events(tenantId, "theme.published");
+    const changes = (ev.metadata as { changes: { area: string; from: string; to: string }[] }).changes;
+    expect(changes).toContainEqual(expect.objectContaining({ area: "buttonLabels", from: "#ffffff", to: "#1a0f0a" }));
+    expect(changes.map((c) => c.area)).not.toContain("buttons");
+  });
+});
+
+describe("restoreOriginalLook (Reset to Default, #197)", () => {
+  it("after two publishes, returns the store to its pre-theme rendering; a revert undoes it", async () => {
+    const { tenantId, audit } = await setup({ primaryColor: "#1E3A8A" });
+    await saveThemeDraft(tenantId, { preset: "classic", tokens: dark }, audit);
+    await publishTheme(tenantId, audit);
+    const second = { ...dark, primary: "#3366cc" };
+    await saveThemeDraft(tenantId, { preset: "classic", tokens: second }, audit);
+    await publishTheme(tenantId, audit);
+
+    await restoreOriginalLook(tenantId, audit);
+    expect(await getPublishedTheme(tenantId)).toBeNull();
+    const state = await getThemeState(tenantId);
+    // The editor starts again from the store's own look, in its own colour.
+    expect(state.draft).toEqual(themeFromLegacy("#1E3A8A", "restaurant"));
+    expect(state.draftSaved).toBe(false);
+    expect(state.canRevert).toBe(true);
+    expect(state.revertTarget?.tokens.primary).toBe("#3366cc");
+    const [ev] = await events(tenantId, "theme.original_restored");
+    expect(ev.metadata).toMatchObject({ before: { tokens: { primary: "#3366cc" } }, after: null, roleKey: "owner" });
+
+    await revertPublishedTheme(tenantId, audit);
+    expect((await getPublishedTheme(tenantId))?.tokens.primary).toBe("#3366cc");
+    expect((await verifyChain(tenantId)).ok).toBe(true);
+  });
+
+  it("is refused when the store already shows its original look, and writes nothing", async () => {
+    const { tenantId, audit } = await setup();
+    await expect(restoreOriginalLook(tenantId, audit)).rejects.toBeInstanceOf(AlreadyOriginalLookError);
+    expect(await events(tenantId, "theme.original_restored")).toHaveLength(0);
+  });
+
+  it("is allowed on every plan, even for a store that lost custom_theme", async () => {
+    const { tenantId, audit } = await setup();
+    await saveThemeDraft(tenantId, { preset: "dark_luxe", tokens: { ...presetTokens("dark_luxe", "restaurant"), radius: "xl" } }, audit);
+    await publishTheme(tenantId, audit);
+    const [basic] = await db.select().from(plans).where(eq(plans.key, "basic"));
+    await db.update(subscriptions).set({ planId: basic.id }).where(eq(subscriptions.tenantId, tenantId));
+    await restoreOriginalLook(tenantId, audit);
     expect(await getPublishedTheme(tenantId)).toBeNull();
   });
 });

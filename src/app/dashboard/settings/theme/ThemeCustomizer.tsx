@@ -4,6 +4,11 @@ import { toast } from "sonner";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
+  AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { lookChanges, type LookChange, type RenderedLook } from "@/server/themes/look";
 import { compileTheme } from "@/server/themes/compile";
 import { customizedTokens, FREE_TOKENS } from "@/server/themes/gating";
 import type { VerticalId } from "@/server/verticals";
@@ -14,10 +19,11 @@ import {
 } from "@/server/themes/tokens";
 import {
   saveThemeDraftAction, publishThemeAction, discardThemeDraftAction, revertThemeAction, issueThemePreviewLinkAction,
-  type ThemeActionResult,
+  restoreOriginalLookAction, type ThemeActionResult,
 } from "./actions";
 import {
-  BUTTON_LABELS, COLOR_LABELS, DENSITY_LABELS, FONT_LABELS, RADIUS_LABELS, correctionNote, isDirty, type EditorTheme,
+  BUTTON_LABELS, COLOR_LABELS, DENSITY_LABELS, FONT_LABELS, RADIUS_LABELS, correctionNote, isDirty, lookChangeNote,
+  type EditorTheme,
 } from "./theme-copy";
 
 export type PresetCard = { id: PresetId; name: string; description: string; tokens: ThemeTokens };
@@ -32,12 +38,19 @@ type Props = {
   draftSaved: boolean;
   published: { name: string; at: string | null } | null;
   revert: { label: string } | null;
+  /** What shoppers see right now, value by value (the published theme, or the original look). */
+  live: RenderedLook;
+  /** The store's original, pre-theme rendering — what "Return to original look" publishes. */
+  original: RenderedLook;
 };
+
+/** A change to the live storefront waiting for the merchant to confirm it. */
+type Pending = { kind: "publish" | "original"; changes: LookChange[] };
 
 const segment =
   "rounded-md border px-3 py-1.5 text-sm transition-colors data-[active=true]:border-primary data-[active=true]:bg-primary data-[active=true]:text-primary-foreground";
 
-export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draftSaved, published, revert }: Props) {
+export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draftSaved, published, revert, live, original }: Props) {
   const [theme, setTheme] = useState<EditorTheme>(initial);
   const [saved, setSaved] = useState<EditorTheme>(initial);
   const [pending, startTransition] = useTransition();
@@ -45,6 +58,7 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
   const [device, setDevice] = useState<"mobile" | "desktop">("mobile");
   const [reloads, setReloads] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
+  const [confirming, setConfirming] = useState<Pending | null>(null);
 
   // A new server state (after save/publish/discard/revert re-renders the
   // page) resets the editor — adjusted during render, not in an effect.
@@ -57,6 +71,10 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
 
   const compiled = useMemo(() => compileTheme(theme.tokens), [theme.tokens]);
   const dirty = isDirty(theme, saved);
+  // Everything shoppers would see differently if this draft went live —
+  // button labels, headings and borders included, not only what the
+  // contrast checker corrected.
+  const changes = useMemo(() => lookChanges(live, compiled.vars), [live, compiled.vars]);
   const presetName = presets.find((p) => p.id === theme.preset)?.name ?? theme.preset;
   // The plan rule (src/server/themes/gating.ts), mirrored so the editor locks
   // what the server would refuse. A store that lost custom_theme and still
@@ -114,6 +132,8 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
     });
 
   const input = { preset: theme.preset, tokens: theme.tokens };
+  const publish = () => act(() => publishThemeAction(input), "Theme published", () => setSaved(theme));
+  const restoreOriginal = () => act(restoreOriginalLookAction, "Your storefront is back to its original look");
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
@@ -125,7 +145,13 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
               : <>Not published — your storefront shows its original look.</>}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {dirty ? "Unsaved changes — visible only in the preview." : draftSaved ? "Draft saved." : "Editing your current look."}
+            {dirty
+              ? "Unsaved changes — visible only in the preview."
+              : draftSaved
+                ? "Draft saved."
+                : changes.length === 0
+                  ? "Editing your current look."
+                  : `Starting from ${presetName}, the closest preset to your current look. Publishing it would change ${changes.length} thing${changes.length === 1 ? "" : "s"} on your storefront (listed below).`}
           </p>
         </Card>
 
@@ -179,6 +205,12 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
           {COLOR_TOKENS.map((key) => (
             <ColorField key={key} name={key} value={theme.tokens[key]} disabled={locked(key)} onChange={(v) => setToken(key, v)} />
           ))}
+          {changes.length > 0 && (
+            <div className="grid gap-1 rounded-md border p-3 text-xs" data-testid="look-changes" aria-live="polite">
+              <p className="font-medium">Compared with your storefront today, publishing this changes:</p>
+              <LookChangeList changes={changes} />
+            </div>
+          )}
           {compiled.corrections.length > 0 && (
             <ul className="grid gap-1 rounded-md bg-muted p-3 text-xs" data-testid="contrast-notes" aria-live="polite">
               <li className="font-medium">Adjusted automatically for readability (WCAG AA):</li>
@@ -211,13 +243,19 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
             Save draft
           </Button>
           <Button type="button" disabled={pending || blocked}
-            onClick={() => act(() => publishThemeAction(input), "Theme published", () => setSaved(theme))}>
+            onClick={() => (changes.length > 0 ? setConfirming({ kind: "publish", changes }) : publish())}>
             Publish
           </Button>
           {(draftSaved || dirty) && (
             <Button type="button" variant="ghost" disabled={pending}
               onClick={() => act(() => (draftSaved ? discardThemeDraftAction() : Promise.resolve({ ok: true as const })), "Changes discarded", () => setTheme(saved))}>
               Discard changes
+            </Button>
+          )}
+          {published && (
+            <Button type="button" variant="ghost" disabled={pending}
+              onClick={() => setConfirming({ kind: "original", changes: lookChanges(live, original) })}>
+              Return to original look
             </Button>
           )}
           {revert && (
@@ -259,6 +297,62 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
           Use the language switch inside the preview to check Arabic (right-to-left) and English.
         </p>
       </div>
+
+      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && setConfirming(null)}>
+        <AlertDialogContent data-testid="publish-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirming?.kind === "original" ? "Return your storefront to its original look?" : `Publish ${presetName}?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Shoppers will see these changes straight away. You can revert this one step afterwards.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {confirming && <LookChangeTable changes={confirming.changes} />}
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const kind = confirming?.kind;
+                setConfirming(null);
+                if (kind === "original") restoreOriginal();
+                else publish();
+              }}
+            >
+              {confirming?.kind === "original" ? "Return to original look" : "Publish now"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+
+function LookChangeList({ changes }: { changes: LookChange[] }) {
+  return (
+    <ul className="grid gap-1">
+      {changes.map((c) => <li key={c.area}>{lookChangeNote(c)}</li>)}
+    </ul>
+  );
+}
+
+const SWATCH = /^#[0-9a-f]{6}$|^rgba\(\d+, \d+, \d+, [\d.]+\)$/;
+
+/** Before / after, one row per area, with swatches for colours. */
+function LookChangeTable({ changes }: { changes: LookChange[] }) {
+  if (changes.length === 0) return <p className="text-sm">Nothing visible changes.</p>;
+  const swatch = (value: string) =>
+    SWATCH.test(value) ? <span aria-hidden className="inline-block size-3 rounded-full border align-middle" style={{ background: value }} /> : null;
+  return (
+    <div className="max-h-72 overflow-y-auto text-xs">
+      <ul className="grid gap-1.5" data-testid="look-change-summary">
+        {changes.map((c) => (
+          <li key={c.area} className="flex items-start gap-2">
+            <span className="mt-0.5 flex shrink-0 gap-1">{swatch(c.from)}{swatch(c.to)}</span>
+            <span>{lookChangeNote(c)}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
