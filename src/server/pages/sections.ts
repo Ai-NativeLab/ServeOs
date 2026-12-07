@@ -258,6 +258,7 @@ export function parsePageDocument(input: unknown, ctx: ValidationContext): Parse
       catalogs += 1;
       if (ctx.kind !== "home") errors[`${at}.type`] = "The full catalog can only be shown on the home page";
       else if (catalogs > 1) errors[`${at}.type`] = "The catalog can be shown once";
+      else if (s.hidden === true) errors[`${at}.hidden`] = "The catalog carries the cart and ordering, so it cannot be hidden";
     }
     const parsed = schemas[s.type].safeParse(s.settings ?? {});
     if (!parsed.success) {
@@ -269,6 +270,9 @@ export function parsePageDocument(input: unknown, ctx: ValidationContext): Parse
     sections.push({ id: String(s.id), type: s.type, hidden: s.hidden === true, settings: parsed.data } as Section);
   });
 
+  if (ctx.kind === "home" && raw && catalogs === 0 && !errors.sections) {
+    errors.sections = "The home page must keep the catalog section (it carries the cart and ordering)";
+  }
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return { ok: true, value: { v: 1, ...titles, sections } };
 }

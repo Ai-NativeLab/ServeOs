@@ -8,6 +8,7 @@ const MEDIA = "https://abc.supabase.co/storage/v1/object/public/media/11111111-1
 const home = { kind: "home" as const, mediaBase: MEDIA };
 const page = { kind: "policy" as const, mediaBase: MEDIA };
 const titled = { titleEn: "Returns" };
+const catalog = { id: "cata99", type: "catalog", hidden: false, settings: {} };
 
 function doc(sections: unknown[], extra: Record<string, unknown> = {}) {
   return { v: 1, titleEn: "", titleAr: "", sections, ...extra };
@@ -40,7 +41,7 @@ describe("parsePageDocument", () => {
   });
 
   it("drops unknown keys rather than storing them", () => {
-    const r = parsePageDocument(doc([{ id: "ban001", type: "banners", hidden: false, settings: { style: "color:red" }, onclick: "x" }]), home);
+    const r = parsePageDocument(doc([{ id: "ban001", type: "banners", hidden: false, settings: { style: "color:red" }, onclick: "x" }], titled), page);
     expect(r.ok && r.value.sections[0]).toEqual({ id: "ban001", type: "banners", hidden: false, settings: {} });
   });
 
@@ -67,21 +68,21 @@ describe("parsePageDocument", () => {
   });
 
   it("refuses text over its limit", () => {
-    const r = parsePageDocument(doc([{ id: "hero01", type: "hero", hidden: false, settings: { headingEn: "x".repeat(121) } }]), home);
+    const r = parsePageDocument(doc([{ id: "hero01", type: "hero", hidden: false, settings: { headingEn: "x".repeat(121) } }], titled), page);
     expect(r.ok).toBe(false);
   });
 
   it("refuses images outside the store's own media folder when storage is configured", () => {
     const other = "https://abc.supabase.co/storage/v1/object/public/media/99999999-9999-4999-8999-999999999999/section/a.jpg";
     for (const imageUrl of [other, "http://abc.supabase.co/x.jpg", "javascript:alert(1)", "https://evil.example/a.jpg"]) {
-      const r = parsePageDocument(doc([{ id: "hero01", type: "hero", hidden: false, settings: { imageUrl } }]), home);
+      const r = parsePageDocument(doc([{ id: "hero01", type: "hero", hidden: false, settings: { imageUrl } }], titled), page);
       expect(r.ok, imageUrl).toBe(false);
     }
   });
 
   it("refuses unsafe CTA links", () => {
     for (const ctaHref of ["javascript:alert(1)", "//evil.example", "data:text/html,x", "http://evil.example", " /x"]) {
-      const r = parsePageDocument(doc([{ id: "hero01", type: "hero", hidden: false, settings: { ctaHref } }]), home);
+      const r = parsePageDocument(doc([{ id: "hero01", type: "hero", hidden: false, settings: { ctaHref } }], titled), page);
       expect(r.ok, ctaHref).toBe(false);
     }
   });
@@ -99,6 +100,14 @@ describe("parsePageDocument", () => {
     ]), home).ok).toBe(false);
   });
 
+  it("the home page always keeps its catalog, visible (it carries the cart and ordering)", () => {
+    const missing = parsePageDocument(doc([{ id: "ban001", type: "banners", hidden: false, settings: {} }]), home);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.errors.sections).toMatch(/catalog/i);
+    const hidden = parsePageDocument(doc([{ id: "cata01", type: "catalog", hidden: true, settings: {} }]), home);
+    expect(hidden.ok).toBe(false);
+  });
+
   it("requires a title for policy and custom pages, in at least one language", () => {
     expect(parsePageDocument(doc([]), page).ok).toBe(false);
     expect(parsePageDocument(doc([], { titleAr: "سياسة" }), page).ok).toBe(true);
@@ -106,11 +115,11 @@ describe("parsePageDocument", () => {
 
   it("caps the number of sections", () => {
     const many = Array.from({ length: 31 }, (_, i) => ({ id: `s${String(i).padStart(5, "0")}`, type: "banners", hidden: false, settings: {} }));
-    expect(parsePageDocument(doc(many), home).ok).toBe(false);
+    expect(parsePageDocument(doc(many, titled), page).ok).toBe(false);
   });
 
   it("validates the hand-picked product grid ids", () => {
-    const r = parsePageDocument(doc([{ id: "grid01", type: "product_grid", hidden: false, settings: { source: "picked", productIds: ["not-a-uuid"] } }]), home);
+    const r = parsePageDocument(doc([{ id: "grid01", type: "product_grid", hidden: false, settings: { source: "picked", productIds: ["not-a-uuid"] } }], titled), page);
     expect(r.ok).toBe(false);
   });
 });

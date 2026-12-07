@@ -22,6 +22,7 @@ import { SectionHeader } from "@/app/_components/storefront/SectionHeader";
 import { ShopProductCard } from "./ShopProductCard";
 import { CartAnnouncer, quantityAnnouncement } from "@/app/_components/storefront/QuickAddControl";
 import { RetailProductSheet } from "./RetailProductSheet";
+import { deepLinkedProduct } from "./deep-link";
 import { filterCatalog } from "./shop-search";
 import { useI18n } from "@/lib/i18n/client";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
@@ -52,6 +53,16 @@ export function ShopBrowser({
     window.addEventListener("serveos-cart-changed", onChange);
     return () => window.removeEventListener("serveos-cart-changed", onChange);
   }, []);
+
+  // A section card on the home page or a store page links here with
+  // ?product=<id> (#238): open that product's sheet, as the menu does.
+  useEffect(() => {
+    const linked = deepLinkedProduct(window.location.search, menu.categories);
+    if (!linked) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening a deep-linked product (?product=) from the URL on mount
+    if (linked.product) setActiveProduct(linked.product);
+    window.history.replaceState(null, "", linked.search || window.location.pathname);
+  }, [menu]);
 
   function add(p: MenuProduct, variantId: string | null, quantity: number, dimensions?: CartLine["dimensions"]) {
     const v = variantId ? p.variants.find((x) => x.id === variantId) : null;

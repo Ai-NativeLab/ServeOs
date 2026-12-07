@@ -26,6 +26,7 @@ import { storefrontThemeStyle } from "@/server/themes/render";
 import { dashboardOrigins } from "@/lib/urls";
 import { ThemePreviewBridge, ThemePreviewExpired } from "./_components/storefront/ThemePreviewBridge";
 import { StorefrontThemeFonts } from "./_components/storefront/StorefrontThemeFonts";
+import { resolveHomeLayout } from "@/server/pages/storefront";
 
 /**
  * The customizer's preview link is a secret: its page is never indexed and
@@ -41,7 +42,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ branch?: string; handoff?: string }>;
+  searchParams: Promise<{ branch?: string; handoff?: string; pagesPreview?: string }>;
 }) {
   const h = await headers();
   const surface = h.get("x-surface");
@@ -77,7 +78,7 @@ export default async function Home({
       return <ThemePreviewExpired dashboardOrigins={dashboardOrigins()} label={t("theme.previewExpired")} />;
     }
 
-    const { branch: branchId, handoff } = await searchParams;
+    const { branch: branchId, handoff, pagesPreview } = await searchParams;
 
     // A WhatsApp cart handed to the storefront. Redeemed server-side,
     // single-use, and scoped by RLS to THIS host's tenant — a token minted for
@@ -85,13 +86,16 @@ export default async function Home({
     // our brand. The tenant comes from the host header, never from the token.
     const handoffToken = handoff ? await redeemHandoff(tenant.id, handoff) : null;
 
-    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet] = await Promise.all([
+    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet, sectionLayout] = await Promise.all([
       getActiveBanners(tenant.id),
       getPublishedMenu(tenant.id, branchId),
       listBranches(tenant.id),
       hasFeature(tenant.id, "online_ordering"),
       getWhatsappNumber(tenant.id),
       getPopularProductIds(tenant.id),
+      // The published home section layout (#238) — the draft on a verified
+      // preview link — or null: the home page exactly as before.
+      resolveHomeLayout(tenant.id, theme.status),
     ]);
 
     const activeBranch =
@@ -153,7 +157,10 @@ export default async function Home({
       <>
         <StorefrontThemeFonts />
         {theme.status === "preview" && (
-          <ThemePreviewBridge dashboardOrigins={dashboardOrigins()} label={t("theme.previewBanner")} />
+          <ThemePreviewBridge
+            dashboardOrigins={dashboardOrigins()}
+            label={t(pagesPreview === "1" ? "pages.previewBanner" : "theme.previewBanner")}
+          />
         )}
         {handoffLines.length > 0 && (
           <HandoffCartSeed branchId={handoffToken?.branchId ?? activeBranch?.id ?? null} lines={handoffLines} />
@@ -184,6 +191,7 @@ export default async function Home({
         minOrderLabel={minOrderLabel}
         locale={locale}
         themeStyle={storefrontThemeStyle(theme.theme)}
+        sectionLayout={sectionLayout}
         />
       </>
     );

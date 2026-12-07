@@ -86,7 +86,7 @@ describe("home page", () => {
   it("refuses an invalid document and stores nothing", async () => {
     const { tenantId, audit } = await setup();
     const id = await ensureHomePage(tenantId, audit);
-    const bad = { ...defaultDocument("home"), sections: [{ id: "vid001", type: "video", hidden: false, settings: { url: "https://evil.example/x" } }] };
+    const bad = { ...defaultDocument("home"), sections: [{ id: "vid001", type: "video", hidden: false, settings: { url: "https://evil.example/x" } }, ...defaultDocument("home").sections] };
     const err = await savePageDraft(tenantId, id, bad, audit).catch((e) => e);
     expect(err).toBeInstanceOf(InvalidPageError);
     expect(Object.keys((err as InvalidPageError).fields)).toContain("sections.0.settings.url");
@@ -98,7 +98,7 @@ describe("home page", () => {
     vi.stubEnv("SUPABASE_URL", "https://abc.supabase.co");
     const { tenantId, audit } = await setup();
     const id = await ensureHomePage(tenantId, audit);
-    const hero = (imageUrl: string) => ({ ...defaultDocument("home"), sections: [{ id: "hero01", type: "hero", hidden: false, settings: { imageUrl } }] });
+    const hero = (imageUrl: string) => ({ ...defaultDocument("home"), sections: [{ id: "hero01", type: "hero", hidden: false, settings: { imageUrl } }, ...defaultDocument("home").sections] });
     await expect(savePageDraft(tenantId, id, hero("https://abc.supabase.co/storage/v1/object/public/media/00000000-0000-4000-8000-000000000000/section/a.jpg"), audit))
       .rejects.toBeInstanceOf(InvalidPageError);
     await savePageDraft(tenantId, id, hero(`https://abc.supabase.co/storage/v1/object/public/media/${tenantId}/section/a.jpg`), audit);

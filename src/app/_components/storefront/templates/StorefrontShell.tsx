@@ -13,6 +13,8 @@ import { BranchSelector } from "@/app/_components/BranchSelector";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
 import { createI18n, type Locale } from "@/lib/i18n";
+import type { PageDocument } from "@/server/pages/sections";
+import { StorefrontSections } from "../sections/StorefrontSections";
 
 export type StorefrontTemplateProps = {
   tenant: Pick<Tenant, "name" | "logoUrl" | "coverImageUrl" | "tagline" | "cuisine" | "currency" | "primaryColor">;
@@ -43,6 +45,11 @@ export type StorefrontTemplateProps = {
    * the pre-theme expression below, unchanged.
    */
   themeStyle?: Record<string, string> | null;
+  /**
+   * The published (or previewed) home section layout (#238). Null/absent = no
+   * layout: the store renders exactly the tree it always had.
+   */
+  sectionLayout?: PageDocument | null;
 };
 
 export function StorefrontShell(props: StorefrontTemplateProps) {
@@ -60,6 +67,49 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
   // A theme (#196) carries every token, its own brand colour included; without
   // one the store keeps exactly the expression it always had.
   const style = props.themeStyle ?? { "--primary": accent, "--primary-ink": brand.ink, ...brandStyle(brand) };
+
+  const layout = props.sectionLayout ?? null;
+  // Without a section layout these render exactly where they always did; with
+  // one, the banners and catalog sections place them (the catalog then without
+  // the cart-bar clearance, which moves to the end of the page).
+  const bannersBlock = banners.length > 0 && (
+    <section className="flex gap-3 overflow-x-auto px-4 py-4 sm:px-6">
+      {banners.map((b) => (
+        <a key={b.id} href={b.linkUrl ?? "#"} className="shrink-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={b.imageUrl} alt={text(b.titleEn, b.titleAr)} className="h-36 rounded-xl object-cover" />
+        </a>
+      ))}
+    </section>
+  );
+  const catalogBlock = (className: string) => (
+    <section className={className}>
+      <h2 className="mb-4 font-display text-xl font-bold text-primary-ink">
+        {config.menuHeading}
+      </h2>
+      {menu.categories.length === 0 ? (
+        <EmptyState title={config.emptyMenuTitle} description={config.emptyMenuDesc} />
+      ) : (
+        props.catalog ?? (
+          <StorefrontMenu
+            menu={menu}
+            branchId={activeBranch?.id ?? null}
+            slug={slug}
+            orderingEnabled={orderingEnabled && !paused}
+            preorderOnly={openState !== null && !openState.open && !paused}
+            branches={branchSummaries}
+            currency={tenant.currency}
+            popularIds={[...popularIds]}
+          />
+        )
+      )}
+    </section>
+  );
+  const branchBlock = branches.length > 1 && (
+    <section className="px-4 pb-2 sm:px-6">
+      <BranchSelector branches={branches} currentBranchId={activeBranch?.id ?? undefined} />
+    </section>
+  );
 
   return (
     // The accent is scoped onto --primary for the whole storefront
@@ -91,44 +141,24 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
       <div className="mx-auto w-full max-w-5xl">
       <RecentOrderStrip slug={slug} />
 
-      {banners.length > 0 && (
-        <section className="flex gap-3 overflow-x-auto px-4 py-4 sm:px-6">
-          {banners.map((b) => (
-            <a key={b.id} href={b.linkUrl ?? "#"} className="shrink-0">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={b.imageUrl} alt={text(b.titleEn, b.titleAr)} className="h-36 rounded-xl object-cover" />
-            </a>
-          ))}
-        </section>
+      {layout ? (
+        <>
+          {branchBlock}
+          <StorefrontSections
+            doc={layout}
+            data={{ menu, banners, branch: activeBranch ?? branches[0] ?? null, currency: tenant.currency, locale: props.locale ?? "en" }}
+            banners={bannersBlock}
+            catalog={catalogBlock("px-4 py-6 sm:px-6")}
+          />
+          <div className="pb-32" />
+        </>
+      ) : (
+        <>
+          {bannersBlock}
+          {branchBlock}
+          {catalogBlock("px-4 pb-32 sm:px-6")}
+        </>
       )}
-
-      {branches.length > 1 && (
-        <section className="px-4 pb-2 sm:px-6">
-          <BranchSelector branches={branches} currentBranchId={activeBranch?.id ?? undefined} />
-        </section>
-      )}
-
-      <section className="px-4 pb-32 sm:px-6">
-        <h2 className="mb-4 font-display text-xl font-bold text-primary-ink">
-          {config.menuHeading}
-        </h2>
-        {menu.categories.length === 0 ? (
-          <EmptyState title={config.emptyMenuTitle} description={config.emptyMenuDesc} />
-        ) : (
-          props.catalog ?? (
-            <StorefrontMenu
-              menu={menu}
-              branchId={activeBranch?.id ?? null}
-              slug={slug}
-              orderingEnabled={orderingEnabled && !paused}
-              preorderOnly={openState !== null && !openState.open && !paused}
-              branches={branchSummaries}
-              currency={tenant.currency}
-              popularIds={[...popularIds]}
-            />
-          )
-        )}
-      </section>
       </div>
 
       <StorefrontFooter
