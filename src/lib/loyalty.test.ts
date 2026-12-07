@@ -80,6 +80,15 @@ describe("refundLoyaltyShare", () => {
     const second = refundLoyaltyShare(order, { refundedBeforeMinor: 5000, creditReturnedMinor: 1000, pointsReturned: 150, pointsValueReturnedMinor: 1500 }, 5000);
     expect(second).toEqual({ creditMinor: 1000, points: 150, pointsValueMinor: 1500 });
   });
+  it("values the points given back at the points' own rate, never a separately rounded share (review #7)", () => {
+    // 573 points paid 57.30. A 0.50 refund of a 100.00 order: round(2.865) = 3 points → 0.30, not round(28.65) = 0.29.
+    const order = { totalMinor: 10000, creditSpentMinor: 0, pointsSpent: 573, pointsValueSpentMinor: 5730 };
+    const none = { refundedBeforeMinor: 0, creditReturnedMinor: 0, pointsReturned: 0, pointsValueReturnedMinor: 0 };
+    expect(refundLoyaltyShare(order, none, 50)).toEqual({ creditMinor: 0, points: 3, pointsValueMinor: 30 });
+    // The last refund gives back exactly what is left of both.
+    expect(refundLoyaltyShare(order, { refundedBeforeMinor: 50, creditReturnedMinor: 0, pointsReturned: 3, pointsValueReturnedMinor: 30 }, 9950))
+      .toEqual({ creditMinor: 0, points: 570, pointsValueMinor: 5700 });
+  });
   it("is zero for an order that spent nothing", () => {
     expect(refundLoyaltyShare({ totalMinor: 10000, creditSpentMinor: 0, pointsSpent: 0, pointsValueSpentMinor: 0 },
       { refundedBeforeMinor: 0, creditReturnedMinor: 0, pointsReturned: 0, pointsValueReturnedMinor: 0 }, 10000))

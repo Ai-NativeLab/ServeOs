@@ -206,7 +206,10 @@ the counter owns the balance, so:
 - **Refunds** (POS sales) are pro rata to the order total,
   computed cumulatively so rounding never drifts: after a refund, the order has returned
   `round(spent × refundedSoFar / total)` of each tender and reversed `round(earned × refundedSoFar /
-  total)` points; a refund that leaves nothing refundable returns and reverses the rest. The
+  total)` points; a refund that leaves nothing refundable returns and reverses the rest. The money
+  value of points given back is the **points returned × the rate they were spent at** (not a
+  separately rounded share, which could value 3 points at 0.29); the refund that returns the last
+  point returns exactly the value left. The
   loyalty share of a refund must go back to its source: the refund's payments must include
   `store_credit` and `points` rows of at least / exactly that share (the till and the dashboard
   prefill it; the server refuses a different split with `refund_loyalty_split`). Points cannot be

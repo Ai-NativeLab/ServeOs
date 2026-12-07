@@ -148,9 +148,14 @@ export type RefundLoyaltyShare = { creditMinor: number; points: number; pointsVa
 export function refundLoyaltyShare(order: LoyaltySpent, before: LoyaltyReturned, refundMinor: number): RefundLoyaltyShare {
   const after = before.refundedBeforeMinor + refundMinor;
   const credit = cumulativeShare(order.creditSpentMinor, after, order.totalMinor) - before.creditReturnedMinor;
-  const points = cumulativeShare(order.pointsSpent, after, order.totalMinor) - before.pointsReturned;
-  const value = cumulativeShare(order.pointsValueSpentMinor, after, order.totalMinor) - before.pointsValueReturnedMinor;
-  return { creditMinor: Math.max(0, credit), points: Math.max(0, points), pointsValueMinor: Math.max(0, value) };
+  const points = Math.max(0, cumulativeShare(order.pointsSpent, after, order.totalMinor) - before.pointsReturned);
+  // The money those points are worth is the POINTS returned at the rate they
+  // were spent at (review #7) — never a separately rounded share, which could
+  // value 3 points at 0.29. Once every point is back, exactly what is left.
+  const value = before.pointsReturned + points >= order.pointsSpent
+    ? order.pointsValueSpentMinor - before.pointsValueReturnedMinor
+    : order.pointsSpent > 0 ? Math.round((points * order.pointsValueSpentMinor) / order.pointsSpent) : 0;
+  return { creditMinor: Math.max(0, credit), points, pointsValueMinor: Math.max(0, value) };
 }
 
 export type PointsEntry = {
