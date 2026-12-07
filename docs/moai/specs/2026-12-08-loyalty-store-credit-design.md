@@ -48,9 +48,24 @@ key every channel already produces:
 
 ## 3. The ledger
 
-`loyalty_ledger` is **append-only** (a trigger refuses `UPDATE`; nothing in the code deletes). A
-balance is always `Σ amount` over the wallet's entries of one currency minus the uses tills are
-holding; there is no stored balance column to drift.
+`loyalty_ledger` is **append-only**. A balance is always `Σ amount` over the wallet's entries of one
+currency minus the uses tills are holding; there is no stored balance column to drift.
+
+Enforced in the database (migrations 0063 and 0064): `loyalty_ledger` refuses `UPDATE`; it,
+`loyalty_wallets` and `loyalty_claims` refuse a direct `DELETE` (row-level trigger) and any
+`TRUNCATE` (statement-level trigger); `loyalty_wallets` also refuses `UPDATE` (re-pointing a
+`phone_key` would hand a balance to another handset). `loyalty_claims` keeps its updates — redeem
+and release are updates by design. Deleting a whole **tenant** still cascades through (the 0034
+`pg_trigger_depth() = 0` pattern), so offboarding and demo resets work. The test harness switches
+the `*_no_truncate` triggers off inside its own truncate transaction.
+
+**Limit, and the recommendation.** The application's runtime role owns these tables, so it can
+`ALTER TABLE … DISABLE TRIGGER` or drop them: the triggers stop mistakes and application bugs, not a
+compromised app role or a hostile operator. The fix is infrastructure, not code: run migrations as
+a separate owner role, and grant the runtime role only `SELECT, INSERT` on `loyalty_ledger` and
+`loyalty_wallets` and `SELECT, INSERT, UPDATE` on `loyalty_claims` (the same applies to
+`audit_events` and `stock_ledger`). Until then, the hash-chained audit log is the second record of
+every balance change.
 
 | `currency` | `entry_type` | sign | notes |
 |---|---|---|---|
