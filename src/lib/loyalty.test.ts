@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  toMinor, fromMinor, earnPoints, planRedemption, cumulativeShare, pointsToExpire, refundLoyaltyShare,
+  toMinor, fromMinor, earnPoints, planRedemption, cumulativeShare, pointsToExpire, refundLoyaltyShare, refundTenderSplit,
   DEFAULT_LOYALTY_RULES, type LoyaltyRules,
 } from "./loyalty";
 
@@ -149,3 +149,25 @@ describe("pointsToExpire (FIFO by credit time)", () => {
     expect(pointsToExpire(entries, 0, d("2026-06-02"))).toEqual([{ lotId: "A", points: 80 }]);
   });
 });
+
+describe("refundTenderSplit — the refund form's prefill (review #10)", () => {
+  const basis = {
+    totalMinor: 10000, creditSpentMinor: 2000, pointsSpent: 300, pointsValueSpentMinor: 3000,
+    creditReturnedMinor: 0, pointsReturned: 0, pointsValueReturnedMinor: 0,
+  };
+  it("splits a partial refund the way the server will require: points, then credit, the rest in cash", () => {
+    expect(refundTenderSplit(basis, 0, 50)).toEqual([
+      { method: "points", amount: 15 }, { method: "store_credit", amount: 10 }, { method: "cash", amount: 25 },
+    ]);
+  });
+  it("accounts for what earlier refunds already gave back", () => {
+    const after = { ...basis, creditReturnedMinor: 1000, pointsReturned: 150, pointsValueReturnedMinor: 1500 };
+    expect(refundTenderSplit(after, 5000, 50)).toEqual([
+      { method: "points", amount: 15 }, { method: "store_credit", amount: 10 }, { method: "cash", amount: 25 },
+    ]);
+  });
+  it("is all cash for a sale that touched no balance", () => {
+    expect(refundTenderSplit(null, 0, 42.5)).toEqual([{ method: "cash", amount: 42.5 }]);
+  });
+});
+

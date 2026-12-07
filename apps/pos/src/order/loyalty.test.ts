@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isUsablePhone, planTillRedemption, claimTenders, fullRefundTenders, tillSpendBlock, type TillCustomer } from "./loyalty";
+import { isUsablePhone, planTillRedemption, claimTenders, fullRefundTenders, partialRefundTenders, tillSpendBlock, type TillCustomer } from "./loyalty";
 
 const customer: TillCustomer = {
   phone: "01012345678", name: "Mona", credit: 30, points: 800,
@@ -58,3 +58,22 @@ describe("the till's spend check (review #3)", () => {
     expect(tillSpendBlock(customer, false)).toBeNull();
   });
 });
+
+describe("partialRefundTenders (review #10)", () => {
+  const loyalty = {
+    totalMinor: 11400, creditSpentMinor: 3000, pointsSpent: 300, pointsValueSpentMinor: 3000,
+    creditReturnedMinor: 0, pointsReturned: 0, pointsValueReturnedMinor: 0,
+  };
+  it("prefills the server's split for the lines chosen", () => {
+    expect(partialRefundTenders({ loyalty, refunds: [] }, 57)).toEqual([
+      { method: "points", amount: 15 }, { method: "store_credit", amount: 15 }, { method: "cash", amount: 27 },
+    ]);
+  });
+  it("counts earlier refunds; a sale with no balance is all cash", () => {
+    const after = { ...loyalty, creditReturnedMinor: 1500, pointsReturned: 150, pointsValueReturnedMinor: 1500 };
+    expect(partialRefundTenders({ loyalty: after, refunds: [{ payments: [{ method: "points", amount: "15.00" }, { method: "store_credit", amount: "15.00" }, { method: "cash", amount: "27.00" }] }] }, 57))
+      .toEqual([{ method: "points", amount: 15 }, { method: "store_credit", amount: 15 }, { method: "cash", amount: 27 }]);
+    expect(partialRefundTenders({ refunds: [] }, 20)).toEqual([{ method: "cash", amount: 20 }]);
+  });
+});
+

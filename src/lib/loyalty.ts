@@ -240,6 +240,30 @@ export function addMonths(date: Date, months: number): Date {
   return d;
 }
 
+/** What a sale spent from a balance and has been given back — the server's `OrderLoyalty`, in plain numbers. */
+export type RefundBasis = LoyaltySpent & Omit<LoyaltyReturned, "refundedBeforeMinor">;
+
+/**
+ * The refund form's starting tenders for a refund of `refundAmount` (review
+ * #10): exactly the split the server will require — `refundLoyaltyShare`, the
+ * same function it runs — points and store credit first, the rest in cash.
+ * `refundedBeforeMinor` is Σ the sale's earlier refund payments. A sale that
+ * spent no balance (`basis` null) is all cash, as before.
+ */
+export function refundTenderSplit(
+  basis: RefundBasis | null, refundedBeforeMinor: number, refundAmount: number,
+): Array<{ method: "cash" | "store_credit" | "points"; amount: number }> {
+  const refundMinor = toMinor(refundAmount);
+  if (!basis || refundMinor <= 0) return [{ method: "cash", amount: fromMinor(Math.max(0, refundMinor)) }];
+  const share = refundLoyaltyShare(basis, { ...basis, refundedBeforeMinor }, refundMinor);
+  const out: Array<{ method: "cash" | "store_credit" | "points"; amount: number }> = [];
+  if (share.pointsValueMinor > 0) out.push({ method: "points", amount: fromMinor(share.pointsValueMinor) });
+  if (share.creditMinor > 0) out.push({ method: "store_credit", amount: fromMinor(share.creditMinor) });
+  const cash = refundMinor - share.pointsValueMinor - share.creditMinor;
+  if (cash > 0 || out.length === 0) out.push({ method: "cash", amount: fromMinor(Math.max(0, cash)) });
+  return out;
+}
+
 type MoneyRow = { method: string; amount: string | number };
 
 /**

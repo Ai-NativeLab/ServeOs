@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { toastMessageFor } from "@/lib/errors-client";
 import { Button } from "@/components/ui/button";
 import { issueRefundAction } from "./refund-actions";
-import { fullRefundTenders } from "@/lib/loyalty";
+import { fullRefundTenders, refundTenderSplit, type RefundBasis } from "@/lib/loyalty";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -23,7 +23,7 @@ const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export function RefundForm({
-  orderId, items, priorLineQtys, netPaidRemaining, saleHasPhone = true, tenders = [], priorRefundPayments = [],
+  orderId, items, priorLineQtys, netPaidRemaining, saleHasPhone = true, tenders = [], priorRefundPayments = [], loyaltyBasis = null,
 }: {
   orderId: string;
   items: FormItem[];
@@ -36,6 +36,9 @@ export function RefundForm({
    *  with store credit or points starts its refund by giving that share back. */
   tenders?: { method: string; amount: string }[];
   priorRefundPayments?: { method: string; amount: string }[];
+  /** What the sale spent from a balance (review #10): a partial refund's
+   *  payments follow its lines with exactly the split the server requires. */
+  loyaltyBasis?: RefundBasis | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -64,6 +67,22 @@ export function RefundForm({
   const [clientRefundId] = useState(newRefundId);
 
   const lineTotal = round2(lines.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
+  const refundedBeforeMinor = priorRefundPayments.reduce((s, p) => s + Math.round(Number(p.amount) * 100), 0);
+
+  /** A partial refund of a sale paid with a balance: the payments follow the lines, split as the server requires. */
+  function applyLines(next: RefundLine[], k: "full" | "partial" = kind) {
+    setLines(next);
+    if (k !== "partial" || !loyaltyBasis) return;
+    const total = round2(next.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
+    setPayments(refundTenderSplit(loyaltyBasis, refundedBeforeMinor, total));
+  }
+
+  function chooseKind(k: "full" | "partial") {
+    setKind(k);
+    if (!loyaltyBasis) return;
+    if (k === "partial") applyLines(lines, k);
+    else setPayments(fullRefundTenders(tenders, priorRefundPayments));
+  }
   const payTotal = round2(payments.filter((p) => p.amount > 0).reduce((s, p) => s + p.amount, 0));
 
   function submit() {
@@ -110,7 +129,7 @@ export function RefundForm({
         {(["full", "partial"] as const).map((k) => (
           <button
             key={k}
-            onClick={() => setKind(k)}
+            onClick={() => chooseKind(k)}
             className={`flex-1 rounded-lg border px-3 py-1.5 text-sm font-medium capitalize ${kind === k ? "border-primary bg-accent text-ink" : "border-border text-muted-foreground"}`}
           >
             {k}
@@ -133,14 +152,14 @@ export function RefundForm({
                   type="number" min={1} max={max} value={l.quantity}
                   onChange={(e) => {
                     const q = Math.max(1, Math.min(max, Number(e.target.value) || 1));
-                    setLines(lines.map((x, j) => (j === i ? { ...x, quantity: q } : x)));
+                    applyLines(lines.map((x, j) => (j === i ? { ...x, quantity: q } : x)));
                   }}
                   className={`${inputCls} w-16 text-right`}
                   aria-label={`Quantity for ${item?.nameEn ?? "item"}`}
                 />
                 <input
                   type="number" min={0} step="0.01" value={l.amount}
-                  onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, amount: Number(e.target.value) || 0 } : x)))}
+                  onChange={(e) => applyLines(lines.map((x, j) => (j === i ? { ...x, amount: Number(e.target.value) || 0 } : x)))}
                   className={`${inputCls} w-24 text-right`}
                   aria-label={`Refund amount for ${item?.nameEn ?? "item"}`}
                 />

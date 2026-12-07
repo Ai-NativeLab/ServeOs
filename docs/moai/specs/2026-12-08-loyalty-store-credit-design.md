@@ -273,8 +273,11 @@ fiscal documents are byte-identical; existing ordering, POS, refund and fiscal t
   expiring under it.
 - **A balance tender at the till without a claim** is refused live as an unknown tender method;
   `addTender` never accepts one.
-- **The refund forms prefill a full refund** (balance shares first, the rest in cash). A partial
-  refund's exact split is in the server's `refund_loyalty_split` message.
+- **The refund forms prefill the split the server requires** (review #10). A full refund starts
+  with the balance shares first and the rest in cash; a partial refund's payments follow the lines
+  chosen, split with `refundTenderSplit` — the server's own `refundLoyaltyShare` — from the sale's
+  `loyalty` basis, which `getSale` (dashboard and `GET /api/pos/v1/sales/{id}`) carries only for a
+  sale that spent a balance. The cashier no longer learns the split from a refusal.
 - **The dashboard order page** shows the credit and points an order was paid with and, for a web
   order, the amount still to collect.
 - **Navigation**: `/dashboard/loyalty` is reached from the Customers page (the nav lists are

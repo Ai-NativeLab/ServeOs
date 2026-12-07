@@ -349,6 +349,12 @@ export type SaleDetail = {
   tenders: SaleDetailTender[];
   adjustments: SaleDetailAdjustment[];
   refunds: SaleRefund[];
+  /** Present only for a sale paid partly from a balance (G13 review #10):
+   *  what it spent and has been given back, for the partial-refund prefill. */
+  loyalty?: {
+    totalMinor: number; creditSpentMinor: number; pointsSpent: number; pointsValueSpentMinor: number;
+    creditReturnedMinor: number; pointsReturned: number; pointsValueReturnedMinor: number;
+  };
 };
 
 export type RefundSaleInput = {

@@ -333,6 +333,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           saleHasPhone={walletKey(order.customerPhone) !== null}
           tenders={sale.tenders.map((t) => ({ method: t.method, amount: String(t.amount) }))}
           priorRefundPayments={sale.refunds.flatMap((r) => r.payments.map((p) => ({ method: p.method, amount: String(p.amount) })))}
+          loyaltyBasis={sale.loyalty ?? null}
         />
       )}
 

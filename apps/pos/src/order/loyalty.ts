@@ -1,4 +1,4 @@
-import { planRedemption, toMinor, fromMinor, DEFAULT_LOYALTY_RULES, type RedemptionPlan } from "@shared/loyalty";
+import { planRedemption, refundTenderSplit, toMinor, fromMinor, DEFAULT_LOYALTY_RULES, type RedemptionPlan, type RefundBasis } from "@shared/loyalty";
 
 /** What the till learned from `window.pos.loyaltyLookup` (G13). */
 export type TillCustomer = {
@@ -67,6 +67,20 @@ export function claimTenders(claim: { credit: number; pointsValue: number }): Ba
   return out;
 }
 
+
+/**
+ * A partial refund's starting tenders (review #10): the split the server will
+ * require for `amount` — points and store credit first, the rest in cash —
+ * from the sale's `loyalty` basis (sent with the sale detail) and its earlier
+ * refunds. A sale that spent no balance is all cash.
+ */
+export function partialRefundTenders(
+  sale: { loyalty?: RefundBasis; refunds: { payments: { method?: string; amount: string | number }[] }[] },
+  amount: number,
+): Array<{ method: "cash" | "store_credit" | "points"; amount: number }> {
+  const before = sale.refunds.flatMap((r) => r.payments).reduce((s, p) => s + toMinor(p.amount), 0);
+  return refundTenderSplit(sale.loyalty ?? null, before, amount);
+}
 
 /** Shared with the dashboard refund form (G13). */
 export { fullRefundTenders } from "@shared/loyalty";

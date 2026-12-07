@@ -10,7 +10,7 @@ import {
 } from "../fiscal/sale-fiscal";
 import { ReceiptFiscalFooter } from "./Receipt";
 import { ManagerAuthModal } from "./ManagerAuthModal";
-import { fullRefundTenders } from "../order/loyalty";
+import { fullRefundTenders, partialRefundTenders } from "../order/loyalty";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -165,6 +165,22 @@ export function SalesHistory({ offline }: { offline: boolean }) {
     setReprintFiscal(null);
   }
   const reprintSlip = keyedFiscalFor(reprintFiscal, reprintOrderId);
+
+  /** A partial refund of a sale paid with a balance: the payments follow the
+   *  lines, split as the server requires (review #10), not learnt from a refusal. */
+  function applyLines(next: RefundLineEntry[], k: "full" | "partial" = kind) {
+    setLines(next);
+    if (k !== "partial" || !selected?.loyalty) return;
+    const total = round2(next.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
+    setPayments(partialRefundTenders(selected, total));
+  }
+
+  function chooseKind(k: "full" | "partial") {
+    setKind(k);
+    if (!selected?.loyalty) return;
+    if (k === "partial") applyLines(lines, k);
+    else setPayments(fullRefundTenders(selected.tenders, selected.refunds.flatMap((r) => r.payments)));
+  }
 
   function openRefund(sale: SaleDetail) {
     const remaining = sale.items
@@ -450,7 +466,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
 
             <div className="mt-3 flex gap-2">
               {(["full", "partial"] as const).map((k) => (
-                <button key={k} onClick={() => setKind(k)}
+                <button key={k} onClick={() => chooseKind(k)}
                   className={`flex-1 rounded-lg border px-3 py-1.5 text-sm font-medium capitalize ${kind === k ? "border-primary bg-accent text-ink" : "border-border text-muted-foreground"}`}>
                   {k}
                 </button>
@@ -474,11 +490,11 @@ export function SalesHistory({ offline }: { offline: boolean }) {
                         <input type="number" min={1} max={max} value={l.quantity}
                           onChange={(e) => {
                             const q = Math.max(1, Math.min(max, Number(e.target.value) || 1));
-                            setLines(lines.map((x, j) => j === i ? { ...x, quantity: q } : x));
+                            applyLines(lines.map((x, j) => j === i ? { ...x, quantity: q } : x));
                           }}
                           className="w-16 rounded-lg border border-border bg-background px-2 py-1 text-right text-sm" />
                         <input type="number" min={0} step="0.01" value={l.amount}
-                          onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, amount: Number(e.target.value) || 0 } : x))}
+                          onChange={(e) => applyLines(lines.map((x, j) => j === i ? { ...x, amount: Number(e.target.value) || 0 } : x))}
                           className="w-24 rounded-lg border border-border bg-background px-2 py-1 text-right text-sm" />
                         <label className="flex items-center gap-1 text-xs text-muted-foreground">
                           <input type="checkbox" checked={l.restock}

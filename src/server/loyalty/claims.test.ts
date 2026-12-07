@@ -6,12 +6,13 @@ import { auditEvents } from "@/server/audit/schema";
 import { orders } from "@/server/ordering/schema";
 import { getCheckoutPricing } from "@/server/tenancy/settings";
 import { computeCartTotals } from "@/lib/order-totals";
-import { DEFAULT_LOYALTY_RULES } from "@/lib/loyalty";
+import { DEFAULT_LOYALTY_RULES, refundTenderSplit } from "@/lib/loyalty";
 import { ROLE_PERMISSIONS } from "@/server/rbac/permissions";
 import { recordSale, type RecordSaleInput } from "@/server/pos/record-sale";
 import { seedPosContext, openShiftForCtx } from "@/server/pos/test-helpers";
 import { issueRefund } from "@/server/pos/refund";
 import { orderPayments } from "@/server/pos/tender-schema";
+import { getSale } from "@/server/pos/sales-history";
 import { updateLoyaltyProgram } from "./program";
 import { adjustLoyaltyBalance, getPhoneBalance } from "./service";
 import { claimLoyalty, lookupForTill, releaseLoyaltyClaim, releaseStaleLoyaltyClaims } from "./claims";
@@ -171,4 +172,33 @@ describe("refunding a sale paid with a balance", () => {
     expect(bal.creditMinor).toBe(5000);
     expect(bal.points).toBe(0);
   });
+
+  it("a partial refund prefilled with the server's split is accepted (review #10)", async () => {
+    const s = await till();
+    await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
+    await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "points", amount: 500, reason: "x" });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 30, points: 300, ticketTotal: s.total, nameConfirmed: true });
+    const cash = round2(s.total - 60);
+    const receipt = await s.sale({
+      payments: [
+        { clientPaymentId: "p1", method: "store_credit", amount: 30 }, { clientPaymentId: "p2", method: "points", amount: 30 },
+        { clientPaymentId: "p3", method: "cash", amount: cash, tenderedAmount: cash },
+      ],
+      loyalty: { phone: PHONE, claimId: claim.claimId },
+    });
+    const sale = await getSale(s.tenantId, receipt.orderId);
+    expect(sale.loyalty).toMatchObject({ creditSpentMinor: 3000, pointsSpent: 300, pointsValueSpentMinor: 3000 });
+    const [item] = sale.items;
+    const amount = 40;
+    const payments = refundTenderSplit(sale.loyalty ?? null, 0, amount);
+    expect(payments.map((p) => p.method)).toEqual(["points", "store_credit", "cash"]);
+    await issueRefund(s.refundActor, {
+      orderId: receipt.orderId, kind: "partial", reasonCode: "customer_changed_mind", clientRefundId: "r-partial",
+      lines: [{ orderItemId: item.id, quantity: 1, amount, restock: false }], payments,
+    });
+    const again = await getSale(s.tenantId, receipt.orderId);
+    const before = again.refunds.flatMap((r) => r.payments).reduce((x, p) => x + Math.round(Number(p.amount) * 100), 0);
+    expect(refundTenderSplit(again.loyalty ?? null, before, round2(s.total - amount)).reduce((x, p) => x + p.amount, 0)).toBeCloseTo(s.total - amount, 2);
+  });
 });
+
