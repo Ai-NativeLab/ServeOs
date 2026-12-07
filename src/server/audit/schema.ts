@@ -3,7 +3,7 @@ import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 import { users } from "@/server/auth/schema";
 
-export const auditActorTypeEnum = pgEnum("audit_actor_type", ["user", "system", "device", "customer"]);
+export const auditActorTypeEnum = pgEnum("audit_actor_type", ["user", "system", "device", "customer", "api_key"]);
 
 /**
  * Append-only, tenant-scoped, hash-chained. One row per mutating action, auth
