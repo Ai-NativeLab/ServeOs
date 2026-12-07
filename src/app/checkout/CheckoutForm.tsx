@@ -10,6 +10,9 @@ import { computeCheckoutTotals, type CheckoutPricing } from "@/lib/order-totals"
 import type { PromotionRule } from "@/lib/promotion-rules";
 import type { CouponRejection } from "@/lib/promotions";
 import { checkCouponAction, checkoutOffersAction } from "./coupon-actions";
+import { checkoutLoyaltyAction } from "./loyalty-actions";
+import type { CheckoutLoyalty } from "./checkout-loyalty";
+import { planRedemption, toMinor, fromMinor } from "@/lib/loyalty";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -56,6 +59,7 @@ export function CheckoutForm({
   rxProductIds = [],
   promotionRules = [],
   timeZone = "UTC",
+  loyalty: initialLoyalty = null,
 }: {
   slug: string;
   branchId: string;
@@ -89,6 +93,9 @@ export function CheckoutForm({
   promotionRules?: PromotionRule[];
   /** The tenant's timezone: happy-hour windows are judged in it. */
   timeZone?: string;
+  /** A signed-in customer's spendable balances (G13) — only when the store
+   *  runs a programme and the account's phone is verified. */
+  loyalty?: CheckoutLoyalty | null;
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
@@ -180,6 +187,23 @@ export function CheckoutForm({
     context: { now, timeZone, channel: "web", branchId, deliveryFee, couponCode: couponRule?.code ?? null },
   });
   const promo = totals.promotions;
+
+  // Loyalty (G13): points then credit, on the FINAL total, as tenders — the
+  // same plan the server recomputes under the wallet lock. What was shown is
+  // sent, and a difference refuses the order (`loyalty_balance_changed`).
+  const [loyalty, setLoyalty] = useState<CheckoutLoyalty | null>(initialLoyalty);
+  const [useCredit, setUseCredit] = useState(false);
+  const [usePoints, setUsePoints] = useState(false);
+  const totalMinor = toMinor(totals.total);
+  const plan = loyalty
+    ? planRedemption({ totalMinor, creditMinor: loyalty.creditMinor, points: loyalty.points, rules: loyalty.rules, useCredit, usePoints })
+    : { points: 0, pointsValueMinor: 0, creditMinor: 0 };
+  const dueMinor = totalMinor - plan.pointsValueMinor - plan.creditMinor;
+  const coveredByBalance = totalMinor > 0 && dueMinor <= 0;
+  const loyaltySent = useRef({ useCredit: false, usePoints: false, credit: 0, points: 0 });
+  useEffect(() => {
+    loyaltySent.current = { useCredit, usePoints, credit: fromMinor(plan.creditMinor), points: plan.points };
+  }, [useCredit, usePoints, plan.creditMinor, plan.points]);
   const couponReasonMessage = (reason: CouponRejection | "too_many_attempts", minSubtotal?: number): string =>
     reason === "minimum_not_met"
       ? t("checkout.couponMinimum", { amount: money(Math.max(0, (minSubtotal ?? 0) - promo.merchandiseSubtotal), currency) })
@@ -232,7 +256,8 @@ export function CheckoutForm({
   const hasTomorrow = slots.some((s) => s.day === "Tomorrow");
   const branchMismatch = cart.lines.length > 0 && cart.branchId !== null && cart.branchId !== branchId;
   const selectedMethod = methods.find((m) => m.type === payMethod) ?? null;
-  const missingPaymentRef = selectedMethod !== null && !payRef.trim();
+  // Nothing to pay when the balance covers the order: no method, no reference.
+  const missingPaymentRef = selectedMethod !== null && !coveredByBalance && !payRef.trim();
 
   async function submit() {
     setError(null);
@@ -288,8 +313,8 @@ export function CheckoutForm({
         rxFile: hasRxLine ? rxFile : null,
         rxUploadedId,
         // Only an offline method has a receipt; cash on delivery sends none.
-        proofFile: selectedMethod ? proofFile : null,
-        proofUploadedId: selectedMethod ? proofUploadedId : null,
+        proofFile: selectedMethod && !coveredByBalance ? proofFile : null,
+        proofUploadedId: selectedMethod && !coveredByBalance ? proofUploadedId : null,
         proofReplacesId,
         body: {
           slug, branchId, fulfillmentType: fulfillment,
@@ -301,8 +326,13 @@ export function CheckoutForm({
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
           scheduledFor: when === "scheduled" ? slotIso : undefined,
-          paymentMethod: payMethod,
-          paymentReference: selectedMethod ? payRef.trim() : undefined,
+          paymentMethod: coveredByBalance ? "cash" : payMethod,
+          paymentReference: selectedMethod && !coveredByBalance ? payRef.trim() : undefined,
+          // Loyalty tenders (G13): the switches and the amounts on screen.
+          ...(loyaltySent.current.useCredit || loyaltySent.current.usePoints ? {
+            useCredit: loyaltySent.current.useCredit, usePoints: loyaltySent.current.usePoints,
+            expectedCredit: loyaltySent.current.credit, expectedPoints: loyaltySent.current.points,
+          } : {}),
           // Only a coupon the evaluator accepted is sent; the discount shown is
           // sent too, and the server refuses rather than charge a different one.
           couponCode: promotionSent.current.couponCode,
@@ -344,6 +374,10 @@ export function CheckoutForm({
           setOffers(await checkoutOffersAction({ slug, branchId }).catch(() => offers));
           setNow(new Date());
           setError(t("checkout.promotionChanged"));
+        } else if (data.code === "loyalty_balance_changed" || data.code === "loyalty_unavailable") {
+          // Re-read the balance so the page shows what placement will spend.
+          setLoyalty(await checkoutLoyaltyAction({ slug }).catch(() => null));
+          setError(apiErrorMessage({ t, locale }, data));
         } else if (data.code === "out_of_stock") {
           setError(t("checkout.errOutOfStock", { error: apiErrorMessage({ t, locale }, data) }));
         } else if (data.code === "rx_required") {
@@ -676,7 +710,42 @@ export function CheckoutForm({
           )}
           {fulfillment === "delivery" && <Row label={t("checkout.deliveryFee")} value={money(deliveryFee, currency)} />}
           <Row label={t("checkout.total")} value={money(totals.total, currency)} bold />
+          {plan.points > 0 && (
+            <Row label={t("checkout.paidWithPoints", { points: plan.points })} value={`−${money(fromMinor(plan.pointsValueMinor), currency)}`} accent />
+          )}
+          {plan.creditMinor > 0 && (
+            <Row label={t("checkout.paidWithCredit")} value={`−${money(fromMinor(plan.creditMinor), currency)}`} accent />
+          )}
+          {(plan.points > 0 || plan.creditMinor > 0) && (
+            <Row label={t("checkout.toPay")} value={money(fromMinor(Math.max(0, dueMinor)), currency)} bold />
+          )}
         </div>
+        {loyalty && (loyalty.creditMinor > 0 || loyalty.points > 0) && (
+          <div className="mt-4 space-y-2 border-t border-border pt-3 text-sm" data-testid="loyalty-panel">
+            <p className="font-medium text-ink">{t("checkout.loyaltyTitle")}</p>
+            {loyalty.rules.pointsEnabled && loyalty.points > 0 && (
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-0.5" checked={usePoints} onChange={(e) => setUsePoints(e.target.checked)}
+                  disabled={loyalty.points < loyalty.rules.minRedeemPoints} />
+                <span>
+                  {t("checkout.usePoints", { points: loyalty.points })}
+                  <span className="block text-xs text-muted-foreground">
+                    {loyalty.points < loyalty.rules.minRedeemPoints
+                      ? t("checkout.pointsBelowMin", { points: loyalty.rules.minRedeemPoints })
+                      : t("checkout.pointsCapped", { percent: loyalty.rules.maxRedeemPercent })}
+                  </span>
+                </span>
+              </label>
+            )}
+            {loyalty.rules.creditEnabled && loyalty.creditMinor > 0 && (
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-0.5" checked={useCredit} onChange={(e) => setUseCredit(e.target.checked)} />
+                <span>{t("checkout.useCredit", { amount: money(fromMinor(loyalty.creditMinor), currency) })}</span>
+              </label>
+            )}
+            {coveredByBalance && <p className="text-xs text-status-ready-fg">{t("checkout.coveredByBalance")}</p>}
+          </div>
+        )}
         <div className="mt-4 border-t border-border pt-3">
           {couponOutcome?.status === "applied" ? (
             <div className="flex items-center justify-between text-sm">
@@ -855,7 +924,10 @@ export function CheckoutForm({
       >
         {submitting
           ? t("checkout.placing")
-          : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
+          : t("checkout.placeOrder", {
+            method: selectedMethod && !coveredByBalance ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"),
+            total: money(fromMinor(Math.max(0, dueMinor)), currency),
+          })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
     </div>

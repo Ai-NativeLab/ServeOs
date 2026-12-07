@@ -137,3 +137,14 @@ describe("/api/orders offline payment fields (R4)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentProofId).toBeUndefined();
   });
 });
+
+describe("/api/orders — loyalty (G13)", () => {
+  it("passes 'use my credit / points' and the amounts shown, and nothing when not asked", async () => {
+    placeOrderMock.mockClear();
+    await POST(req({ useCredit: true, usePoints: false, expectedCredit: 25, expectedPoints: 0 }));
+    expect(placeOrderMock.mock.calls[0][1].loyalty).toEqual({ useCredit: true, usePoints: false, expectedCredit: 25, expectedPoints: 0 });
+    placeOrderMock.mockClear();
+    await POST(req({ useCredit: "yes", expectedCredit: 25 }));
+    expect(placeOrderMock.mock.calls[0][1].loyalty).toBeUndefined();
+  });
+});

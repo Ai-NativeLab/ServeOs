@@ -13,6 +13,8 @@ import { AccountForms } from "./AccountForms";
 import { ProfileForm } from "./ProfileForm";
 import { VerificationPanel } from "./VerificationPanel";
 import { customerSignOutAction } from "./actions";
+import { getCustomerLoyalty } from "@/server/loyalty/service";
+import { fromMinor, toMinor } from "@/lib/loyalty";
 
 /** The storefront account page — tenant from the host, like every other
  *  storefront surface. Signed out: login/register. Signed in: profile + orders. */
@@ -81,6 +83,8 @@ export default async function AccountPage() {
               />
             </section>
 
+            <LoyaltySection tenantId={tenant.id} customerId={me.id} currency={tenant.currency} i18n={i18n} />
+
             <section>
               <h2 className="eyebrow mb-3 text-primary-ink">{t("account.yourOrders")}</h2>
               <OrderList tenantId={tenant.id} customerId={me.id} currency={tenant.currency} i18n={i18n} />
@@ -120,5 +124,60 @@ async function OrderList({ tenantId, customerId, currency, i18n }: { tenantId: s
         );
       })}
     </ul>
+  );
+}
+
+/**
+ * Store credit and points (G13). Shown only when the store runs a programme.
+ * The balance belongs to the phone number, so an account sees it once that
+ * number is verified — until then, a line pointing at the verification above.
+ */
+async function LoyaltySection({ tenantId, customerId, currency, i18n }: { tenantId: string; customerId: string; currency: string; i18n: I18n }) {
+  const { t, money, locale } = i18n;
+  const loyalty = await getCustomerLoyalty(tenantId, customerId);
+  if (!loyalty) return null;
+  const { rules, balance } = loyalty;
+  const fmt = (n: number) => (locale === "ar" ? money(n, currency) : `${n.toFixed(2)} ${currency}`);
+  return (
+    <section data-testid="account-loyalty">
+      <h2 className="eyebrow mb-3 text-primary-ink">{t("account.loyalty")}</h2>
+      <div className="space-y-2 rounded-xl border bg-card p-4 text-sm">
+        {!loyalty.phoneVerified ? (
+          <p className="text-muted-foreground">{t("account.loyaltyVerifyPhone")}</p>
+        ) : !balance || (balance.creditMinor <= 0 && balance.points === 0) ? (
+          <p className="text-muted-foreground">{t("account.loyaltyEmpty")}</p>
+        ) : (
+          <>
+            {rules.creditEnabled && (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t("account.loyaltyCredit")}</span>
+                <span className="font-mono text-ink">{fmt(fromMinor(Math.max(0, balance.creditMinor)))}</span>
+              </div>
+            )}
+            {rules.pointsEnabled && (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">{t("account.loyaltyPoints")}</span>
+                <span className="font-mono text-ink">
+                  {t("account.loyaltyPointsWorth", { points: balance.points, amount: fmt(fromMinor(Math.max(0, balance.points) * toMinor(rules.pointValue))) })}
+                </span>
+              </div>
+            )}
+            {rules.pointsEnabled && balance.nextExpiry && (
+              <p className="text-xs text-muted-foreground">
+                {t("account.loyaltyNextExpiry", {
+                  points: balance.nextExpiry.points,
+                  date: balance.nextExpiry.at.toLocaleDateString(locale === "ar" ? "ar-EG-u-nu-latn" : undefined),
+                })}
+              </p>
+            )}
+          </>
+        )}
+        {rules.pointsEnabled && (
+          <p className="text-xs text-muted-foreground">
+            {t("account.loyaltyEarnRule", { points: rules.earnPoints, amount: fmt(Number(rules.earnPerAmount)) })}
+          </p>
+        )}
+      </div>
+    </section>
   );
 }

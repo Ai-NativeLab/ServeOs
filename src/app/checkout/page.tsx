@@ -13,6 +13,7 @@ import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
+import { loadCheckoutLoyalty } from "./checkout-loyalty";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { loadPromotionRules } from "@/server/promotions";
 
@@ -80,6 +81,8 @@ export default async function CheckoutPage({
   // Automatic offers for this branch on the web (#225). Coupons are never
   // served with the page; a code is looked up when the shopper enters it.
   const promotionRules = await loadPromotionRules(tenant.id, { channel: "web", branchId: branch.id });
+  // G13: spendable balances for a signed-in customer with a verified phone.
+  const loyalty = await loadCheckoutLoyalty(tenant.id, me?.id);
 
   const now = new Date();
   const openState = getBranchOpenState(branch, tenant.timezone, now);
@@ -127,6 +130,7 @@ export default async function CheckoutPage({
           rxProductIds={rxProductIds}
           promotionRules={promotionRules}
           timeZone={tenant.timezone}
+          loyalty={loyalty}
         />
       </div>
     </main>
