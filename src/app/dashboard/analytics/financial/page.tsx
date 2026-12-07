@@ -3,7 +3,7 @@ import { FeatureNotAvailableError } from "@/server/entitlements/errors";
 import { recordFinancialView } from "@/server/audit/read-events";
 import { actionAudit } from "@/server/audit/action-context";
 import {
-  getTendersAndTips, getReconciliationSummary, getRefundsAndVoids, getDiscountsGiven,
+  getTendersAndTips, getReconciliationSummary, getRefundsAndVoids, getDiscountsGiven, getPromotionUsage,
 } from "@/server/analytics/service";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState } from "@/components/dashboard/EmptyState";
@@ -54,11 +54,12 @@ export default async function FinancialReportsPage({
     throw e;
   }
 
-  const [tenders, reconciliation, refundsAndVoids, discounts] = await Promise.all([
+  const [tenders, reconciliation, refundsAndVoids, discounts, promotionUsage] = await Promise.all([
     getTendersAndTips(ctx.tenantId, days),
     getReconciliationSummary(ctx.tenantId, days),
     getRefundsAndVoids(ctx.tenantId, days),
     getDiscountsGiven(ctx.tenantId, days),
+    getPromotionUsage(ctx.tenantId, days),
   ]);
 
   // Opening a financial report is a sensitive read — log THAT it was viewed.
@@ -128,6 +129,37 @@ export default async function FinancialReportsPage({
           )}
         </Card>
       </div>
+
+      <Card className="p-5 mb-6">
+        <h2 className="eyebrow text-primary mb-3">Coupons &amp; offers</h2>
+        <div className="mb-3 font-display text-3xl font-bold text-ink">{promotionUsage.total.toFixed(2)}</div>
+        {promotionUsage.byPromotion.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No coupons or offers used in this period.</p>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead className="eyebrow">Promotion</TableHead>
+                <TableHead className="eyebrow text-right">Uses</TableHead>
+                <TableHead className="eyebrow text-right">Off items</TableHead>
+                <TableHead className="eyebrow text-right">Delivery waived</TableHead>
+                <TableHead className="eyebrow text-right">Over limit (offline)</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {promotionUsage.byPromotion.map((r) => (
+                <TableRow key={`${r.promotionId ?? "deleted"}-${r.code ?? ""}`}>
+                  <TableCell className="font-medium">{r.nameEn}{r.code ? <span className="ms-2 font-mono text-xs text-muted-foreground">{r.code}</span> : null}</TableCell>
+                  <TableCell className="text-right font-mono">{r.uses}</TableCell>
+                  <TableCell className="text-right font-mono">{r.lineDiscount.toFixed(2)}</TableCell>
+                  <TableCell className="text-right font-mono">{r.deliveryDiscount.toFixed(2)}</TableCell>
+                  <TableCell className="text-right font-mono">{r.overLimit}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Card>
 
       <div className="grid gap-6 mb-6 lg:grid-cols-2">
         <Card className="p-5">

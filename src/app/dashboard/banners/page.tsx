@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Plus } from "lucide-react";
 import { requireMenuPermission } from "../menu-permission";
 import { listBanners } from "@/server/banners/service";
@@ -22,6 +23,7 @@ export default async function BannersPage() {
         eyebrow="Storefront"
         title="Banners"
         description="Promotional images shown at the top of your storefront."
+        action={<Link href="/dashboard/promotions" className="text-sm font-medium text-primary hover:underline">Coupons &amp; offers →</Link>}
       />
 
       {banners.length === 0 ? (

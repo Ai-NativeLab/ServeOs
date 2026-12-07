@@ -1,0 +1,73 @@
+import type { PromotionInput } from "@/server/promotions";
+import { PROMOTION_CHANNELS, PROMOTION_TYPES, type PromotionChannel, type PromotionType, type WeeklyWindow } from "@/lib/promotion-rules";
+
+/**
+ * The dashboard form → service input. Shape only: every rule (ranges,
+ * windows, coupon-only per-customer limits, ids belonging to the tenant) is
+ * the service's, so a hand-crafted POST is held to the same checks.
+ *
+ * Dates arrive as `datetime-local` values with the tenant's UTC offset in a
+ * hidden field (minutes east of UTC), so "starts 09:00" means 09:00 at the
+ * store, not on the server.
+ */
+export function parsePromotionForm(form: FormData): PromotionInput {
+  const str = (k: string) => {
+    const v = form.get(k);
+    return typeof v === "string" ? v.trim() : "";
+  };
+  const optInt = (k: string) => (str(k) === "" ? null : Number(str(k)));
+  const all = (k: string) => form.getAll(k).filter((v): v is string => typeof v === "string" && v !== "");
+  const offsetMinutes = Number(str("tzOffsetMinutes") || "0");
+  const localDate = (k: string): Date | null => {
+    const v = str(k);
+    if (!v) return null;
+    const asUtc = new Date(`${v}:00Z`);
+    return Number.isNaN(asUtc.getTime()) ? new Date(NaN) : new Date(asUtc.getTime() - offsetMinutes * 60_000);
+  };
+  const type = (PROMOTION_TYPES as readonly string[]).includes(str("type")) ? (str("type") as PromotionType) : ("percentage" as const);
+
+  let schedule: WeeklyWindow[] | null = null;
+  const days = all("scheduleDays").map(Number);
+  if (days.length > 0 || str("scheduleStart") || str("scheduleEnd")) {
+    schedule = [{ days, start: str("scheduleStart"), end: str("scheduleEnd") }];
+  }
+
+  return {
+    nameEn: str("nameEn"),
+    nameAr: str("nameAr"),
+    code: str("code") || null,
+    type,
+    value: str("value") || null,
+    buyQuantity: optInt("buyQuantity"),
+    getQuantity: optInt("getQuantity"),
+    productIds: all("productIds"),
+    categoryIds: all("categoryIds"),
+    getProductIds: all("getProductIds"),
+    getCategoryIds: all("getCategoryIds"),
+    branchIds: all("branchIds"),
+    channels: all("channels").filter((c): c is PromotionChannel => (PROMOTION_CHANNELS as readonly string[]).includes(c)),
+    minSubtotal: str("minSubtotal") || null,
+    startsAt: localDate("startsAt"),
+    endsAt: localDate("endsAt"),
+    schedule,
+    usageLimit: optInt("usageLimit"),
+    perCustomerLimit: optInt("perCustomerLimit"),
+    status: str("status") === "paused" ? "paused" : "active",
+  };
+}
+
+/** A stored instant as the `datetime-local` value the store's clock shows. */
+export function toLocalInput(at: Date | null, offsetMinutes: number): string {
+  if (!at) return "";
+  return new Date(at.getTime() + offsetMinutes * 60_000).toISOString().slice(0, 16);
+}
+
+/** The timezone's UTC offset at `at`, in minutes east of UTC. */
+export function tzOffsetMinutes(timeZone: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+  }).formatToParts(at);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"));
+  return Math.round((asUtc - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
+}
