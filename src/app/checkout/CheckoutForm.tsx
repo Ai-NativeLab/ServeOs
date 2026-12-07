@@ -6,7 +6,7 @@ import { submitCheckoutOrder } from "./submit-order";
 import { useI18n } from "@/lib/i18n/client";
 import { apiErrorMessage } from "@/lib/i18n/api-errors";
 import { paymentMethodLabel } from "@/lib/i18n/payment-method";
-import { computeOrderTotals, type CheckoutPricing } from "@/lib/order-totals";
+import { computeCheckoutTotals, type CheckoutPricing, type PaymentMethodRule } from "@/lib/order-totals";
 import { computeDeposit, depositApplies, balanceDue, type DepositPolicyTerms } from "@/lib/deposit";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
 import { Button } from "@/components/ui/button";
@@ -62,7 +62,10 @@ export function CheckoutForm({
   initialPayMethod = "cash",
   rxProductIds = [],
   depositPolicy = null,
+  methodRules = {},
 }: {
+  /** #232: the store's fee/discount per payment method; changing the method updates the total before paying. */
+  methodRules?: Partial<Record<string, PaymentMethodRule>>;
   /** #232: the store's deposit policy, to show what is paid now and what on delivery. The server recomputes and stores the real figures. */
   depositPolicy?: DepositPolicyTerms | null;
   slug: string;
@@ -163,15 +166,23 @@ export function CheckoutForm({
   const subtotal = cartSubtotal(cart.lines);
   const area = useMemo(() => areas.find((a) => a.id === areaId), [areas, areaId]);
   const deliveryFee = fulfillment === "delivery" && area ? Number(area.deliveryFee) : 0;
-  const totals = computeOrderTotals(pricing, subtotal, deliveryFee);
-  // #232: same functions placeOrder uses, on the same total.
+  // #232: the same functions placeOrder uses, on the same figures. The total
+  // depends on the method (its fee or discount), and the deposit on the total.
+  const totalsFor = (method: string) => computeCheckoutTotals(pricing, subtotal, deliveryFee, methodRules[method] ?? null);
+  const depositFor = (total: number) => {
+    const totalStr = total.toFixed(2);
+    return depositPolicy && depositApplies(depositPolicy, { channel: "web", fulfillmentType: fulfillment, total: totalStr })
+      ? computeDeposit(totalStr, depositPolicy.percent)
+      : null;
+  };
+  // A deposit is never paid in cash on delivery: cash is offered only when a
+  // cash order would take no deposit, and the first online or transfer method stands in.
+  const cashAllowed = depositFor(totalsFor("cash").total) === null;
+  const payMethodNow = !cashAllowed && payMethod === "cash" ? (gatewayMethods[0] ?? methods[0]?.type ?? "cash") : payMethod;
+  const totals = totalsFor(payMethodNow);
   const totalStr = totals.total.toFixed(2);
-  const deposit = depositPolicy && depositApplies(depositPolicy, { channel: "web", fulfillmentType: fulfillment, total: totalStr })
-    ? computeDeposit(totalStr, depositPolicy.percent)
-    : null;
-  // A deposit is never paid in cash on delivery: the first online or transfer method stands in.
-  const payMethodNow = deposit !== null && payMethod === "cash" ? (gatewayMethods[0] ?? methods[0]?.type ?? "cash") : payMethod;
-  const depositWithoutMethod = deposit !== null && payMethodNow === "cash";
+  const deposit = depositFor(totals.total);
+  const depositWithoutMethod = !cashAllowed && payMethodNow === "cash";
   const dueNow = deposit !== null ? Number(deposit) : totals.total;
   const minShortfall =
     fulfillment === "delivery" && area && subtotal < Number(area.minOrderAmount)
@@ -600,7 +611,8 @@ export function CheckoutForm({
           ))}
         </div>
         <div className="mt-2 space-y-1.5 border-t border-border pt-3 text-sm">
-          <Row label={t("checkout.subtotal")} value={money(totals.subtotal, currency)} />
+          {/* Before the payment-method discount, which has its own line below (0 without a rule). */}
+          <Row label={t("checkout.subtotal")} value={money(totals.subtotal + totals.paymentMethodDiscount, currency)} />
           {totals.serviceChargeAmount > 0 && (
             <Row label={t("checkout.serviceCharge")} value={money(totals.serviceChargeAmount, currency)} />
           )}
@@ -611,6 +623,10 @@ export function CheckoutForm({
             />
           )}
           {fulfillment === "delivery" && <Row label={t("checkout.deliveryFee")} value={money(totals.deliveryFee, currency)} />}
+          {totals.paymentMethodDiscount > 0 && (
+            <Row label={t("checkout.methodDiscount")} value={`−${money(totals.paymentMethodDiscount, currency)}`} />
+          )}
+          {totals.paymentMethodFee > 0 && <Row label={t("checkout.methodFee")} value={money(totals.paymentMethodFee, currency)} />}
           <Row label={t("checkout.total")} value={money(totals.total, currency)} bold />
           {deposit !== null && (
             <>
@@ -651,7 +667,7 @@ export function CheckoutForm({
             }}
             className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
           >
-            {deposit === null && <option value="cash">{t("checkout.cashOnDelivery")}</option>}
+            {cashAllowed && <option value="cash">{t("checkout.cashOnDelivery")}</option>}
             {gatewayMethods.map((m) => (
               <option key={m} value={m}>{t(m === "card" ? "checkout.payByCard" : "checkout.payByWallet")}</option>
             ))}

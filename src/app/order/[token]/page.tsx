@@ -159,13 +159,19 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             ))}
           </div>
           <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-sm text-muted-foreground">
-            <div className="flex justify-between"><span>{t("order.subtotal")}</span><span className="font-mono">{money(Number(order.subtotal), currency)}</span></div>
+            <div className="flex justify-between"><span>{t("order.subtotal")}</span><span className="font-mono">{money(Number(order.subtotal) + Number(order.paymentMethodDiscount), currency)}</span></div>
             <div className="flex justify-between"><span>{t("order.vat", { rate: Number(order.vatRateSnapshot) })}</span><span className="font-mono">{money(Number(order.vatAmount), currency)}</span></div>
             {order.serviceChargeAmount != null && Number(order.serviceChargeAmount) > 0 && (
               <div className="flex justify-between"><span>{t("order.serviceCharge")}</span><span className="font-mono">{money(Number(order.serviceChargeAmount), currency)}</span></div>
             )}
             {order.fulfillmentType === "delivery" && (
               <div className="flex justify-between"><span>{t("order.deliveryFee")}</span><span className="font-mono">{money(Number(order.deliveryFee), currency)}</span></div>
+            )}
+            {Number(order.paymentMethodDiscount) > 0 && (
+              <div className="flex justify-between"><span>{t("order.methodDiscount")}</span><span className="font-mono">−{money(Number(order.paymentMethodDiscount), currency)}</span></div>
+            )}
+            {Number(order.paymentMethodFee) > 0 && (
+              <div className="flex justify-between"><span>{t("order.methodFee")}</span><span className="font-mono">{money(Number(order.paymentMethodFee), currency)}</span></div>
             )}
             <div className="flex justify-between font-display font-bold text-ink">
               <span>{t("order.total")}</span><span className="font-mono">{money(Number(order.total), currency)}</span>

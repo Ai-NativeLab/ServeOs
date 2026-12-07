@@ -105,7 +105,12 @@ export function toEtaUtc(at: Date): string {
  * carries them onto the wire.
  */
 export function feesTotalOf(order: Order): string {
-  return addDecimal("feesTotal", order.serviceChargeAmount ?? "0.00", order.deliveryFee);
+  return addDecimal("feesTotal", order.serviceChargeAmount ?? "0.00", order.deliveryFee, paymentFeeOf(order));
+}
+
+/** #232: the payment-method fee — outside the VAT base, like the delivery fee. "0" for every order without one. */
+function paymentFeeOf(order: Order): string {
+  return order.paymentMethodFee ?? "0.00";
 }
 
 /**
@@ -181,8 +186,9 @@ function requireTaxCode(codes: Map<string, ProductTaxCode>, productId: string): 
  */
 function vatMode(order: Order): "inclusive" | "exclusive" {
   const taxable = addDecimal("taxable", order.subtotal, order.serviceChargeAmount ?? "0.00");
-  const exclusive = addDecimal("total", taxable, order.vatAmount, order.deliveryFee);
-  const inclusive = addDecimal("total", taxable, order.deliveryFee);
+  // #232: a payment-method fee sits beside the delivery fee, after VAT.
+  const exclusive = addDecimal("total", taxable, order.vatAmount, order.deliveryFee, paymentFeeOf(order));
+  const inclusive = addDecimal("total", taxable, order.deliveryFee, paymentFeeOf(order));
 
   if (compareDecimal(order.total, exclusive) === 0) return "exclusive";
   if (compareDecimal(order.total, inclusive) === 0) return "inclusive";
@@ -257,7 +263,7 @@ export type SaleLineInput = {
   order: Order;
   items: OrderItem[];
   taxCodes: ProductTaxCode[];
-  feeLines?: { serviceCharge?: FeeLineConfig; delivery?: FeeLineConfig };
+  feeLines?: { serviceCharge?: FeeLineConfig; delivery?: FeeLineConfig; paymentFee?: FeeLineConfig };
 };
 
 function buildLineDrafts(input: SaleLineInput): LineDraft[] {
@@ -313,6 +319,17 @@ function buildLineDrafts(input: SaleLineInput): LineDraft[] {
     // VAT, so this line carries no taxableItems at all. Emitting a zero T1
     // amount instead would break ETA's `amount = netSale * rate / 100` rule.
     drafts.push(feeDraft(config, order.deliveryFee, false));
+  }
+
+  // #232: a payment-method fee is its own line, outside the taxable base for
+  // the same reason as delivery (`computeCheckoutTotals` adds it after VAT).
+  // A method DISCOUNT needs nothing here: it is inside `discountAmount`, which
+  // is pushed down onto the item lines above.
+  const paymentFee = paymentFeeOf(order);
+  if (!isZeroDecimal(paymentFee)) {
+    const config = input.feeLines?.paymentFee;
+    if (!config) throw new FeeLineConfigMissingError("paymentFee", paymentFee);
+    drafts.push(feeDraft(config, paymentFee, false));
   }
 
   return drafts;

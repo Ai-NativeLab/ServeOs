@@ -1,6 +1,7 @@
 import { requirePaymentGatewayPermission } from "../../payment-gateway-permission";
-import { getDepositPolicy } from "@/server/payments/deposits";
-import { saveDepositPolicyAction } from "./actions";
+import { getDepositPolicy, listPaymentMethodRules } from "@/server/payments/deposits";
+import { saveDepositPolicyAction, savePaymentMethodRuleAction, removePaymentMethodRuleAction } from "./actions";
+import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -8,13 +9,18 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+const METHOD_LABELS: Record<string, string> = {
+  cash: "Cash on delivery / at pickup", card: "Card (online)", wallet: "Mobile wallet (online)",
+  instapay: "InstaPay", vodafone_cash: "Vodafone Cash", mobile_wallet: "Mobile wallet transfer", bank: "Bank transfer",
+};
+
 /**
  * #232: the store's deposit policy. Owner only (`payments:manage`) — it decides
  * how much of a customer's money is taken before an order is fulfilled.
  */
 export default async function DepositSettingsPage() {
   const ctx = await requirePaymentGatewayPermission();
-  const policy = await getDepositPolicy(ctx.tenantId);
+  const [policy, rules] = await Promise.all([getDepositPolicy(ctx.tenantId), listPaymentMethodRules(ctx.tenantId)]);
 
   return (
     <>
@@ -56,6 +62,57 @@ export default async function DepositSettingsPage() {
             Changes apply to new orders only. Deposits are not taken on POS or WhatsApp orders.
           </p>
           <div><SubmitButton>Save deposit policy</SubmitButton></div>
+        </ToastForm>
+      </Card>
+
+      <Card className="mt-6 max-w-2xl p-5">
+        <h2 className="eyebrow mb-1 text-primary">Payment method fees and discounts</h2>
+        <p className="mb-4 text-xs text-muted-foreground">
+          Online orders only. A percentage is of the items after other discounts. A discount is taken before VAT; a fee is added after VAT, like the delivery fee, and needs a &ldquo;Payment method fee&rdquo; classification in ETA settings if you file e-receipts.
+        </p>
+        {rules.length > 0 && (
+          <ul className="mb-4 divide-y divide-border text-sm">
+            {rules.map((r) => (
+              <li key={r.method} className="flex items-center justify-between gap-3 py-2">
+                <span>
+                  {METHOD_LABELS[r.method] ?? r.method}: {r.kind === "fee" ? "fee" : "discount"} {r.valueType === "percent" ? `${r.value}%` : r.value.toFixed(2)}
+                </span>
+                <ConfirmActionButton
+                  action={removePaymentMethodRuleAction.bind(null, r.method)}
+                  label="Remove" size="sm" variant="ghost"
+                  title="Remove this rule?" description="New orders paid this way will have no fee or discount."
+                  successMessage="Rule removed"
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+        <ToastForm action={savePaymentMethodRuleAction} successMessage="Payment rule saved" className="flex flex-wrap items-end gap-2">
+          <div className="grid gap-1.5">
+            <Label htmlFor="rule-method">Method</Label>
+            <select id="rule-method" name="method" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+              {Object.entries(METHOD_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="rule-kind">Type</Label>
+            <select id="rule-kind" name="kind" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+              <option value="discount">Discount</option>
+              <option value="fee">Fee</option>
+            </select>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="rule-value-type">As</Label>
+            <select id="rule-value-type" name="valueType" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+              <option value="percent">Percent</option>
+              <option value="fixed">Fixed amount</option>
+            </select>
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="rule-value">Value</Label>
+            <Input id="rule-value" name="value" inputMode="decimal" required className="w-28" />
+          </div>
+          <SubmitButton>Save rule</SubmitButton>
         </ToastForm>
       </Card>
     </>

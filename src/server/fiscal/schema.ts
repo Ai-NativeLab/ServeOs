@@ -366,6 +366,8 @@ export type EtaWireContextConfig = {
   feeLines?: {
     serviceCharge?: EtaFeeLineConfig;
     delivery?: EtaFeeLineConfig;
+    /** #232: a payment-method fee (e.g. cash on delivery). No VAT on the line, like delivery. */
+    paymentFee?: EtaFeeLineConfig;
   };
   /** The amount at or above which a natural-person (`P`) buyer must be
    *  identified. Omitted = ETA's published 150,000 EGP for v1.2. */

@@ -4,7 +4,8 @@ import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
-import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
+import { computeCheckoutTotals, computeLineTotal } from "@/lib/order-totals";
+import { getPaymentMethodRule } from "@/server/payments/deposits/method-rules";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -299,6 +300,8 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const depositPolicy = channel === "web" && depositRequiredByCustomerRisk({ customerId: input.customerId, customerPhone: input.customerPhone }) !== "deposit_waived"
     ? await getDepositPolicy(tenantId)
     : null;
+  // #232: the store's fee/discount for this payment method — web orders only.
+  const methodRule = channel === "web" ? await getPaymentMethodRule(tenantId, paymentMethod) : null;
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
 
   let scheduledFor: Date | null = null;
@@ -562,7 +565,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // discount further reduces that before computeOrderTotals — called
     // exactly once — applies the service charge and VAT to the final base.
     const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
-    const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
+    // #232: computeCheckoutTotals is computeOrderTotals plus the payment-method
+    // rule (none off the web, and none for most stores — then identical).
+    const totals = computeCheckoutTotals(pricing, subtotal - orderDiscount, deliveryFee, methodRule);
 
     // The register must never quietly charge a different amount than the one
     // shown to the customer. A stale cached catalog lands here.
@@ -659,7 +664,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       vatAmount: money(totals.vatAmount),
       serviceChargeAmount: totals.serviceChargeAmount > 0 ? money(totals.serviceChargeAmount) : null,
       deliveryFee: money(totals.deliveryFee),
-      discountAmount: money(orderDiscount),
+      discountAmount: money(orderDiscount + totals.paymentMethodDiscount),
+      paymentMethodDiscount: money(totals.paymentMethodDiscount),
+      paymentMethodFee: money(totals.paymentMethodFee),
       discountReason: input.orderDiscountReason ?? null,
       total: money(totals.total),
       statusToken,

@@ -69,3 +69,34 @@ export function computeCartTotals(
     discountAmount: round2(lineDiscounts + orderDiscount),
   };
 }
+
+// ── Payment-method rules (#232) ─────────────────────────────────────────────
+// A store may add a fee or give a discount for the way an online order is paid
+// (design §7: docs/moai/specs/2026-12-08-deposits-payment-rules-design.md).
+// The rule's base is the GOODS subtotal after every other discount; the
+// discount lowers the taxable base (before service charge and VAT), the fee is
+// added after VAT beside the delivery fee. Without a rule this is exactly
+// `computeOrderTotals`.
+
+export type PaymentMethodRule = { kind: "fee" | "discount"; valueType: "fixed" | "percent"; value: number };
+export type CheckoutTotals = OrderTotals & { paymentMethodDiscount: number; paymentMethodFee: number };
+
+export function computePaymentAdjustment(rule: PaymentMethodRule | null, goodsSubtotal: number): { discount: number; fee: number } {
+  if (!rule) return { discount: 0, fee: 0 };
+  const base = round2(goodsSubtotal);
+  const amount = round2(rule.valueType === "percent" ? base * (rule.value / 100) : rule.value);
+  return rule.kind === "discount"
+    ? { discount: Math.min(Math.max(0, amount), base), fee: 0 }
+    : { discount: 0, fee: Math.max(0, amount) };
+}
+
+export function computeCheckoutTotals(
+  pricing: CheckoutPricing,
+  goodsSubtotal: number,
+  deliveryFee: number,
+  rule: PaymentMethodRule | null,
+): CheckoutTotals {
+  const { discount, fee } = computePaymentAdjustment(rule, goodsSubtotal);
+  const totals = computeOrderTotals(pricing, round2(round2(goodsSubtotal) - discount), deliveryFee);
+  return { ...totals, total: round2(totals.total + fee), paymentMethodDiscount: discount, paymentMethodFee: fee };
+}

@@ -160,7 +160,7 @@ export type FiscalSaleInput = {
    * for it whatever this config says. Configuring a taxable delivery fee
    * would need the ordering layer to put it in the taxable base first.
    */
-  feeLines?: { serviceCharge?: FeeLineConfig; delivery?: FeeLineConfig };
+  feeLines?: { serviceCharge?: FeeLineConfig; delivery?: FeeLineConfig; paymentFee?: FeeLineConfig };
   previousUuid: string;
   deviceSerial: string | null;
 };
@@ -272,7 +272,7 @@ export type FiscalInvoiceInput = {
   /** Same contract as `FiscalSaleInput.feeLines`, including the INERT delivery
    *  tax classification: ServeOS adds the delivery fee after VAT, so its line
    *  carries no `taxableItems` whatever this says. */
-  feeLines?: { serviceCharge?: FeeLineConfig; delivery?: FeeLineConfig };
+  feeLines?: { serviceCharge?: FeeLineConfig; delivery?: FeeLineConfig; paymentFee?: FeeLineConfig };
   buyer: FiscalInvoiceBuyer;
 };
 

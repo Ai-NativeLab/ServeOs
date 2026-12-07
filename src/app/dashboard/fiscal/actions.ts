@@ -61,6 +61,7 @@ function feeLine(form: FormData, prefix: string): EtaFeeLineConfig | undefined {
 function wireContextFrom(form: FormData): EtaWireContextConfig {
   const serviceCharge = feeLine(form, "feeServiceCharge");
   const delivery = feeLine(form, "feeDelivery");
+  const paymentFee = feeLine(form, "feePaymentFee");
   return {
     sellerName: text(form, "sellerName"),
     activityCode: text(form, "activityCode"),
@@ -78,7 +79,7 @@ function wireContextFrom(form: FormData): EtaWireContextConfig {
       additionalInformation: optional(form, "addrAdditionalInformation"),
     },
     syndicateLicenseNumber: optional(form, "syndicateLicenseNumber"),
-    ...(serviceCharge || delivery ? { feeLines: { serviceCharge, delivery } } : {}),
+    ...(serviceCharge || delivery || paymentFee ? { feeLines: { serviceCharge, delivery, ...(paymentFee ? { paymentFee } : {}) } } : {}),
     buyerIdThreshold: optional(form, "buyerIdThreshold"),
   };
 }

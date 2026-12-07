@@ -1,4 +1,5 @@
-import { pgTable, uuid, boolean, integer, numeric, timestamp, uniqueIndex, check } from "drizzle-orm/pg-core";
+import { pgTable, uuid, boolean, integer, numeric, text, timestamp, uniqueIndex, check } from "drizzle-orm/pg-core";
+import { paymentMethodEnum } from "@/server/ordering/schema";
 import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 import { users } from "@/server/auth/schema";
@@ -31,3 +32,31 @@ export const depositPolicies = pgTable("deposit_policies", {
 ]);
 
 export type DepositPolicy = typeof depositPolicies.$inferSelect;
+
+/**
+ * A fee or discount for paying an online order a given way (#232, design §7):
+ * e.g. 5% off for paying by card, or 10.00 for cash on delivery. At most one
+ * rule per method per tenant, FORCE RLS. Applied by `computeCheckoutTotals`
+ * (`@/lib/order-totals`) to web orders only; each order stores what it got.
+ */
+export const paymentMethodRules = pgTable("payment_method_rules", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  method: paymentMethodEnum("method").notNull(),
+  /** `fee` | `discount` */
+  kind: text("kind").notNull(),
+  /** `fixed` (currency amount) | `percent` (of the goods subtotal after discounts) */
+  valueType: text("value_type").notNull(),
+  value: numeric("value").notNull(),
+  enabled: boolean("enabled").notNull().default(true),
+  updatedByUserId: uuid("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("payment_method_rules_tenant_method").on(t.tenantId, t.method),
+  check("payment_method_rules_kind", sql`${t.kind} in ('fee','discount')`),
+  check("payment_method_rules_value_type", sql`${t.valueType} in ('fixed','percent')`),
+  check("payment_method_rules_value", sql`${t.value} > 0 and (${t.valueType} = 'fixed' or ${t.value} < 100)`),
+]);
+
+export type PaymentMethodRuleRow = typeof paymentMethodRules.$inferSelect;

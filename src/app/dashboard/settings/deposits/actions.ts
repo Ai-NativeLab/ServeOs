@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requirePaymentGatewayPermission } from "../../payment-gateway-permission";
 import { domainErrorValue } from "../../action-errors";
 import { headersFingerprint } from "@/server/audit/fingerprint";
-import { saveDepositPolicy } from "@/server/payments/deposits";
+import { saveDepositPolicy, savePaymentMethodRule, removePaymentMethodRule } from "@/server/payments/deposits";
 
 const PATH = "/dashboard/settings/deposits";
 
@@ -20,6 +20,31 @@ export async function saveDepositPolicyAction(formData: FormData) {
       appliesToPickup: formData.get("appliesToPickup") === "on",
       appliesToDelivery: formData.get("appliesToDelivery") === "on",
     });
+    revalidatePath(PATH);
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+}
+
+export async function savePaymentMethodRuleAction(formData: FormData) {
+  try {
+    const { tenantId, user } = await requirePaymentGatewayPermission();
+    await savePaymentMethodRule({ tenantId, userId: user.id, fingerprint: headersFingerprint(await headers()) }, {
+      method: String(formData.get("method") ?? ""),
+      kind: String(formData.get("kind") ?? ""),
+      valueType: String(formData.get("valueType") ?? ""),
+      value: String(formData.get("value") ?? ""),
+    });
+    revalidatePath(PATH);
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+}
+
+export async function removePaymentMethodRuleAction(method: string) {
+  try {
+    const { tenantId, user } = await requirePaymentGatewayPermission();
+    await removePaymentMethodRule({ tenantId, userId: user.id, fingerprint: headersFingerprint(await headers()) }, method);
     revalidatePath(PATH);
   } catch (e) {
     return domainErrorValue(e);

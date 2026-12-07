@@ -73,6 +73,8 @@ offline:  pending_verification ──(merchant confirms)──► partially_paid
   - refund payments by **cash/other/store credit** are recorded directly, bounded by **non-gateway-paid − non-gateway-refunded** (checked inside `issueRefund` under the order lock);
   - one refund mixing both is refused ("refund the online deposit and the balance separately"), so each recorded refund matches exactly one movement of money.
   - Validation (reason, lines, quantities, partial lines = payments, VAT split) is the existing `pos/refund.ts` path, unchanged.
+- A card **void** is refused on a deposit order (it would reverse the whole deposit while the order goes ahead); the deposit goes back as a refund once the order is cancelled.
+- Before the balance is in, a deposit order is refundable only once cancelled or rejected — never while it is going ahead on its deposit.
 - Non-deposit orders: unchanged (a gateway order still refunds only through the gateway).
 
 ## 6. Deposits on ETA documents (item 1 decision)
@@ -113,4 +115,5 @@ Courier cash-on-delivery (no couriers; hook only) · risk-based deposits (no ord
 3. **7-day sweep horizon.** A balance recorded more than 7 days after placement relies on the direct enqueue at balance time; if that enqueue fails, the sweep will not adopt it.
 4. **VAT on a payment-method fee.** Treated like the delivery fee (outside the base). A fee for a service may be taxable. Tax adviser.
 5. **ETA classification of the fee line** (item code, tax type) is the merchant's entry, as for delivery.
-6. **Paymob amount for a deposit.** The intention carries one item "Deposit for order #N" summing to the amount (documented rule §A2); that Paymob's hosted page shows the deposit wording is not checked.
+6. **A refunded payment-method fee on a return receipt.** The existing return-receipt builder reports refund money that no refund line names as a service-charge line (`buildReturnReceipt`); a refund that includes a payment fee (or a delivery fee, today) is classified that way. Not changed here.
+7. **Paymob amount for a deposit.** The intention carries one item "Deposit for order #N" summing to the amount (documented rule §A2); that Paymob's hosted page shows the deposit wording is not checked.

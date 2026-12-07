@@ -47,7 +47,7 @@ export class MissingTaxCodeError extends FiscalDocumentError {
  */
 export class FeeLineConfigMissingError extends FiscalDocumentError {
   readonly code = "fee-line-config-missing";
-  constructor(readonly fee: "serviceCharge" | "delivery", readonly amount: string) {
+  constructor(readonly fee: "serviceCharge" | "delivery" | "paymentFee", readonly amount: string) {
     super(
       `fiscal: order carries a ${fee} of ${amount} but no feeLines.${fee} configuration. ` +
         "Receipt v1.2's feesAmount accepts only zero values, so a fee must be issued as its own receipt line with its own item/tax codes.",

@@ -119,6 +119,14 @@ export const orders = pgTable("orders", {
    * those nothing about payment changes.
    */
   depositAmount: numeric("deposit_amount"),
+  /**
+   * #232: the store's payment-method rule as applied at placement. The
+   * discount is ALSO inside `discountAmount` (the order-level discount slot, as
+   * the trade discount is), so every existing sum stays right; the fee is
+   * outside the VAT base and part of `total`. Both 0 for every other order.
+   */
+  paymentMethodDiscount: numeric("payment_method_discount").notNull().default("0"),
+  paymentMethodFee: numeric("payment_method_fee").notNull().default("0"),
   placedAt: timestamp("placed_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
