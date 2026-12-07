@@ -20,6 +20,7 @@ import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/f
 // TYPE-ONLY, so nothing from the fiscal schema module is added to the sale
 // path's runtime graph — the buyer is carried verbatim and never parsed here.
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
+import { fileReceiptAfterFullPayment } from "@/server/payments/deposits/balance";
 
 export const REASON_CODES = [
   "staff_meal", "comp_service", "promo", "manager_discretion",
@@ -502,7 +503,8 @@ export async function addTender(
 ): Promise<SaleReceipt> {
   validateTender(tender);
 
-  return withTenant(ctx.tenantId, async (tx) => {
+  let completedDeposit = false;
+  const receipt = await withTenant(ctx.tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new PosSaleError("Unknown order");
     // #165: an offline payment awaiting verification is settled in the
@@ -510,6 +512,10 @@ export async function addTender(
     // partial or full — would rewrite paymentStatus and disarm the fulfilment
     // gate without that authorization or its audit row (#187 review).
     if (order.paymentStatus === "pending_verification") throw new PaymentNeedsVerificationError();
+    // #232: the balance of a deposit order is taken only once its deposit is
+    // confirmed, and never on a closed order.
+    if (order.depositAmount !== null && order.paymentStatus === "unpaid") throw new PosSaleError("The deposit on this order is not confirmed yet");
+    if (order.depositAmount !== null && (order.status === "cancelled" || order.status === "rejected")) throw new PosSaleError("This order is cancelled");
 
     const existingTenders = await tx.select().from(orderPayments).where(eq(orderPayments.orderId, orderId));
     const already = existingTenders.find((t) => t.clientPaymentId === tender.clientPaymentId);
@@ -552,6 +558,7 @@ export async function addTender(
     const paymentStatus: "paid" | "partially_paid" = paidAmount >= total - 0.001 ? "paid" : "partially_paid";
 
     await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, orderId));
+    completedDeposit = !already && order.depositAmount !== null && paymentStatus === "paid";
 
     // Only a genuinely new tender advances the chain — a retried clientPaymentId
     // is idempotent and must not append a second audit row.
@@ -575,4 +582,10 @@ export async function addTender(
       idempotent: Boolean(already),
     };
   });
+  // #232: the balance just completed a deposit order — its one e-receipt is
+  // filed now (after commit, never thrown; see `fileReceiptAfterFullPayment`).
+  if (completedDeposit) {
+    await fileReceiptAfterFullPayment(ctx.tenantId, orderId);
+  }
+  return receipt;
 }

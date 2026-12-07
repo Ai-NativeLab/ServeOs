@@ -31,9 +31,9 @@ import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway
 import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
 import { attemptInFlight } from "@/server/payments/gateway/timing";
 import { getDepositPolicy, depositRequiredByCustomerRisk } from "@/server/payments/deposits/policy";
-import { DepositPaymentMethodError } from "@/server/payments/deposits/errors";
+import { DepositPaymentMethodError, BalanceDueError } from "@/server/payments/deposits/errors";
 import { orderPayments } from "@/server/pos/tender-schema";
-import { computeDeposit, depositApplies } from "@/lib/deposit";
+import { computeDeposit, depositApplies, balanceDue } from "@/lib/deposit";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
@@ -873,6 +873,12 @@ export async function expireOverdueOnlineOrders(tenantId: string, now: Date = ne
   return n;
 }
 
+/** #232: what a deposit order still owes — its total less every tender — on the caller's transaction. */
+async function depositBalance(tx: Parameters<Parameters<typeof withTenant>[1]>[0], order: Order): Promise<string> {
+  const tenders = await tx.select({ amount: orderPayments.amount }).from(orderPayments).where(eq(orderPayments.orderId, order.id));
+  return balanceDue(order.total, tenders.map((t) => t.amount));
+}
+
 /** A card/wallet order the gateway has not (yet) confirmed payment for. */
 export function isAwaitingOnlinePayment(order: Pick<Order, "paymentMethod" | "paymentStatus">): boolean {
   return (order.paymentMethod === "card" || order.paymentMethod === "wallet") && order.paymentStatus === "unpaid";
@@ -1106,6 +1112,11 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     if (isAwaitingOnlinePayment(order) && to !== "cancelled" && to !== "rejected") {
       throw new AwaitingOnlinePaymentError(to);
     }
+    // #232: a deposit order is complete only once its balance is recorded —
+    // that is what completes the payment (dashboard "Record balance" or the till).
+    if (to === "completed" && order.depositAmount !== null && order.paymentStatus === "partially_paid") {
+      throw new BalanceDueError(await depositBalance(tx, order));
+    }
     const RELEASE_TARGETS: readonly OrderStatus[] = ["ready", "out_for_delivery", "completed"];
     if (order.paymentStatus === "pending_verification" && RELEASE_TARGETS.includes(to)) {
       throw new PaymentNotVerifiedError(to);
@@ -1165,6 +1176,9 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
     }
     // #49: only the gateway's verified callback can pay an online order.
     if (isAwaitingOnlinePayment(order)) throw new AwaitingOnlinePaymentError("paid");
+    // #232: "mark paid" writes no tender, so on a deposit order it would hide
+    // the balance from every sum. The balance is recorded as a tender instead.
+    if (order.depositAmount !== null) throw new BalanceDueError(await depositBalance(tx, order));
     const [updated] = await tx.update(orders)
       .set({ paymentStatus: "paid", updatedAt: new Date() })
       .where(eq(orders.id, orderId)).returning();

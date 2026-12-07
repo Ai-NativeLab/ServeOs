@@ -34,6 +34,8 @@ export type OrderSummary = {
   paymentStatus: string;
   placedAt: string;
   source: "walkin" | "online";
+  /** #232: a deposit order whose deposit is in — what the till still collects. Null otherwise. */
+  balanceDue?: string | null;
 };
 
 export type PosLoginResult =
@@ -65,6 +67,7 @@ export interface PosBridge {
   getMenu(): Promise<{ json: string; pricing: CheckoutPricing; syncedAt: string } | null>;
   getOrders(): Promise<OrderSummary[]>;
   advanceOrder(orderId: string, toStatus: string): Promise<AdvanceOrderResult>;
+  collectBalance(orderId: string, balance: string): Promise<AdvanceOrderResult>;
   listSales(search?: SalesSearch): Promise<SalesRow[]>;
   getSale(orderId: string): Promise<SaleDetail>;
   reprintReceipt(orderId: string): Promise<ReprintReceipt>;
@@ -117,6 +120,7 @@ contextBridge.exposeInMainWorld("pos", {
   getMenu: () => ipcRenderer.invoke("pos:getMenu"),
   getOrders: () => ipcRenderer.invoke("pos:getOrders"),
   advanceOrder: (orderId: string, toStatus: string) => ipcRenderer.invoke("pos:advanceOrder", orderId, toStatus),
+  collectBalance: (orderId: string, balance: string) => ipcRenderer.invoke("pos:collectBalance", orderId, balance),
   listSales: (search?: SalesSearch) => ipcRenderer.invoke("pos:listSales", search),
   getSale: (orderId: string) => ipcRenderer.invoke("pos:getSale", orderId),
   reprintReceipt: (orderId: string) => ipcRenderer.invoke("pos:reprintReceipt", orderId),

@@ -58,6 +58,20 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
     return () => clearInterval(id);
   }, [refresh, offline, live]);
 
+  /** #232: the balance of a deposit order, taken in cash; the server records exactly what is owed. */
+  async function collect(o: OrderSummary) {
+    if (!o.balanceDue) return;
+    setBusy(o.id);
+    setRefusal(null);
+    try {
+      const res = await window.pos.collectBalance(o.id, o.balanceDue);
+      if (!res.ok) setRefusal({ orderId: o.id, message: res.message });
+      await refresh();
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function advance(o: OrderSummary) {
     const next = NEXT[o.status];
     if (!next) return;
@@ -101,12 +115,24 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
                 </span>
                 <span className="text-xs text-muted-foreground">{STATUS_LABEL[o.status] ?? o.status}</span>
               </div>
-              <span className="font-mono text-sm text-ink">{Number(o.total).toFixed(2)}</span>
+              <span className="font-mono text-sm text-ink">
+                {Number(o.total).toFixed(2)}
+                {o.balanceDue && <span className="ml-2 text-xs font-semibold text-destructive">Balance due {Number(o.balanceDue).toFixed(2)}</span>}
+              </span>
             </div>
             <div className="mt-1 flex items-center justify-between gap-2">
               <span className="truncate text-sm text-muted-foreground">
                 {o.customerName} · {o.fulfillmentType === "delivery" ? "Delivery" : "Pickup"} · {o.paymentStatus}
               </span>
+              {o.balanceDue && (
+                <button
+                  onClick={() => void collect(o)}
+                  disabled={busy === o.id}
+                  className="shrink-0 rounded-lg border border-primary px-3 py-1.5 text-xs font-semibold text-primary disabled:opacity-50"
+                >
+                  {busy === o.id ? "…" : `Collect ${Number(o.balanceDue).toFixed(2)} cash`}
+                </button>
+              )}
               {next && (
                 <button
                   onClick={() => void advance(o)}

@@ -5,7 +5,9 @@ import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
 import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
-import { transitionOrderAction, markPaidAction } from "./actions";
+import { transitionOrderAction, markPaidAction, recordBalanceAction } from "./actions";
+import { randomUUID } from "node:crypto";
+import { balanceDue } from "@/lib/deposit";
 import { RefundForm } from "./RefundForm";
 import { orderRefundsViaGateway, listUnsettledGatewayRefunds } from "@/server/payments/gateway/refunds";
 import { resolveGatewayRefundAction } from "./refund-actions";
@@ -54,7 +56,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const actions = releaseBlocked
     ? nextStatuses(order.status, order.fulfillmentType).filter((to) => !RELEASE_TARGETS.includes(to))
     : nextStatuses(order.status, order.fulfillmentType);
-  const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected");
+  // #232: a deposit order's balance — recorded below; until then it cannot be completed.
+  const depositBalance = order.depositAmount !== null ? balanceDue(order.total, sale.tenders.map((t) => t.amount)) : null;
+  const balanceOpen = depositBalance !== null && order.paymentStatus === "partially_paid";
+  const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected" && !(balanceOpen && to === "completed"));
   const danger = actions.filter((to) => to === "cancelled" || to === "rejected");
   const netPaidRemaining = Math.round(
     (sale.tenders.reduce((s, t) => s + Number(t.amount), 0) -
@@ -161,6 +166,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span className="font-medium">Total</span>
                 <span className="font-display text-xl font-bold">{Number(order.total).toFixed(2)}</span>
               </div>
+              {order.depositAmount !== null && depositBalance !== null && (
+                <>
+                  <div className="flex justify-between"><span>Deposit ({order.paymentStatus === "unpaid" || order.paymentStatus === "pending_verification" ? "not confirmed yet" : "paid"})</span><span className="font-mono">{Number(order.depositAmount).toFixed(2)}</span></div>
+                  <div className="flex justify-between font-medium text-ink">
+                    <span>Balance due on {order.fulfillmentType === "delivery" ? "delivery" : "pickup"}</span>
+                    <span className="font-mono">{Number(depositBalance).toFixed(2)}</span>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </Card>
@@ -177,7 +191,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             Resolve the payment in the <Link href="/dashboard/payments" className="underline">payments queue</Link> before handing over.
           </span>
         )}
-        {order.paymentStatus === "unpaid" && (
+        {balanceOpen && (
+          <ToastForm action={recordBalanceAction.bind(null, id)} successMessage="Balance recorded — order paid" className="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="clientPaymentId" value={`dash:${randomUUID()}`} />
+            <select name="method" defaultValue="cash" aria-label="Balance paid by" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+              <option value="cash">Cash</option>
+              <option value="card">Card</option>
+              <option value="other">Other</option>
+            </select>
+            <input name="reference" placeholder="Reference (optional)" className="h-9 w-40 rounded-md border border-input bg-transparent px-2 text-sm" />
+            <SubmitButton>Record balance {Number(depositBalance).toFixed(2)}</SubmitButton>
+          </ToastForm>
+        )}
+        {order.paymentStatus === "unpaid" && order.depositAmount === null && (
           <ToastForm action={markPaidAction.bind(null, id)} successMessage="Order marked paid">
             <SubmitButton variant="outline">Mark paid</SubmitButton>
           </ToastForm>

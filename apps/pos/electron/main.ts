@@ -44,6 +44,7 @@ app.whenReady().then(() => {
   ipcMain.handle("pos:getMenu", () => posMain!.getMenu());
   ipcMain.handle("pos:getOrders", () => posMain!.getOrders());
   ipcMain.handle("pos:advanceOrder", (_e, orderId: string, toStatus: string) => posMain!.advanceOrder(orderId, toStatus));
+  ipcMain.handle("pos:collectBalance", (_e, orderId: string, balance: string) => posMain!.collectBalance(orderId, balance));
   ipcMain.handle("pos:listSales", (_e, search: Parameters<PosMain["listSales"]>[0]) => posMain!.listSales(search));
   ipcMain.handle("pos:getSale", (_e, orderId: string) => posMain!.getSale(orderId));
   ipcMain.handle("pos:reprintReceipt", (_e, orderId: string) => posMain!.reprintReceipt(orderId));
