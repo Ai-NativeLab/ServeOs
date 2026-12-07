@@ -1,10 +1,28 @@
+import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
+import { buildItemMetadata } from "@/server/seo/metadata";
 import { loadCategoryPage } from "@/server/seo/pages";
 import { categoryPath } from "@/lib/seo/urls";
 import { renderStorefront } from "@/app/_components/storefront/render-storefront";
 import { storefrontRequest } from "@/app/_components/storefront/storefront-request";
 
 type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ branch?: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const req = await storefrontRequest();
+  if (!req) return {};
+  const page = await loadCategoryPage(req.tenant.id, (await params).slug);
+  if (page.status !== "ok") return {};
+  const { category: c, products } = page.item;
+  return buildItemMetadata({
+    kind: "category", locale: req.locale, origin: req.origin, path: categoryPath(c.slug),
+    storeName: req.tenant.name, storeLogo: req.tenant.logoUrl,
+    name: { en: c.nameEn, ar: c.nameAr }, description: { en: c.descriptionEn, ar: c.descriptionAr },
+    seoTitle: { en: c.seoTitleEn, ar: c.seoTitleAr }, seoDescription: { en: c.seoDescriptionEn, ar: c.seoDescriptionAr },
+    // The category's own image, else its first product's.
+    image: c.imageUrl ?? products.find((p) => p.imageUrl)?.imageUrl ?? null,
+  });
+}
 
 /** G2: a category's own URL — the storefront narrowed to that category. */
 export default async function CategoryPage({ params, searchParams }: Props) {

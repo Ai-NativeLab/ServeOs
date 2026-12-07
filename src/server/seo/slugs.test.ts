@@ -96,3 +96,17 @@ describe("catalog slugs", () => {
     await expect(withTenant(b.tenantId, (tx) => tx.insert(catalogSlugRedirects).values({ tenantId: a.tenantId, kind: "category", oldSlug: "y", targetId: a.cat.id }))).rejects.toThrow();
   });
 });
+
+describe("search and sharing overrides", () => {
+  it("saves trimmed overrides, clears blanks, refuses over-long text, and is audited", async () => {
+    const { setCatalogSeoText, SeoTextTooLongError } = await import("./slugs");
+    const { tenantId, cat } = await store("seo-text");
+    const p = await createProduct(tenantId, { nameEn: "Pizza", nameAr: "بيتزا", basePrice: "50", categoryId: cat.id });
+    await setCatalogSeoText(tenantId, "product", p.id, { seoTitleEn: "  Best\u0000 pizza  ", seoTitleAr: "", seoDescriptionEn: "Wood fired" });
+    const [row] = await withTenant(tenantId, (tx) => tx.select().from(products).where(eq(products.id, p.id)));
+    expect(row).toMatchObject({ seoTitleEn: "Best pizza", seoTitleAr: null, seoDescriptionEn: "Wood fired", seoDescriptionAr: null });
+    await expect(setCatalogSeoText(tenantId, "category", cat.id, { seoTitleEn: "x".repeat(71) })).rejects.toBeInstanceOf(SeoTextTooLongError);
+    const events = await withTenant(tenantId, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.action, "catalog.product.seo_updated")));
+    expect(events[0].metadata).toMatchObject({ set: ["seoTitleEn", "seoDescriptionEn"] });
+  });
+});

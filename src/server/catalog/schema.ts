@@ -16,6 +16,11 @@ export const categories = pgTable("categories", {
   /** G2: the category's URL segment (`/c/<slug>`), unique per tenant. Set at
    *  creation and kept on rename; '' is replaced by the insert trigger. */
   slug: text("slug").notNull().default(""),
+  /** G2: merchant overrides for search and link previews (optional, per language). */
+  seoTitleEn: text("seo_title_en"),
+  seoTitleAr: text("seo_title_ar"),
+  seoDescriptionEn: text("seo_description_en"),
+  seoDescriptionAr: text("seo_description_ar"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("categories_tenant_slug").on(t.tenantId, t.slug)]);
 
@@ -45,6 +50,11 @@ export const products = pgTable("products", {
   /** G2: the product's URL segment (`/p/<slug>`), unique per tenant. Set at
    *  creation and kept on rename; '' is replaced by the insert trigger. */
   slug: text("slug").notNull().default(""),
+  /** G2: merchant overrides for search and link previews (optional, per language). */
+  seoTitleEn: text("seo_title_en"),
+  seoTitleAr: text("seo_title_ar"),
+  seoDescriptionEn: text("seo_description_en"),
+  seoDescriptionAr: text("seo_description_ar"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("products_tenant_slug").on(t.tenantId, t.slug)]);
 

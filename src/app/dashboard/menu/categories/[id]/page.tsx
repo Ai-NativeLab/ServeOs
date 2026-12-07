@@ -44,7 +44,7 @@ export default async function EditCategoryPage({ params }: { params: Promise<{ i
           <div><SubmitButton>Save changes</SubmitButton></div>
         </form>
       </Card>
-      <div className="mt-6"><SeoCard kind="category" id={id} slug={cat.slug} /></div>
+      <div className="mt-6"><SeoCard kind="category" id={id} slug={cat.slug} text={cat} /></div>
     </>
   );
 }

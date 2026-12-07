@@ -100,7 +100,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
         </form>
       </Card>
 
-      <SeoCard kind="product" id={id} slug={product.slug} />
+      <SeoCard kind="product" id={id} slug={product.slug} text={product} />
 
       {caps.modifiers && (
         <>

@@ -380,6 +380,10 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           isPublished: products.isPublished,
           sortOrder: products.sortOrder,
           slug: products.slug,
+          seoTitleEn: products.seoTitleEn,
+          seoTitleAr: products.seoTitleAr,
+          seoDescriptionEn: products.seoDescriptionEn,
+          seoDescriptionAr: products.seoDescriptionAr,
           createdAt: products.createdAt,
           bpaAvailable: branchProductAvailability.isAvailable,
           bpaPriceOverride: branchProductAvailability.priceOverride,
@@ -420,6 +424,10 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         isPublished: r.isPublished,
         sortOrder: r.sortOrder,
         slug: r.slug,
+        seoTitleEn: r.seoTitleEn,
+        seoTitleAr: r.seoTitleAr,
+        seoDescriptionEn: r.seoDescriptionEn,
+        seoDescriptionAr: r.seoDescriptionAr,
         createdAt: r.createdAt,
       }));
     } else {

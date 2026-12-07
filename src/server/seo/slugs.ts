@@ -125,3 +125,58 @@ export async function productSlugById(tenantId: string, productId: string): Prom
     tx.select({ slug: products.slug }).from(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).limit(1));
   return row?.slug || null;
 }
+
+export const SEO_TITLE_MAX = 70;
+export const SEO_DESCRIPTION_MAX = 160;
+
+export type SeoTextInput = {
+  seoTitleEn?: string | null;
+  seoTitleAr?: string | null;
+  seoDescriptionEn?: string | null;
+  seoDescriptionAr?: string | null;
+};
+
+export class SeoTextTooLongError extends DomainError {
+  readonly code = "seo_text_too_long";
+  constructor() {
+    super("SEO text too long");
+    this.name = "SeoTextTooLongError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? `العنوان حتى ${SEO_TITLE_MAX} حرفاً والوصف حتى ${SEO_DESCRIPTION_MAX} حرفاً`
+      : `Keep the title to ${SEO_TITLE_MAX} characters and the description to ${SEO_DESCRIPTION_MAX}`;
+  }
+}
+
+/** The merchant's optional search/preview overrides; blank clears one. */
+export async function setCatalogSeoText(
+  tenantId: string, kind: CatalogSlugKind, id: string, input: SeoTextInput, audit?: AuditActorInput,
+): Promise<void> {
+  // Control characters and surrounding space go; the text is otherwise the merchant's.
+  // eslint-disable-next-line no-control-regex
+  const clean = (v: string | null | undefined) => (v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() || null;
+  const next = {
+    seoTitleEn: clean(input.seoTitleEn), seoTitleAr: clean(input.seoTitleAr),
+    seoDescriptionEn: clean(input.seoDescriptionEn), seoDescriptionAr: clean(input.seoDescriptionAr),
+  };
+  if ([next.seoTitleEn, next.seoTitleAr].some((v) => v && v.length > SEO_TITLE_MAX)
+    || [next.seoDescriptionEn, next.seoDescriptionAr].some((v) => v && v.length > SEO_DESCRIPTION_MAX)) {
+    throw new SeoTextTooLongError();
+  }
+  const t = table(kind);
+  await withTenant(tenantId, async (tx) => {
+    const [row] = await tx.update(t).set(next).where(and(eq(t.id, id), eq(t.tenantId, tenantId))).returning({ nameEn: t.nameEn });
+    if (!row) throw new InvalidSlugError();
+    await recordAuditEvent(
+      { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() },
+      {
+        action: `catalog.${kind}.seo_updated`, entityType: kind, entityId: id,
+        summary: `Search and sharing text for "${row.nameEn}" saved`,
+        metadata: { set: Object.entries(next).filter(([, v]) => v !== null).map(([k]) => k), roleKey: audit?.roleKey ?? null },
+        actorType: audit?.actorType,
+      },
+      tx,
+    );
+  });
+}
