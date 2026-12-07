@@ -35,8 +35,13 @@ approved review shows on the product.
   5 MB, public bucket `media`, path `<tenant>/product/<uuid>.<ext>`. Product
   images are public product media, unlike payment receipts (private bucket,
   signed reads). The service accepts `http(s)` URLs (the existing field also
-  allows a pasted URL) and root-relative paths on our own site (the demo seed's
-  committed photos); `javascript:`, `data:` and `//host` are refused.
+  allows a pasted URL). Root-relative paths on our own site are accepted only
+  from the demo seed (`createProduct(…, { allowSiteImagePaths: true })`), never
+  from a merchant; one already in a product's gallery is kept when the product
+  form posts it back. The POS resolves every catalog image URL against its
+  server and drops anything that is not http(s). `javascript:`, `data:` and
+  `//host` are refused. Every gallery writer locks the product row first, so
+  concurrent uploads cannot exceed the limit.
 - Service (`src/server/catalog/images.ts`): `listProductImages`,
   `addProductImage`, `removeProductImage`, `reorderProductImages` (full
   ordered id list, must be a permutation), `setPrimaryProductImage`. Each
@@ -76,11 +81,17 @@ approved review shows on the product.
 - History is untouched because the row stays: order lines, reports, stock
   ledger, inventory links and `product_tax_codes` (fiscal documents) all keep
   resolving.
+- A category that still holds products — live or archived — cannot be
+  deleted; when only archived ones are left the refusal says so (restore and
+  move them, or delete them permanently). Blocked rather than reassigned,
+  because restore returns a product to its own category.
 - `listProducts` excludes archived products by default; `listArchivedProducts`
   feeds `/dashboard/menu/archived` (restore, and permanent delete where
   allowed).
 - Plan quota counts **non-archived** products (archive replaces delete, and
-  delete freed quota). Restore re-checks the quota.
+  delete freed quota). `createProduct`, import creation and `restoreProduct`
+  all call one function, `assertCanAddProducts(tenantId, adding)`, so any plan
+  rule added there covers the three paths.
 - **Hard delete decision:** kept, **only for products that were never sold**
   (no `order_items` row on any channel — POS sales are orders too).
   Otherwise `deleteProduct` throws `ProductHasHistoryError` ("archive it
@@ -104,7 +115,9 @@ approved review shows on the product.
   - availability at one branch (available / unavailable; an existing branch
     price override is kept either way).
 - Preview returns before → after per product and an error per product where
-  the change is invalid; **Apply** recomputes server-side (the preview is not
+  the change is invalid; a price change also warns (without blocking) on
+  products with variants or branch price overrides, where the base price is
+  not what shoppers pay; **Apply** recomputes server-side (the preview is not
   trusted), refuses if any product errors, and refuses if the catalog version
   moved since the preview ("the catalog changed, preview again").
 - One transaction; **exactly one audit event per product**
@@ -128,7 +141,8 @@ approved review shows on the product.
   character back off, so an export round-trips.
 - **Import** (`/dashboard/menu/import`): upload a CSV (max **900 KB** — under Next's 1 MB
   server-action body limit the file travels through — and max **2,000 data
-  rows**). Header must contain `sku`, `name_en`, `name_ar`,
+  rows**). Comma- or semicolon-delimited (Excel's "CSV" in Arabic and European
+  settings), detected from the header line. Header must contain `sku`, `name_en`, `name_ar`,
   `price`, `category_en`; unknown columns are an error. Arabic-Indic digits are
   accepted in numbers.
 - Blank cells on an update leave the stored value unchanged (an empty
@@ -138,9 +152,16 @@ approved review shows on the product.
   matches an archived product, or two live products, is a row error.
 - **Validation preview** lists every row with its action (create / update)
   and every error; nothing is written. **Apply** re-parses and re-validates
-  the same file in one transaction and writes **all rows or none**; it refuses
-  if the catalog version moved since the preview. Plan quota is checked for
-  the number of new products.
+  the same file with no lock held, runs the plan entitlement check for the
+  number of new products, then writes **all rows or none** in one short
+  transaction: `lock_timeout` 5 s and `statement_timeout` 30 s, locks taken in
+  one order (the store's advisory lock that `placeOrder` and the audit chain
+  take → `catalog_versions`, refusing if the version moved since the preview →
+  the touched products by id → their variants by id), and writes batched 500
+  rows per statement with one batched audit append. Measured on the local test
+  database: 2,000 creates in ~0.2–0.45 s and 2,000 updates in ~0.25–0.3 s,
+  ~36 statements each. Kept as one transaction (not resumable chunks) because
+  at this size it is short and the merchant keeps all-or-nothing.
 - Categories are matched by English name (case-insensitive); a missing one is
   created (Arabic name from `category_ar`, else the English name).
 - **Variants:** importable only where the vertical has the `variants`
@@ -148,16 +169,31 @@ approved review shows on the product.
   product; new SKUs create variants; variants absent from the file are left
   alone (import never deletes). On a restaurant tenant the variant columns
   must be empty.
-- **Stock:** `track_stock` / `stock` (product without variants) and
-  `variant_stock` are applied through the same path as the dashboard stock
-  box (legacy column + ledger reconciliation) and require the `inventory`
-  capability; blank stock leaves stock unchanged.
+- **Stock is opt-in.** Sales move stock without moving the catalog version,
+  so an old export still carries old figures; importing them would put sold
+  stock back. The stock columns (`track_stock` / `stock` for a product without
+  variants, `variant_stock`) are **ignored** unless the merchant ticks "Update
+  stock from the file" (off by default). With it on, the preview shows current
+  → new stock per row and returns those current figures; the apply re-reads
+  each under the row locks and refuses the whole file ("stock changed since
+  the preview for …") if any moved. Each change is posted to the inventory
+  ledger as an `adjustment` with `ref_type = catalog_import` and the import's
+  id (a sellable with no inventory item yet is linked first). A blank stock
+  cell never changes anything; tracking stops only on an explicit
+  `track_stock=false` (product) or `variant_stock=untracked`. At most **250
+  stock changes** per file: each is a ~20-statement ledger adjustment on the
+  transaction that holds the store's sale lock (2,000 measured 46,000
+  statements, 4.3 s locally).
 - **Not importable:** modifier groups and options (a nested tree with
   selection rules — kept in the product editor), images, unit of measure /
   dimensional pricing, branch availability and price overrides, prescription
   flag, featured flag, sale prices from #209. Each is left unchanged on update.
-- Audit: each created/updated product emits `catalog.product.created` /
-  `catalog.product.updated` with `source: "import"`, plus one
+- New categories are appended after the existing ones (max sort order + 1, in
+  file order).
+- Audit: each created product emits `catalog.product.created`, each product
+  that actually changed emits `catalog.product.updated` with `source:
+  "import"` and `changes: {field: {before, after}}` (unchanged products are
+  neither rewritten nor audited), variants likewise, plus one
   `catalog.import.applied` summary.
 
 ## 5. Reviews and ratings (`src/server/reviews`)
@@ -169,17 +205,26 @@ approved review shows on the product.
 - **Who can review:** the holder of a **completed** order's status link
   (`/order/<token>` — the same proof of purchase the order page already
   relies on; works for guests and account holders alike). One review per
-  order line (`order_item_id` unique), so a product bought twice can be
-  reviewed twice, once per purchase.
+  product per order (`order_id, product_id` unique, and `order_item_id`
+  unique), so two lines of one product in one order are one review, and a
+  product bought in two orders can be reviewed twice.
+- A line **refunded or returned in full** (its refund lines cover its
+  quantity, or the order's payment status is `refunded`) cannot be reviewed,
+  and an existing review of it is left out of the storefront list and the
+  average; the moderation list marks it.
 - Reviewer shown by **first name only** (first word of the order's customer
-  name). Text is plain: tags and control characters are stripped and
+  name), and never a value with an `@`, three or more digits or no letter —
+  shoppers often type a phone number or email as their name. Those show a
+  neutral "A customer" / "عميل". Text is plain: tags and control characters are stripped and
   whitespace collapsed before storing; React escapes on render.
 - **Rate-limited** through the customer rate ledger (kind `review`): 20 per
   client address per hour, 30 per order per day.
 - **Moderation:** every review starts `pending`. `/dashboard/menu/reviews`
   (menu:manage, linked from the catalog tools row) lists by status; approve, hide, reply. Each action audited
   (`review.approved`, `review.hidden`, `review.replied`; submission is
-  `review.submitted` with actor `customer`).
+  `review.submitted` with actor `customer`). Moderation does not bump the
+  catalog version (ratings are read live; a bump would invalidate open
+  bulk-edit and import previews).
 - **Average and count:** computed from approved reviews only;
   `PublishedMenu` products gain `rating: { average, count } | null`, shown on
   the product sheet; the sheet loads the latest 20 approved reviews (with the
@@ -200,9 +245,12 @@ approved review shows on the product.
 - **Limits:** at most 10 open requests per address per store; rate kind
   `back_in_stock`: 10 per address per day, 20 per client address per hour.
   A repeated request for the same product and address is a no-op success.
-- **Sending:** `processBackInStock(tenantId)` finds open requests whose
-  product is published, not archived and in stock (the storefront's own
-  in-stock rule), and in one transaction marks each `notified` and queues one
+- **Sending:** `processBackInStock(tenantId)` starts from the products that
+  have open requests and are published, not archived and in stock (the
+  storefront's own in-stock rule) — so requests for products still sold out
+  can never starve one whose product returned — and in 200-request
+  transactions, until none is due or a 20 s budget is spent, marks each
+  `notified` and queues one
   email in the existing `notification_outbox` (template `back_in_stock`,
   rendered with the email module's layout, which escapes merchant text). The
   outbox worker sends it with the row id as idempotency key, so one request
@@ -215,7 +263,14 @@ approved review shows on the product.
   cancels every open request for that address at this store and records an
   opt-out. Later guest requests for an opted-out address are accepted
   silently and dropped (no oracle); a signed-in verified owner of the address
-  clears the opt-out by subscribing.
+  clears the opt-out by subscribing. Opt-outs are keyed by sha256 over a
+  purpose label, the store id and the address (not the plain sha256 the limit
+  ledger keeps).
+- **Retention:** requests closed (notified or cancelled) more than 30 days ago
+  are deleted on the daily tick (`purgeClosedBackInStockRequests`), with one
+  summary audit event per store.
+- No `List-Unsubscribe` header: the email module's `EmailMessage` has no
+  header support yet.
 - **Merchant demand:** `/dashboard/menu/demand` lists products with open
   request counts and the oldest request date; addresses are not shown.
 
@@ -242,9 +297,6 @@ table is validated — momentary, no scan of the large table. RLS blocks are
 hand-appended per `drizzle/0019_*`.
 
 ## Out of scope
-Retention of closed back-in-stock requests (they hold the shopper's address;
-a purge beside `purgeCustomerSecurityData` is a follow-up);
-
 Storage clean-up of removed images; image upload in bulk; variant-level stock
 alerts; review photos; review voting; editing a submitted review; exporting
 modifiers; XLSX (CSV only); sale prices in bulk edit/import (lives with #209).
