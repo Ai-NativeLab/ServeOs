@@ -149,6 +149,55 @@ describe("editOrder — stock", () => {
     expect(await onHand(f.tenantId, itemId, locationId)).toBe(10);
   });
 
+  it("a recipe line: every ingredient moves with the quantity, and a cancel after edits restores all of it", async () => {
+    const f = await seedOrderingTenant("ed-stock-recipe");
+    const { seedRecipeProduct } = await import("@/server/inventory/test-helpers");
+    const { itemIds, locationId } = await seedRecipeProduct(f.tenantId, {
+      branchId: f.branchId, productId: f.productId,
+      components: [{ nameEn: "Dough", qty: "2", uom: "each", onHand: 20 }, { nameEn: "Cheese", qty: "3", uom: "each", onHand: 30 }],
+    });
+    const [dough, cheese] = itemIds;
+    const levels = async () => [await onHand(f.tenantId, dough, locationId), await onHand(f.tenantId, cheese, locationId)];
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }]);
+    expect(await levels()).toEqual([18, 27]);
+    const line = (await getOrder(f.tenantId, o.orderId)).items[0].id;
+
+    await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 4 }] }, actorOf(f));
+    expect(await levels()).toEqual([12, 18]);
+    await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, actorOf(f));
+    expect(await levels()).toEqual([16, 24]);
+
+    await transitionStatus(f.tenantId, o.orderId, "cancelled", f.userId, "test");
+    expect(await levels()).toEqual([20, 30]);
+  });
+
+  it("a variant line: stock moves on the variant's own item, not the product's", async () => {
+    const f = await seedOrderingTenant("ed-stock-variant", { vertical: "retail" });
+    const { upsertVariant } = await import("@/server/catalog/variants");
+    const large = await upsertVariant(f.tenantId, f.productId, { nameEn: "Large", nameAr: "كبير", price: "120", stockQuantity: 10 });
+    const small = await upsertVariant(f.tenantId, f.productId, { nameEn: "Small", nameAr: "صغير", price: "80", stockQuantity: 10 });
+    const L = await seedFinishedGood(f.tenantId, { branchId: f.branchId, productId: f.productId, variantId: large.id, onHand: 10 });
+    const S = await seedFinishedGood(f.tenantId, { branchId: f.branchId, productId: f.productId, variantId: small.id, onHand: 10 });
+    const levels = async () => [await onHand(f.tenantId, L.itemId, L.locationId), await onHand(f.tenantId, S.itemId, S.locationId)];
+
+    const o = await placeOrder(f.tenantId, {
+      branchId: f.branchId, fulfillmentType: "pickup", customerName: "Amira", customerPhone: "01012345678",
+      lines: [{ productId: f.productId, variantId: large.id, quantity: 2, selectedOptionIds: [] }],
+    });
+    expect(await levels()).toEqual([8, 10]);
+    const line = (await getOrder(f.tenantId, o.orderId)).items[0].id;
+
+    const { order } = await editOrder(f.tenantId, o.orderId, {
+      lines: [{ orderItemId: line, quantity: 3 }],
+      addLines: [{ productId: f.productId, variantId: small.id, quantity: 1, selectedOptionIds: [] }],
+    }, actorOf(f));
+    expect(await levels()).toEqual([7, 9]);
+    expect(order.items.map((i) => [i.variantNameEn, i.quantity, Number(i.lineTotal)]).sort()).toEqual([["Large", 3, 360], ["Small", 1, 80]]);
+
+    await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 0 }] }, actorOf(f));
+    expect(await levels()).toEqual([10, 9]);
+  });
+
   it("uses the web order's own out-of-stock rule: a sold-out product cannot be added, even where the till may sell negative", async () => {
     // A restaurant: allowNegativeStock defaults to true, which is a TILL policy.
     // Web and WhatsApp checkout refuse a sold-out product regardless — so must an edit of such an order.
