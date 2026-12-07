@@ -10,7 +10,7 @@ import {
 } from "./_offline/offline-auth";
 import { EMPTY_TILL_STATE, reduce, type TillState } from "./_offline/reducer";
 import { createApiClient, type PosApi } from "./_offline/api";
-import { FISCAL_ENABLED_KEY, SyncEngine, type SyncStatus } from "./_offline/sync";
+import { FISCAL_ENABLED_KEY, PROMOTIONS_KEY, SyncEngine, type CachedPromotions, type SyncStatus } from "./_offline/sync";
 import { TenantSignal, type RealtimeEvent, type TenantEventType } from "./_offline/realtime";
 import { createRealtimeTransport } from "./_offline/realtime-transport";
 import {
@@ -170,6 +170,12 @@ export type SaleBuyer = {
   };
 };
 
+/** What the cart renders from: the cached menu, pricing, and (#225) the
+ *  promotion rules with the timezone their windows are judged in. */
+export type MenuForTill = {
+  json: string; pricing: CheckoutPricing; syncedAt: string; promotions: unknown[]; timeZone: string | null;
+};
+
 export type RecordSaleInput = {
   lines: SaleLine[];
   orderDiscountAmount?: number;
@@ -182,6 +188,13 @@ export type RecordSaleInput = {
    *  e-receipt. Absent on every ordinary sale, and its absence leaves the
    *  appended event byte-identical to what it was before B2B capture existed. */
   buyer?: SaleBuyer;
+  /** The coupon the cashier applied and the promotions the till's shared
+   *  evaluator applied, per line (#225). They ride the event so an offline
+   *  sale replays exactly as rung; absent ⇒ the event is byte-identical to a
+   *  sale before promotions existed. Opaque here — the renderer builds them
+   *  with `@shared/promotions`. */
+  couponCode?: string;
+  appliedPromotions?: unknown[];
 };
 export type SaleReceipt = {
   orderId: string;
@@ -756,7 +769,7 @@ export class PosMain {
    * refresh runs behind it. Only a cold cache (a device that has never pulled)
    * has to wait for the network, because there is genuinely nothing to show.
    */
-  async getMenu(): Promise<{ json: string; pricing: CheckoutPricing; syncedAt: string } | null> {
+  async getMenu(): Promise<MenuForTill | null> {
     if (!this.device) return null;
     const cached = this.cachedCatalog();
     if (cached) {
@@ -764,7 +777,7 @@ export class PosMain {
       // next cold read — but revocation must not block a till that already has
       // a menu to sell from, which is the whole point of the cache.
       void this.engine.pull().catch(() => { /* the cached menu stands */ });
-      return { json: cached.json, pricing: cached.pricing, syncedAt: cached.syncedAt };
+      return { json: cached.json, pricing: cached.pricing, syncedAt: cached.syncedAt, ...this.cachedPromotions() };
     }
     try {
       await this.engine.pull();
@@ -782,7 +795,7 @@ export class PosMain {
       throw new Error("The menu has not synced to this till yet");
     }
     const fresh = this.cachedCatalog();
-    return fresh ? { json: fresh.json, pricing: fresh.pricing, syncedAt: fresh.syncedAt } : null;
+    return fresh ? { json: fresh.json, pricing: fresh.pricing, syncedAt: fresh.syncedAt, ...this.cachedPromotions() } : null;
   }
 
   /**
@@ -940,6 +953,10 @@ export class PosMain {
       // it was before this field existed (the queue hashes and replays these
       // objects; an extra `"buyer": undefined` is not the same JSON).
       ...(input.buyer ? { buyer: input.buyer } : {}),
+      // Spread-omitted for the same reason as `buyer`: a sale with no
+      // promotion keeps its exact pre-#225 payload.
+      ...(input.couponCode ? { couponCode: input.couponCode } : {}),
+      ...(input.appliedPromotions && input.appliedPromotions.length > 0 ? { appliedPromotions: input.appliedPromotions } : {}),
       // Wire contract rule 1: name the drawer on EVERY sale, card-only
       // included — a sale that replays after its shift closed would otherwise
       // drop out of that shift's Z-report entirely.
@@ -1087,6 +1104,13 @@ export class PosMain {
    * till): every fiscal affordance — the B2B buyer section, the "fetching
    * fiscal code" line — stays hidden rather than guessing "on".
    */
+  /** The promotion rules cached with the menu (#225); none until a pull
+   *  from a server that sends them. */
+  private cachedPromotions(): { promotions: unknown[]; timeZone: string | null } {
+    const cached = this.store.getState<CachedPromotions>(PROMOTIONS_KEY);
+    return { promotions: cached?.rules ?? [], timeZone: cached?.timeZone ?? null };
+  }
+
   fiscalEnabled(): boolean {
     if (!this.device) return false;
     return this.store.getState<boolean>(FISCAL_ENABLED_KEY) === true;

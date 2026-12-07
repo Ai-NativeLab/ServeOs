@@ -20,6 +20,7 @@ import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/f
 // TYPE-ONLY, so nothing from the fiscal schema module is added to the sale
 // path's runtime graph — the buyer is carried verbatim and never parsed here.
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
+import type { AppliedPromotion } from "@/lib/promotions";
 
 export const REASON_CODES = [
   "staff_meal", "comp_service", "promo", "manager_discretion",
@@ -56,7 +57,10 @@ export type RecordSaleInput = {
   /** Till-wins replay (offline-sync design doc). Forwarded verbatim into
    *  placeOrder's own `replay` input — see PlaceOrderInput.replay for what
    *  it does to line validation, `now`, and the TOTAL_MISMATCH check. */
-  replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number; appliedPromotions?: AppliedPromotion[] };
+  /** A coupon the cashier applied (#225). Live sales: evaluated by placeOrder.
+   *  Replay: the till's `replay.appliedPromotions` decide; this is informational. */
+  couponCode?: string;
   /**
    * Replay-only substitute for a live grant token: a live cashier/grant token
    * cannot exist after the outage that produced this event, so a synced
@@ -280,6 +284,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     orderDiscountAmount: input.orderDiscountAmount,
     orderDiscountReason: input.orderDiscountReason,
     expectedTotal: input.expectedTotal,
+    ...(input.couponCode ? { couponCode: input.couponCode } : {}),
     audit: { fingerprint: ctx.fingerprint, actorUserId: ctx.cashierUserId, actorType: "user" },
     replay: input.replay,
     onPlaced: async (tx, placed) => {

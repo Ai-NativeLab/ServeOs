@@ -1,4 +1,6 @@
-import { computeCartTotals, type CartTotals, type CheckoutPricing } from "@shared/order-totals";
+import { computeCartTotals, computeCheckoutTotals, type CartTotals, type CheckoutPricing } from "@shared/order-totals";
+import type { PromotionEvaluation } from "@shared/promotions";
+import type { PromotionRule } from "@shared/promotion-rules";
 
 export type CartLine = {
   productId: string;
@@ -42,4 +44,44 @@ export function discountLine(lines: CartLine[], index: number, amount: number, r
 /** The ONLY total the POS may display. Delegates to the shared money math. */
 export function cartTotals(pricing: CheckoutPricing, lines: CartLine[], orderDiscountAmount = 0): CartTotals {
   return computeCartTotals(pricing, lines, orderDiscountAmount);
+}
+
+// ── Promotions at the till (#225) ─────────────────────────────────────────
+// The till runs the SAME evaluator the server does (`@shared/order-totals`
+// → `@shared/promotions`) against the rules cached with the menu, so an
+// offline sale and its later replay agree on every line.
+
+export type TillPromotions = {
+  rules: PromotionRule[];
+  timeZone: string;
+  couponCode: string | null;
+  now: Date;
+};
+
+export type TillTotals = CartTotals & { promotions: PromotionEvaluation | null };
+
+/**
+ * The cart's totals with promotions applied. With no cached rules and no
+ * coupon this is exactly `cartTotals` — a tenant without promotions sees the
+ * till it always had. `discountAmount` keeps its meaning (everything taken
+ * off), now including promotion amounts.
+ */
+export function tillTotals(
+  pricing: CheckoutPricing, lines: CartLine[], orderDiscountAmount: number, promo: TillPromotions,
+): TillTotals {
+  if (promo.rules.length === 0) return { ...cartTotals(pricing, lines, orderDiscountAmount), promotions: null };
+  const t = computeCheckoutTotals({
+    pricing,
+    lines: lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, discountAmount: l.discountAmount })),
+    rules: promo.rules,
+    // Rules arrive already narrowed to this device's branch (catalog route).
+    context: { now: promo.now, timeZone: promo.timeZone, channel: "pos", branchId: "", deliveryFee: 0, couponCode: promo.couponCode },
+    orderDiscountAmount,
+  });
+  const manualLineDiscounts = lines.reduce(
+    (s, l) => s + Math.min(Math.max(0, l.discountAmount ?? 0), Math.round(l.unitPrice * l.quantity * 100) / 100), 0,
+  );
+  const discountAmount = Math.round((manualLineDiscounts + t.orderDiscountAmount + t.promotions.discountTotal) * 100) / 100;
+  const { subtotal, serviceChargeAmount, vatRate, vatAmount, vatIncludedInPrices, deliveryFee, total } = t;
+  return { subtotal, serviceChargeAmount, vatRate, vatAmount, vatIncludedInPrices, deliveryFee, total, discountAmount, promotions: t.promotions };
 }

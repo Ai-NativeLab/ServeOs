@@ -299,3 +299,32 @@ export function liveFreeDeliveryThreshold(rules: PromotionRule[], ctx: RuleConte
     .map((r) => Number(r.minSubtotal));
   return live.length > 0 ? Math.min(...live) : null;
 }
+
+const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/**
+ * A replayed sale's `appliedPromotions`, shape-checked without ever refusing
+ * the sale (the iron rule: the customer has paid). An entry that cannot be
+ * read is dropped — the sale then records less discount than the till gave,
+ * which `promotion.replay_drift` and the till-vs-server total make visible.
+ */
+export function sanitizeAppliedPromotions(raw: unknown, lineCount: number): AppliedPromotion[] {
+  if (!Array.isArray(raw)) return [];
+  const types: PromotionType[] = ["percentage", "fixed", "free_delivery", "buy_x_get_y"];
+  return raw.flatMap((r): AppliedPromotion[] => {
+    const p = (r ?? {}) as Record<string, unknown>;
+    if (typeof p.promotionId !== "string" || !types.includes(p.type as PromotionType)) return [];
+    if (!Array.isArray(p.lineAmounts) || p.lineAmounts.length !== lineCount || !p.lineAmounts.every(isFiniteNum)) return [];
+    const lineAmounts = (p.lineAmounts as number[]).map((a) => Math.max(0, a));
+    return [{
+      promotionId: p.promotionId,
+      code: typeof p.code === "string" ? p.code : null,
+      nameEn: typeof p.nameEn === "string" ? p.nameEn : "",
+      nameAr: typeof p.nameAr === "string" ? p.nameAr : "",
+      type: p.type as PromotionType,
+      lineAmounts,
+      lineDiscount: lineAmounts.reduce((s, a) => s + a, 0),
+      deliveryDiscount: isFiniteNum(p.deliveryDiscount) ? Math.max(0, p.deliveryDiscount) : 0,
+    }];
+  });
+}

@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  CheckoutPricing,
+  MenuForTill,
   RecordSaleInput,
   SaleReceipt,
   HeldTicket,
@@ -62,7 +62,7 @@ export interface PosBridge {
   branchName(): Promise<string>;
   pair(code: string): Promise<{ branchName: string }>;
   login(slug: string, email: string, password: string, branchId?: string): Promise<PosLoginResult>;
-  getMenu(): Promise<{ json: string; pricing: CheckoutPricing; syncedAt: string } | null>;
+  getMenu(): Promise<MenuForTill | null>;
   getOrders(): Promise<OrderSummary[]>;
   advanceOrder(orderId: string, toStatus: string): Promise<AdvanceOrderResult>;
   listSales(search?: SalesSearch): Promise<SalesRow[]>;

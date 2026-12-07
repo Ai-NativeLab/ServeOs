@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { sanitizeAppliedPromotions } from "@/lib/promotions";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { users } from "@/server/auth/schema";
@@ -282,6 +283,13 @@ type SaleRecordedPayload = {
    * visible `failed` row instead.
    */
   buyer?: EtaSubmissionBuyer;
+  /**
+   * The promotions the till applied (#225), per line — authoritative on
+   * replay. Shape-checked by `sanitizeAppliedPromotions`, which drops what it
+   * cannot read rather than refusing the sale (same iron rule as `buyer`).
+   */
+  appliedPromotions?: unknown;
+  couponCode?: string;
 };
 
 function asSaleRecordedPayload(payload: Record<string, unknown>): SaleRecordedPayload {
@@ -329,7 +337,10 @@ async function handleSaleRecorded(
     shiftId: p.shiftId,
     // Verbatim. A B2B sale rung offline is still a B2B sale when it replays.
     buyer: p.buyer,
-    replay: { occurredAt: receipt.occurredAt, lineSnapshots: p.lineSnapshots, catalogVersion: p.catalogVersion },
+    replay: {
+      occurredAt: receipt.occurredAt, lineSnapshots: p.lineSnapshots, catalogVersion: p.catalogVersion,
+      appliedPromotions: sanitizeAppliedPromotions(p.appliedPromotions, p.lines.length),
+    },
     authorizedByUserId: e.authorizedByUserId,
     syncReceipt: receipt,
   });
