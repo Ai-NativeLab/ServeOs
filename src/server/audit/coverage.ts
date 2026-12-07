@@ -126,6 +126,7 @@ export const AUDITED_SERVICE_FILES = [
   // merchant action, the follow-up, the recovery and the purge emit.
   "src/server/missed-orders/capture.ts",
   "src/server/missed-orders/service.ts",
+  "src/server/missed-orders/follow-up.ts",
 
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",

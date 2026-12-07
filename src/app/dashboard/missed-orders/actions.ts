@@ -2,7 +2,9 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireCustomersPermission } from "../customers-permission";
-import { convertMissedOrder, dismissMissedOrder } from "@/server/missed-orders";
+import { convertMissedOrder, dismissMissedOrder, createRestoreLinkToken } from "@/server/missed-orders";
+import { getTenantById } from "@/server/tenancy";
+import { buildTenantUrl } from "@/lib/urls";
 import { actionAudit } from "@/server/audit/action-context";
 import { DomainError } from "@/shared/errors";
 
@@ -45,4 +47,17 @@ export async function dismissMissedOrderAction(id: string): Promise<void | { err
   }
   revalidatePath(LIST);
   redirect(LIST);
+}
+
+/** A link that refills the shopper's cart on the storefront, to send by hand. */
+export async function restoreLinkAction(id: string): Promise<{ url: string } | { error: string }> {
+  const ctx = await requireCustomersPermission();
+  try {
+    const token = await createRestoreLinkToken(ctx.tenantId, id, await actionAudit(ctx));
+    const tenant = await getTenantById(ctx.tenantId);
+    return { url: buildTenantUrl(tenant?.slug ?? "", `/checkout/restore?t=${encodeURIComponent(token)}`) };
+  } catch (e) {
+    if (e instanceof DomainError) return { error: e.messageFor("en") };
+    throw e;
+  }
 }

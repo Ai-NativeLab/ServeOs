@@ -12,7 +12,8 @@ import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton"
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { convertMissedOrderAction, dismissMissedOrderAction } from "../actions";
+import { convertMissedOrderAction, dismissMissedOrderAction, restoreLinkAction } from "../actions";
+import { RestoreLinkButton } from "./RestoreLinkButton";
 
 const selectCls = "h-9 rounded-md border border-input bg-transparent px-3 text-sm";
 
@@ -99,6 +100,7 @@ export default async function MissedOrderPage({ params }: { params: Promise<{ id
 
       {actionable && (
         <div className="flex flex-wrap gap-3">
+          <RestoreLinkButton action={restoreLinkAction.bind(null, m.id)} />
           <ConfirmActionButton
             action={dismissMissedOrderAction.bind(null, m.id)}
             label="Dismiss"

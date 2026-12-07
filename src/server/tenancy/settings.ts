@@ -236,3 +236,16 @@ export async function getAllowNegativeStock(tenantId: string): Promise<boolean> 
 export async function setAllowNegativeStock(tenantId: string, value: boolean | null): Promise<void> {
   await patchTenantSettings(tenantId, { allowNegativeStock: value ?? undefined });
 }
+
+/** Missed-order follow-up delay (G5, #228): 0–1440 minutes, default 30. Audited. */
+export async function setMissedOrderFollowUpMinutes(tenantId: string, minutes: number, audit?: AuditActorInput): Promise<void> {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) throw new RangeError("The follow-up delay must be 0 to 1440 minutes");
+  await withTenant(tenantId, async (tx) => {
+    await applySettingsPatch(tx, tenantId, { missedOrderFollowUpMinutes: minutes });
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "settings.missed_order_follow_up_changed", entityType: "settings", entityId: "missed_orders",
+      summary: `Missed-order follow-up delay set to ${minutes} minutes`,
+      metadata: { minutes, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+  });
+}

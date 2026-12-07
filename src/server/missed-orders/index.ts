@@ -8,7 +8,9 @@ export {
   type CaptureMissedOrderInput, type CaptureMissedOrderResult,
 } from "./capture";
 export {
-  listMissedOrders, getMissedOrder, dismissMissedOrder, convertMissedOrder, MISSED_PAGE_SIZE,
+  listMissedOrders, getMissedOrder, dismissMissedOrder, convertMissedOrder, createRestoreLinkToken, findByRestoreToken,
+  MISSED_PAGE_SIZE,
   type ListMissedOrdersOpts, type ConvertMissedOrderInput,
 } from "./service";
+export { drainMissedOrderFollowUps, notConnectedSender, type FollowUpSender, type FollowUpAvailability } from "./follow-up";
 export { MissedOrderNotFoundError, MissedOrderStateError } from "./errors";

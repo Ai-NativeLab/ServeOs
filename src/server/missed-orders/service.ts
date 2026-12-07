@@ -1,13 +1,16 @@
-import { and, count, desc, eq, gte, ilike, inArray, lt, or, type SQL } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, count, desc, eq, gte, ilike, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { placeOrder, type PlaceOrderResult } from "@/server/ordering/service";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { phoneSearchFragments } from "@/lib/phone";
 import { missedOrders, type MissedOrder, type MissedOrderReason, type MissedOrderStatus } from "./schema";
+import { hashRestoreToken } from "./capture";
 import { MissedOrderNotFoundError, MissedOrderStateError } from "./errors";
 
 export const MISSED_PAGE_SIZE = 50;
+const RESTORE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function auditCtx(tenantId: string, branchId: string | null, audit?: AuditActorInput) {
   return { tenantId, branchId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
@@ -121,3 +124,33 @@ export async function convertMissedOrder(
   });
 }
 
+/**
+ * A link that refills this cart on the storefront (spec §5) — for the
+ * follow-up message, and for the merchant to send by hand. Valid 7 days,
+ * reusable until the record is converted; only its hash is stored. Audited.
+ */
+export async function createRestoreLinkToken(tenantId: string, id: string, audit?: AuditActorInput, now = new Date()): Promise<string> {
+  const token = randomBytes(24).toString("base64url");
+  await withTenant(tenantId, async (tx) => {
+    const [row] = await tx.update(missedOrders)
+      .set({ restoreTokenHash: hashRestoreToken(token), restoreExpiresAt: new Date(now.getTime() + RESTORE_TTL_MS), updatedAt: now })
+      .where(and(eq(missedOrders.id, id), inArray(missedOrders.status, ACTIONABLE)))
+      .returning({ branchId: missedOrders.branchId });
+    if (!row) throw new MissedOrderStateError();
+    await recordAuditEvent(auditCtx(tenantId, row.branchId, audit), {
+      action: "missed_order.restore_link_created", entityType: "missed_order", entityId: id,
+      summary: "Cart restore link created", metadata: { roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType ?? "system",
+    }, tx);
+  });
+  return token;
+}
+
+/** What the restore page needs; null when the token is unknown, expired or already used. */
+export async function findByRestoreToken(tenantId: string, token: string, now = new Date()): Promise<MissedOrder | null> {
+  const [row] = await withTenant(tenantId, (tx) => tx.select().from(missedOrders).where(and(
+    eq(missedOrders.restoreTokenHash, hashRestoreToken(token)),
+    inArray(missedOrders.status, ACTIONABLE),
+    sql`${missedOrders.restoreExpiresAt} > ${now}`,
+  )).limit(1));
+  return row ?? null;
+}
