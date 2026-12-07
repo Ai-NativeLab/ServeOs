@@ -130,6 +130,16 @@ NEXT_PUBLIC_SUPABASE_URL=https://<ref>.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=<anon key>
 ```
 
+**Missed-order capture key (production: required).** The checkout signs a
+short-lived token per page view; the missed-order capture endpoint accepts
+nothing without it. Locally a fixed development key is used when neither of
+these is set; in production set the first (or rely on `SUPABASE_JWT_SECRET`,
+from which a separate key is derived) or nothing is captured:
+
+```
+CHECKOUT_TOKEN_SECRET=<random 32+ byte secret>
+```
+
 ### 6. Run migrations (both databases)
 
 ```bash

@@ -26,11 +26,13 @@ Module `src/server/missed-orders` (barrel `index.ts`), tenant table `missed_orde
 | `whatsapp_consent` | The shopper ticked the WhatsApp box at checkout (§5). |
 | `converted_order_id` | The order it became (`ON DELETE SET NULL`). |
 | `follow_up_due_at`, `followed_up_at`, `follow_up_skip_reason` | §5. |
-| `restore_token_hash` | sha256 of the cart-restore link's token (§5). |
+| `session_id`, `consent_session_id`, `customer_id` | The checkout session (from the signed checkout token), the session whose own tick gave consent, and a signed-in shopper (from their cookie). §8. |
+| — | Cart links live in `missed_order_restore_links` (one row per link, sha256 of the token). §8. |
 
-**One open record per store, phone and day:** a partial unique index on
-`(tenant_id, phone_key, capture_day) WHERE status = 'open'`. A later capture the
-same day updates that record (latest cart, values and reason) instead of adding one.
+**One open record per store, phone, day and checkout session** (review fix, §8): a
+partial unique index on `(tenant_id, phone_key, capture_day, session_id) WHERE status
+= 'open'`. A later capture from the same session updates that record (latest cart,
+values and reason); a capture from another session never touches it.
 
 ## 2. Capture (decided)
 
@@ -53,16 +55,18 @@ Where it is called:
    after the shopper stops typing (debounced) and on `pagehide` (`sendBeacon`), reason
    `abandoned`. At most one beacon per 20 s per page.
 
-**A completed checkout is not a missed order.** Every capture carries the page's
-client session id (a random id made when the checkout mounts); when the order is
-placed, `/api/orders` deletes the open record with that session id. A record created
-by an earlier, separate visit stays (the shopper did abandon then).
+**A completed checkout is not a missed order.** When the order is placed,
+`/api/orders` deletes every open record of that store for the order's phone on that
+store-local day (any session) and this checkout session's own records; a capture for
+a phone that already ordered that day is skipped (review fix, §8).
 
 **Recovered** means converted from the dashboard, or placed through the restore link
 (§5): the record becomes `converted` with the order id.
 
-**Disclosure:** the checkout says, in both languages, under the phone field: "The
-details you enter may be used to help you complete this order." (`checkout.missedNotice`).
+**Disclosure:** the checkout says, in both languages, directly under the phone field
+and before anything is typed: "Details you enter here may be kept for up to 30 days
+even if you don't place the order, and the store may contact you about it."
+(`checkout.missedNotice`; review fix, §8).
 
 ## 3. Dashboard
 
@@ -121,8 +125,9 @@ outside the 24-hour window needs one) and no opt-out table. So:
   template and opt-out records; nothing else changes.
 - The restore link `/checkout/restore?t=…` (on the store's host) works today: a random
   token (only its sha256 stored) valid 7 days and reusable until the record is converted;
-  it refills the cart and the saved details, and the order placed from it marks the
-  record `converted` on the order's own transaction.
+  a new link does not invalidate an earlier one. It opens the checkout with the cart and
+  details rendered by the server (nothing written to that browser's storage), and the
+  order placed from it marks the record `converted` on the order's own transaction.
 
 The worker tick is daily on this base (Vercel Hobby); the delay is a minimum, not a
 promise. Stated, not worked around.
@@ -140,3 +145,89 @@ order, and the funnel counts them.
 - Capturing WhatsApp chat or POS baskets.
 - Re-applying a shopper's coupon on conversion.
 - A nav entry (role lists pinned by tests); funnel on the Analytics page.
+
+## 8. Review fixes (2026-12-07) — defaults for the owner to confirm
+
+The first review found that a stranger could fill a store's list, overwrite a
+shopper's record, and leave shoppers who did order listed as missed. What changed,
+and the defaults chosen (each marked **default — confirm**):
+
+### Capture is bound to the store's own checkout page
+
+- **Checkout token.** Each server-rendered checkout page carries a short-lived
+  signed token (`src/server/missed-orders/checkout-token.ts`): HMAC-SHA256 over
+  store id, a server-made session id and the issue time; valid **12 hours**
+  (**default — confirm**). Every capture (`/api/missed-orders` and the refusal
+  capture inside `/api/orders`) requires it; the session id comes from the token,
+  never from the body. Key: `CHECKOUT_TOKEN_SECRET`, else derived from
+  `SUPABASE_JWT_SECRET`; in production with neither, nothing is captured
+  (**owner action: set `CHECKOUT_TOKEN_SECRET` in Vercel**).
+- `/api/missed-orders` requires a same-site `Origin`, takes the store from the
+  host (`x-tenant-slug` from the proxy, never the body) and reads at most
+  **16 KB** of body (**default — confirm**).
+- **Cart from the catalogue.** Only product id, variant id, quantity and option
+  ids are read; names and the unit price are the catalogue's (published product,
+  live variant, option deltas). Unknown ids are dropped; at most **30 lines** and
+  **20 option ids** per line (**default — confirm**).
+- **Limits.** Per client address **30 an hour in one store and 60 an hour across
+  all stores** (a platform ledger, `platform_rate_events`, hashes only); per phone
+  20 a day; per store 2,000 a day — and past the store cap, an address that has
+  not captured in that store today is still accepted, so a flood from a few
+  addresses cannot crowd out real shoppers (**defaults — confirm**).
+
+### One record per checkout session
+
+- The open-record key is now store + phone + day + **checkout session**. A capture
+  from another session never touches an existing record; it gets its own (still
+  limited per phone and per address).
+- WhatsApp consent is recorded only from that session's own tick
+  (`consent_session_id` = the session that entered the phone), never merged in.
+- `FollowUpSender.send` takes a `FollowUpPermit` only `grantFollowUpPermit` can
+  issue, and it issues one only when: consent was given in the session that
+  entered the phone, the sender reports no opt-out, and the number has had **no
+  follow-up from any store in the last 24 hours** (platform-wide ledger, recorded
+  before the send).
+
+### Shoppers who ordered are not missed
+
+- Placing an order deletes every open record of that store for the order's
+  normalised phone on that store-local day (any session), on the order's own
+  transaction (in a savepoint: a failure never costs the order).
+- A capture for a phone that already has an order in that store that day is
+  skipped; both sides take the same per-store, per-phone lock, so a capture racing
+  the placement either lands first (and is deleted) or sees the order (and is
+  skipped).
+- The checkout stops its 20-second timer and its page-leave beacon the moment
+  submit starts.
+
+### Field rules at capture and conversion
+
+Captured answers go through `sanitizeCapturedAnswers` (`src/lib/checkout-fields.ts`)
+against the store's **current** registry, at capture and again at conversion:
+switched-off fields, duplicates and over-length or malformed values are dropped,
+labels are the current ones, notes are kept only while the notes field is on.
+
+### Privacy (**defaults — confirm**)
+
+- **Notice** under the phone field, shown before the shopper types: "Details you
+  enter may be kept for up to 30 days even if you don't place the order, and the
+  store may contact you about it." (Arabic beside it.)
+- **After conversion** the record keeps only its status, the order link, dates,
+  branch and reason; name, phone, cart, form values and source are deleted. The
+  funnel only needs status and dates.
+- **Sensitive reads.** Opening the list writes `missed_order.list_viewed` (page,
+  rows shown, whether a search ran — never the search text); opening a record
+  writes `missed_order.viewed`, as the customer directory does.
+
+### Conversion and the cart link
+
+- Conversion keeps the shopper's payment method when it is still enabled and
+  (for a transfer) a reference was captured, else cash; and the signed-in
+  customer (resolved from the shopper's session cookie at capture, never the body)
+  when that account is still active.
+- Cart links live in `missed_order_restore_links`: a new link no longer replaces
+  an earlier one; each stays valid until it expires (7 days) or the record is
+  converted.
+- Opening a link renders the checkout prefilled from the server; nothing is
+  written to that browser's storage (not the cart, not the details), and an order
+  placed from it does not save the details on that device.
