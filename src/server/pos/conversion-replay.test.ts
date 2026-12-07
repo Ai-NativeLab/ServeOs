@@ -143,6 +143,57 @@ describe("offline replay of a bundle", () => {
     expect(order.subtotal).toBe("105.00");
     expect(await auditActions(s.tenantId)).toContain("pos.replay.price_drift");
   });
+
+  /** Sum of the recorded component line totals, in piastres. */
+  const linesCents = (items: { lineTotal: string }[]) => items.reduce((sum, i) => sum + Math.round(Number(i.lineTotal) * 100), 0);
+
+  it("parts cut below the till's bundle price while offline: the order books what the drawer holds (110), not the parts (70)", async () => {
+    const s = await seedBundle();
+    // The till sold the Meal at 110 (parts 100 + 20); offline the merchant
+    // cut the parts to 50 + 20.
+    await updateProduct(s.tenantId, s.productId, { basePrice: "50" });
+    const { res, till } = await replayBundleSale(s, { tillPrice: 110 });
+    expect(res.status).toBe("applied");
+    expect(till.total).toBe(125.4);
+    const [row] = await withTenant(s.tenantId, (tx) => tx.select().from(orders));
+    expect(row.subtotal).toBe("110.00");
+    expect(Number(row.total)).toBe(125.4);
+    const o = await getOrder(s.tenantId, row.id);
+    expect(linesCents(o.items)).toBe(11_000);
+    expect(o.items.every((i) => Number(i.discountAmount) >= 0)).toBe(true);
+    // Every component still reads gross − discount = net, so refunds and the ETA agree.
+    for (const i of o.items) {
+      expect(Math.round(Number(i.unitBasePrice) * i.quantity * 100) - Math.round(Number(i.discountAmount) * 100)).toBe(Math.round(Number(i.lineTotal) * 100));
+    }
+    const payments = await withTenant(s.tenantId, (tx) => tx.select().from(orderPayments).where(eq(orderPayments.orderId, o.id)));
+    const doc = buildReceipt({
+      order: o, items: o.items, taxCodes: [taxCode(s.tenantId, s.productId), taxCode(s.tenantId, s.colaId)], payments,
+      previousUuid: "c".repeat(64), deviceSerial: "POS-001",
+    });
+    expect(doc.total).toBe(o.total);
+    expect(() => toWireReceipt(doc, wireCtx)).not.toThrow();
+    // The drift is audited, with the bundle line's till and live prices.
+    const [drift] = (await withTenant(s.tenantId, (tx) => tx.select().from(auditEvents)))
+      .filter((e) => e.action === "pos.replay.price_drift");
+    expect(drift).toBeDefined();
+    expect((drift.metadata as { driftedLines?: unknown[] }).driftedLines).toEqual([
+      { lineIndex: 0, productId: s.mealId, tillUnitPrice: 110, liveUnitPrice: 70 },
+    ]);
+  });
+
+  it("a till price below the live parts but above the live bundle price: booked at the till's price, the rest a bundle discount", async () => {
+    const s = await seedBundle();
+    // Offline the bundle itself was cut to 90; the parts still cost 120.
+    await updateProduct(s.tenantId, s.mealId, { basePrice: "90" });
+    const { res } = await replayBundleSale(s, { tillPrice: 110 });
+    expect(res.status).toBe("applied");
+    const [row] = await withTenant(s.tenantId, (tx) => tx.select().from(orders));
+    expect(row.subtotal).toBe("110.00");
+    const o = await getOrder(s.tenantId, row.id);
+    expect(linesCents(o.items)).toBe(11_000);
+    expect(o.items.map((i) => [i.unitBasePrice, i.discountAmount])).toEqual([["100", "8.33"], ["20", "1.67"]]);
+    expect(await auditActions(s.tenantId)).toContain("pos.replay.price_drift");
+  });
 });
 
 const taxCode = (tenantId: string, productId: string): ProductTaxCode => ({

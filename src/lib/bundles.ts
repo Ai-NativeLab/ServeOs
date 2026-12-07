@@ -31,6 +31,9 @@ export type BundleAllocation = {
   manualDiscount: number[];
   /** Per component: gross − both discounts. Σ = what the bundle line costs. */
   lineTotals: number[];
+  /** Per component: the unit price recorded (its live price, unless a till
+   *  price above the parts had to be carried — see `tillWins`). */
+  unitPrices: number[];
   effectiveUnitPrice: number;
 };
 
@@ -39,14 +42,33 @@ export type BundleAllocation = {
  * one bundle (the product's price at the branch, or the till's snapshot on a
  * replay); `manualDiscount` a POS line discount on the bundle line, taken off
  * after the bundle price and allocated over what each component has left.
+ *
+ * `tillWins` (replay of a till sale whose price drifted): the till's price is
+ * what the drawer holds, so it is booked as it is — never capped at the
+ * parts. When it is above what the parts cost now, each component's unit
+ * price is raised to carry its share (shares by gross, rounded up to a whole
+ * piastre per unit; the rounding comes back as a small bundle discount), so
+ * every component still reads unit × quantity − discount = net.
  */
 export function allocateBundleLine(
   parts: BundlePart[], bundleQuantity: number, bundlePrice: number, manualDiscount: number,
+  opts: { tillWins?: boolean } = {},
 ): BundleAllocation {
-  const gross = parts.map((p) => toCents(p.unitPrice) * p.quantity * bundleQuantity);
-  const grossTotal = gross.reduce((s, c) => s + c, 0);
-  const effective = toCents(effectiveBundlePrice(bundlePrice, parts));
-  const bundleOff = allocateCents(Math.max(0, grossTotal - effective * bundleQuantity), gross);
+  let units = parts.map((p) => toCents(p.unitPrice));
+  const partsPerBundle = units.reduce((s, u, k) => s + u * parts[k].quantity, 0);
+  const effective = opts.tillWins ? toCents(bundlePrice) : toCents(effectiveBundlePrice(bundlePrice, parts));
+  let bundleOff: number[];
+  if (effective > partsPerBundle) {
+    // Only reachable when the till wins: carry the till's price on the parts.
+    const weights = partsPerBundle > 0 ? units.map((u, k) => u * parts[k].quantity) : parts.map((p) => p.quantity);
+    const share = allocateCents(effective, weights);
+    units = share.map((s, k) => Math.ceil(s / parts[k].quantity));
+    bundleOff = share.map((s, k) => (units[k] * parts[k].quantity - s) * bundleQuantity);
+  } else {
+    const gross = units.map((u, k) => u * parts[k].quantity * bundleQuantity);
+    bundleOff = allocateCents(Math.max(0, partsPerBundle * bundleQuantity - effective * bundleQuantity), gross);
+  }
+  const gross = units.map((u, k) => u * parts[k].quantity * bundleQuantity);
   const left = gross.map((g, i) => g - bundleOff[i]);
   const leftTotal = left.reduce((s, c) => s + c, 0);
   const manualOff = allocateCents(Math.min(Math.max(0, toCents(manualDiscount)), leftTotal), left);
@@ -55,6 +77,7 @@ export function allocateBundleLine(
     bundleDiscount: bundleOff.map(fromCents),
     manualDiscount: manualOff.map(fromCents),
     lineTotals: left.map((c, i) => fromCents(c - manualOff[i])),
+    unitPrices: units.map(fromCents),
     effectiveUnitPrice: fromCents(effective),
   };
 }

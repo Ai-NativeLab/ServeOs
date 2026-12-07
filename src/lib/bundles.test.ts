@@ -36,6 +36,26 @@ describe("allocateBundleLine", () => {
     expect(r.effectiveUnitPrice).toBe(190);
   });
 
+  it("till wins: a till price above the parts is booked whole, the components priced up to carry it", () => {
+    // The till sold at 110; the parts now cost 50 + 2 × 10 = 70.
+    const cheap = [{ unitPrice: 50, quantity: 1 }, { unitPrice: 10, quantity: 2 }];
+    const r = allocateBundleLine(cheap, 3, 110, 0, { tillWins: true });
+    expect(r.effectiveUnitPrice).toBe(110);
+    expect(r.lineTotals.reduce((s, x) => Math.round((s + x) * 100) / 100, 0)).toBe(330);
+    expect(r.bundleDiscount.every((d) => d >= 0)).toBe(true);
+    // Each component reads unit × quantity − discount = net, in whole piastres.
+    r.unitPrices.forEach((u, k) => {
+      const q = cheap[k].quantity * 3;
+      expect(Math.round(u * 100) * q - Math.round(r.bundleDiscount[k] * 100)).toBe(Math.round(r.lineTotals[k] * 100));
+    });
+  });
+
+  it("till wins below the parts is the ordinary bundle discount", () => {
+    const r = allocateBundleLine(parts, 1, 150, 0, { tillWins: true });
+    expect(r.unitPrices).toEqual([100, 60, 15]);
+    expect(r.bundleDiscount.reduce((s, x) => Math.round((s + x) * 100) / 100, 0)).toBe(40);
+  });
+
   it("a manual discount never takes a component below zero", () => {
     const r = allocateBundleLine(parts, 1, 150, 1000);
     expect(r.lineTotals).toEqual([0, 0, 0]);

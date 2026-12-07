@@ -352,6 +352,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // it doesn't appear here — see anyDrift for that half of the picture.
     const missingEntities: Array<{ lineIndex: number; productId: string; variantId?: string; reason: string }> = [];
     let anyDrift = false;
+    // Bundle lines whose till price disagreed with the live effective bundle
+    // price (conversion spec §3): booked at the till's price, listed here so
+    // the drift event says which line moved and by how much.
+    const driftedLines: Array<{ lineIndex: number; productId: string; tillUnitPrice: number; liveUnitPrice: number }> = [];
 
     /** Resolves ONE line against the live catalog — unchanged from the
      *  pre-replay behavior. Throws OrderValidationError/InvalidVariantError
@@ -523,17 +527,24 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         });
       }
       const priceParts = parts.map((p) => ({ unitPrice: p.live.unit, quantity: p.perBundle }));
-      const drifted = snap !== undefined && Math.abs(effectiveBundlePrice(bundlePrice, priceParts) - snap.unitPrice) > 0.001;
-      const alloc = allocateBundleLine(priceParts, line.quantity, drifted ? snap!.unitPrice : bundlePrice, Math.max(0, line.discountAmount ?? 0));
+      const liveUnitPrice = effectiveBundlePrice(bundlePrice, priceParts);
+      const drifted = snap !== undefined && Math.abs(liveUnitPrice - snap.unitPrice) > 0.001;
+      // Till wins (offline-sync design): the till's price is what the drawer
+      // holds, so it is booked as it is — never capped at what the parts cost
+      // now; components are priced up to carry it when it is above them.
+      const alloc = drifted
+        ? allocateBundleLine(priceParts, line.quantity, snap!.unitPrice, Math.max(0, line.discountAmount ?? 0), { tillWins: true })
+        : allocateBundleLine(priceParts, line.quantity, bundlePrice, Math.max(0, line.discountAmount ?? 0));
       return {
-        product, drifted,
+        product, drifted, liveUnitPrice,
         parts: parts.map((p, k) => ({
           row: {
             ...p.live.row,
+            unitBasePrice: alloc.unitPrices[k] === p.live.unit ? p.live.row.unitBasePrice : String(alloc.unitPrices[k]),
             discountAmount: money((Math.round(alloc.bundleDiscount[k] * 100) + Math.round(alloc.manualDiscount[k] * 100)) / 100),
             lineTotal: money(alloc.lineTotals[k]),
           },
-          unit: p.live.unit, quantity: p.perBundle * line.quantity, lineTotal: alloc.lineTotals[k],
+          unit: alloc.unitPrices[k], quantity: p.perBundle * line.quantity, lineTotal: alloc.lineTotals[k],
           bundleDiscount: alloc.bundleDiscount[k], requiresRxReview: p.live.requiresRxReview,
         })),
       };
@@ -583,7 +594,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
           });
           if (part.requiresRxReview) hasRxLine = true;
         }
-        if (bundle.drifted) anyDrift = true;
+        if (bundle.drifted) {
+          anyDrift = true;
+          driftedLines.push({ lineIndex: i, productId: line.productId, tillUnitPrice: snap!.unitPrice, liveUnitPrice: bundle.liveUnitPrice });
+        }
         continue;
       }
 
@@ -949,6 +963,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
             serverTotal: money(totals.total),
             catalogVersion: input.replay?.catalogVersion ?? null,
             missingEntities,
+            ...(driftedLines.length > 0 ? { driftedLines } : {}),
           },
           actorType: input.audit?.actorType ?? (input.cashierUserId ? "user" : "customer"),
         },
