@@ -263,6 +263,16 @@ export async function getCheckoutGatewayMethods(tenantId: string): Promise<Gatew
   return [...(cfg.cardIntegrationId ? ["card" as const] : []), ...(cfg.walletIntegrationId ? ["wallet" as const] : [])];
 }
 
+/** What `placeOrder` needs to accept a card/wallet order: the methods on offer and how long the shopper has to pay. */
+export async function getGatewayCheckoutTerms(tenantId: string): Promise<{ methods: GatewayMethod[]; windowMinutes: number }> {
+  const cfg = await readConfig(tenantId);
+  if (!cfg || !cfg.enabled || !credentialsKeyConfigured()) return { methods: [], windowMinutes: 0 };
+  return {
+    methods: [...(cfg.cardIntegrationId ? ["card" as const] : []), ...(cfg.walletIntegrationId ? ["wallet" as const] : [])],
+    windowMinutes: cfg.paymentWindowMinutes,
+  };
+}
+
 /** Internal: the tenant's live connection, decrypted. Null when none is connected/enabled. */
 export async function loadTenantGateway(tenantId: string): Promise<{ config: PaymentGatewayConfig; gateway: PaymentGateway } | null> {
   const cfg = await readConfig(tenantId);

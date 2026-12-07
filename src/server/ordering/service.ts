@@ -26,6 +26,8 @@ import { canTransition } from "./state-machine";
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
+import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
+import { AwaitingOnlinePaymentError } from "./errors";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
@@ -219,9 +221,17 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const paymentMethod = input.paymentMethod ?? "cash";
   let paymentStatus: "unpaid" | "pending_verification" = "unpaid";
   let paymentReference: string | null = null;
-  if (paymentMethod === "card" || paymentMethod === "wallet") {
-    // Online gateway methods are wired in by the checkout task of #49.
-    throw new PaymentMethodNotEnabledError(paymentMethod);
+  // #49: card/wallet are paid online through the tenant's OWN gateway account.
+  // The order is created unpaid with a deadline; only the gateway's verified
+  // callback marks it paid (`@/server/payments/gateway/webhook`). Web only — the
+  // till records card tenders itself, and WhatsApp has no checkout page.
+  const isGatewayPaid = paymentMethod === "card" || paymentMethod === "wallet";
+  let gatewayWindowMinutes = 0;
+  if (isGatewayPaid) {
+    if ((input.channel ?? "web") !== "web") throw new PaymentMethodNotEnabledError(paymentMethod);
+    const terms = await getGatewayCheckoutTerms(tenantId);
+    if (!terms.methods.includes(paymentMethod)) throw new PaymentMethodNotEnabledError(paymentMethod);
+    gatewayWindowMinutes = terms.windowMinutes;
   } else if (paymentMethod !== "cash") {
     if (!(await isMethodEnabled(tenantId, paymentMethod))) throw new PaymentMethodNotEnabledError(paymentMethod);
     if (!input.paymentReference?.trim()) throw new InvalidProofError();
@@ -599,7 +609,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
 
     // The shopper's payment receipt, claimed by id inside this transaction
     // (row-locked, so two orders cannot share one). Offline methods only.
-    const proof = paymentMethod !== "cash" ? await findClaimableProof(tx, input.paymentProofId, now) : null;
+    const proof = paymentMethod !== "cash" && !isGatewayPaid ? await findClaimableProof(tx, input.paymentProofId, now) : null;
 
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
@@ -628,6 +638,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       total: money(totals.total),
       statusToken,
       scheduledFor,
+      paymentDueAt: isGatewayPaid ? new Date(now.getTime() + gatewayWindowMinutes * 60_000) : null,
       // Replay: the till's own clock, not whenever the reconnect happened to
       // flush this event — see the `replay` field's doc comment.
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
@@ -764,6 +775,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [result.orderId] });
   }
   return result;
+}
+
+/** A card/wallet order the gateway has not (yet) confirmed payment for. */
+export function isAwaitingOnlinePayment(order: Pick<Order, "paymentMethod" | "paymentStatus">): boolean {
+  return (order.paymentMethod === "card" || order.paymentMethod === "wallet") && order.paymentStatus === "unpaid";
 }
 
 export async function getOrderByToken(tenantId: string, token: string): Promise<OrderWithItems | null> {
@@ -979,6 +995,12 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     // in the payments queue. Cancelling/rejecting stays exempt so a blocked
     // order is never stuck; COD (`unpaid`) is unaffected — unpaid by design,
     // not unverified.
+    // #49: an online (card/wallet) order nobody has paid for must not enter
+    // the kitchen at all — the shopper may still walk away, and expiry would
+    // then cancel an order the kitchen had started. Cancel/reject stay open.
+    if (isAwaitingOnlinePayment(order) && to !== "cancelled" && to !== "rejected") {
+      throw new AwaitingOnlinePaymentError(to);
+    }
     const RELEASE_TARGETS: readonly OrderStatus[] = ["ready", "out_for_delivery", "completed"];
     if (order.paymentStatus === "pending_verification" && RELEASE_TARGETS.includes(to)) {
       throw new PaymentNotVerifiedError(to);
@@ -1027,6 +1049,8 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
     if (order.paymentStatus === "pending_verification") {
       throw new InvalidTransitionError(order.paymentStatus, "paid");
     }
+    // #49: only the gateway's verified callback can pay an online order.
+    if (isAwaitingOnlinePayment(order)) throw new AwaitingOnlinePaymentError("paid");
     const [updated] = await tx.update(orders)
       .set({ paymentStatus: "paid", updatedAt: new Date() })
       .where(eq(orders.id, orderId)).returning();

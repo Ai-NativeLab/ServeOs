@@ -114,6 +114,25 @@ export class PaymentNotVerifiedError extends DomainError {
   }
 }
 
+/**
+ * #49: a card/wallet order nobody has paid for yet. The gateway's verified
+ * callback is the only thing that can mark it paid, so until then the store
+ * may cancel or reject it — never confirm, prepare, hand over, or mark it paid
+ * by hand.
+ */
+export class AwaitingOnlinePaymentError extends DomainError {
+  readonly code = "awaiting_online_payment";
+  constructor(public readonly attempted: string) {
+    super(`Awaiting online payment — order cannot move to ${attempted}`);
+    this.name = "AwaitingOnlinePaymentError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "الطلب بانتظار الدفع الإلكتروني — لا يمكن تجهيزه قبل وصول تأكيد الدفع"
+      : "This order is waiting for online payment — it can't move on until the payment is confirmed";
+  }
+}
+
 export class OrderNotFoundError extends DomainError {
   readonly code = "order_not_found";
   constructor() { super("Order not found"); this.name = "OrderNotFoundError"; }

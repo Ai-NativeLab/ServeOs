@@ -17,6 +17,8 @@ import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
 import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
+import { OnlinePaymentPanel } from "./OnlinePaymentPanel";
+import { onlinePaymentState } from "./online-payment-state";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -73,6 +75,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   // gets the area's Arabic name when the area still exists and has one.
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
+  const onlinePayment = onlinePaymentState(order);
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
@@ -105,6 +108,15 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
               {t("order.scheduledFor", { when: formatDayTime(order.scheduledFor, tenant.timezone, locale) })}
             </p>
           </div>
+        )}
+
+        {onlinePayment && (
+          <OnlinePaymentPanel
+            token={token}
+            slug={slug}
+            initialState={onlinePayment}
+            dueLabel={order.paymentDueAt ? formatDayTime(order.paymentDueAt, tenant.timezone, locale) : null}
+          />
         )}
 
         <StatusPoller

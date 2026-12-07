@@ -65,6 +65,7 @@ export const AUDITED_SERVICE_FILES = [
   // Online payment gateway (#49): every connection change, payment, flag,
   // expiry and gateway refund emits on its own transaction.
   "src/server/payments/gateway/config.ts",
+  "src/server/payments/gateway/checkout.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",

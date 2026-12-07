@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTenantBySlug } from "@/server/tenancy";
 import { getOrderByToken } from "@/server/ordering/service";
+import { onlinePaymentState } from "@/app/order/[token]/online-payment-state";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
@@ -12,5 +13,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ toke
 
   const order = await getOrderByToken(tenant.id, token);
   if (!order) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  return NextResponse.json({ status: order.status, paymentStatus: order.paymentStatus, fulfillmentType: order.fulfillmentType });
+  return NextResponse.json({
+    status: order.status, paymentStatus: order.paymentStatus, fulfillmentType: order.fulfillmentType,
+    // #49: null for every non-online order, so the existing shape is unchanged for them.
+    onlinePayment: onlinePaymentState(order),
+  });
 }

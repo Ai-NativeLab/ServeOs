@@ -8,6 +8,8 @@ import { validateCustomerSession } from "@/server/customers/service";
 import { DomainError } from "@/shared/errors";
 import { isUuid } from "@/lib/uuid";
 import { paymentMethodEnum } from "@/server/ordering/schema";
+import { startOrderPayment, isPayerEmail, PayerEmailRequiredError } from "@/server/payments/gateway/checkout";
+import { GatewayPaymentStartError } from "@/server/payments/gateway/errors";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -93,9 +95,31 @@ export async function POST(req: NextRequest) {
     audit: { fingerprint: webFingerprint(req) },
   };
 
+  // #49: paying online needs an email for Paymob. Checked BEFORE the order
+  // exists, so a typo never leaves an unpayable order holding stock.
+  const payingOnline = input.paymentMethod === "card" || input.paymentMethod === "wallet";
+  const payerEmail = payingOnline && typeof body.payerEmail === "string" ? body.payerEmail.trim() : undefined;
+  if (payingOnline && !isPayerEmail(payerEmail)) {
+    const e = new PayerEmailRequiredError();
+    return NextResponse.json({ error: e.messageFor(locale), code: e.code }, { status: 422 });
+  }
+
   try {
     const result = await placeOrder(tenant.id, input);
-    return NextResponse.json(result, { status: 201 });
+    if (!payingOnline) return NextResponse.json(result, { status: 201 });
+    // The order is committed (unpaid, stock held, with a deadline). Starting the
+    // payment can still fail — the shopper then lands on the order page, which
+    // offers "Pay now" until the deadline. Either way the answer is 201.
+    try {
+      const { checkoutUrl } = await startOrderPayment(tenant.id, { orderId: result.orderId, payerEmail, fingerprint: webFingerprint(req) });
+      return NextResponse.json({ ...result, payment: { checkoutUrl } }, { status: 201 });
+    } catch (pe) {
+      if (pe instanceof GatewayPaymentStartError || pe instanceof DomainError) {
+        console.error("online payment start failed", { tenantId: tenant.id, orderId: result.orderId, outcome: pe instanceof GatewayPaymentStartError ? pe.outcome : pe.code });
+        return NextResponse.json({ ...result, payment: { error: "payment_start_failed" } }, { status: 201 });
+      }
+      throw pe;
+    }
   } catch (e) {
     if (e instanceof DomainError) {
       return NextResponse.json({ error: e.messageFor(locale), code: e.code }, { status: 422 });
