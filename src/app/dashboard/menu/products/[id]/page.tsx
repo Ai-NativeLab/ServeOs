@@ -6,7 +6,7 @@ import { listVariants } from "@/server/catalog";
 import { getTenantById } from "@/server/tenancy";
 import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import {
-  updateProductAction, deleteProductAction, upsertModifierGroupAction,
+  updateProductAction, archiveProductAction, upsertModifierGroupAction,
   deleteModifierGroupAction, upsertModifierOptionAction, deleteModifierOptionAction,
 } from "../actions";
 import { VariantsEditor } from "./VariantsEditor";
@@ -165,12 +165,18 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
 
       {caps.variants && <VariantsEditor productId={id} variants={variants} />}
 
-      <ConfirmActionButton
-        action={deleteProductAction.bind(null, id)}
-        label="Delete product"
-        title={`Delete "${product.nameEn}"?`}
-        description="The product and its modifiers will be removed from your menu. This can't be undone."
-      />
+      {product.archivedAt ? (
+        <p className="text-sm text-muted-foreground">
+          This product is archived. <Link href="/dashboard/menu/archived" className="underline">Restore it from the archive</Link> to sell it again.
+        </p>
+      ) : (
+        <ConfirmActionButton
+          action={archiveProductAction.bind(null, id)}
+          label="Archive product"
+          title={`Archive "${product.nameEn}"?`}
+          description="It disappears from your storefront, POS and WhatsApp menu. Past orders, reports, stock and tax records keep it. You can restore it from the archive."
+        />
+      )}
     </>
   );
 }

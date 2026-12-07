@@ -40,6 +40,13 @@ export const products = pgTable("products", {
   isPublished: boolean("is_published").notNull().default(false),
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  /**
+   * G9: set = archived. Hidden from every shopper and till surface (menu,
+   * POS catalog, WhatsApp, placeOrder) while the row — and so every order
+   * line, stock movement and tax code pointing at it — stays. Archiving also
+   * unpublishes; restoring clears this and leaves the product a draft.
+   */
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
 });
 
 /**

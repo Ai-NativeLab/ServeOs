@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { orders, orderItems } from "@/server/ordering/schema";
 import { products } from "@/server/catalog/schema";
@@ -45,6 +45,7 @@ export async function lastWhatsappCart(tenantId: string, waId: string): Promise<
       .where(and(
         inArray(products.id, items.map((i) => i.productId)),
         eq(products.isPublished, true),
+        isNull(products.archivedAt),
       ));
     const liveIds = new Set(live.map((p) => p.id));
 

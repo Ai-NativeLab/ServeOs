@@ -43,3 +43,27 @@ export class InvalidVariantError extends DomainError {
     return locale === "ar" ? "خيار المنتج غير متاح" : "That product option is unavailable";
   }
 }
+
+export class ProductArchivedError extends DomainError {
+  readonly code = "product_archived";
+  constructor() {
+    super("Product is archived");
+    this.name = "ProductArchivedError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar" ? "المنتج مؤرشف — استعده أولاً" : "This product is archived — restore it first";
+  }
+}
+
+export class ProductHasHistoryError extends DomainError {
+  readonly code = "product_has_history";
+  constructor() {
+    super("Product has sales history");
+    this.name = "ProductHasHistoryError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "تم بيع هذا المنتج من قبل، لذا لا يمكن حذفه نهائياً — قم بأرشفته بدلاً من ذلك"
+      : "This product has been sold before, so it can't be deleted permanently — archive it instead";
+  }
+}

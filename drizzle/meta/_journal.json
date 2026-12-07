@@ -435,6 +435,13 @@
       "when": 1796657037064,
       "tag": "0061_swift_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796657363691,
+      "tag": "0062_dark_rogue",
+      "breakpoints": true
     }
   ]
 }

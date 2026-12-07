@@ -103,6 +103,7 @@ export const AUDITED_SERVICE_FILES = [
   // G9 (#230): product gallery. Every exported writer emits; the two
   // tx-level primitives are allowlisted below.
   "src/server/catalog/images.ts",
+  "src/server/catalog/archive.ts",
   "src/server/inventory/service.ts",
   "src/server/inventory/recipes.ts",
   "src/server/purchasing/service.ts",

@@ -17,7 +17,7 @@ export {
   type ProductWithModifiers,
   type PublishedMenu,
 } from "./schema";
-export { CategoryNotEmptyError, ProductNotFoundError, InvalidModifierRulesError } from "./errors";
+export { CategoryNotEmptyError, ProductNotFoundError, InvalidModifierRulesError, ProductArchivedError, ProductHasHistoryError } from "./errors";
 export {
   listCategories,
   createCategory,
@@ -40,3 +40,4 @@ export {
   listProductImages, addProductImage, removeProductImage, reorderProductImages, setPrimaryProductImage,
   MAX_PRODUCT_IMAGES, ProductImageError,
 } from "./images";
+export { archiveProduct, restoreProduct, listArchivedProducts, productHasSales, type ArchivedProduct } from "./archive";

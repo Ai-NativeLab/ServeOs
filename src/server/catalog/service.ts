@@ -25,11 +25,14 @@ import {
   CategoryNotEmptyError,
   ProductNotFoundError,
   InvalidModifierRulesError,
+  ProductArchivedError,
+  ProductHasHistoryError,
 } from "./errors";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
 import { applyPrimaryImageUrl } from "./images";
+import { countLiveProducts, productHasSalesOnTx } from "./archive";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -114,12 +117,13 @@ export async function deleteCategory(tenantId: string, categoryId: string, audit
 export type CreateProductInput = Pick<NewProduct, "nameEn" | "nameAr" | "descriptionEn" | "descriptionAr" | "basePrice" | "imageUrl" | "sortOrder" | "categoryId" | "isFeatured" | "brand" | "sku" | "trackStock" | "stockQuantity">;
 export type UpdateProductInput = Partial<CreateProductInput & { isPublished: boolean }>;
 
+/** The active catalog — archived products are listed by listArchivedProducts (./archive). */
 export async function listProducts(tenantId: string, categoryId?: string): Promise<Product[]> {
   return withTenant(tenantId, (tx) => {
     const q = tx.select().from(products);
     return categoryId
-      ? q.where(and(eq(products.tenantId, tenantId), eq(products.categoryId, categoryId))).orderBy(products.sortOrder)
-      : q.where(eq(products.tenantId, tenantId)).orderBy(products.sortOrder);
+      ? q.where(and(eq(products.tenantId, tenantId), eq(products.categoryId, categoryId), isNull(products.archivedAt))).orderBy(products.sortOrder)
+      : q.where(and(eq(products.tenantId, tenantId), isNull(products.archivedAt))).orderBy(products.sortOrder);
   });
 }
 
@@ -162,11 +166,10 @@ export async function getProduct(tenantId: string, productId: string): Promise<P
 
 export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput): Promise<Product> {
   // Explicitly this tenant's products — see the note in createBranch on why a
-  // quota count must not lean on RLS alone.
-  const [{ value }] = await withTenant(tenantId, (tx) =>
-    tx.select({ value: count() }).from(products).where(eq(products.tenantId, tenantId)),
-  );
-  await checkQuota(tenantId, "products", Number(value));
+  // quota count must not lean on RLS alone. G9: archived products do not count
+  // (archive replaced delete, and delete freed the slot).
+  const live = await withTenant(tenantId, (tx) => countLiveProducts(tx, tenantId));
+  await checkQuota(tenantId, "products", live);
   return withTenant(tenantId, async (tx) => {
     const { imageUrl, ...fields } = input;
     const [inserted] = await tx.insert(products).values({ ...fields, tenantId }).returning();
@@ -186,6 +189,7 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
 export async function updateProduct(tenantId: string, productId: string, input: UpdateProductInput, audit?: AuditActorInput): Promise<Product> {
   return withTenant(tenantId, async (tx) => {
     const [before] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
+    if (before?.archivedAt && input.isPublished === true) throw new ProductArchivedError();
     const { imageUrl, ...fields } = input;
     // An image-only update has no column to set; select the row instead.
     const [updated] = Object.keys(fields).length > 0
@@ -220,8 +224,14 @@ export async function updateProduct(tenantId: string, productId: string, input: 
   });
 }
 
+/**
+ * Permanent delete — G9: only for a product that was NEVER sold. Anything with
+ * an order line (any channel) is archived instead, so its history, stock and
+ * fiscal tax codes survive. Throws ProductHasHistoryError otherwise.
+ */
 export async function deleteProduct(tenantId: string, productId: string, audit?: AuditActorInput): Promise<void> {
   await withTenant(tenantId, async (tx) => {
+    if (await productHasSalesOnTx(tx, productId)) throw new ProductHasHistoryError();
     const [row] = await tx.delete(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).returning({ id: products.id });
     if (!row) throw new ProductNotFoundError();
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -389,6 +399,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           isPublished: products.isPublished,
           sortOrder: products.sortOrder,
           createdAt: products.createdAt,
+          archivedAt: products.archivedAt,
           bpaAvailable: branchProductAvailability.isAvailable,
           bpaPriceOverride: branchProductAvailability.priceOverride,
         })
@@ -403,6 +414,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         .where(
           and(
             eq(products.isPublished, true),
+            isNull(products.archivedAt),
             or(isNull(branchProductAvailability.id), eq(branchProductAvailability.isAvailable, true)),
           ),
         )
@@ -428,9 +440,10 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         isPublished: r.isPublished,
         sortOrder: r.sortOrder,
         createdAt: r.createdAt,
+        archivedAt: r.archivedAt,
       }));
     } else {
-      prodRows = await tx.select().from(products).where(eq(products.isPublished, true)).orderBy(products.sortOrder);
+      prodRows = await tx.select().from(products).where(and(eq(products.isPublished, true), isNull(products.archivedAt))).orderBy(products.sortOrder);
     }
 
     const productIds = prodRows.map((p) => p.id);

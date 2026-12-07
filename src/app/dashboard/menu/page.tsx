@@ -18,6 +18,11 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 
+/** G9: catalog-wide tools, one row under the header. */
+const CATALOG_TOOLS = [
+  { href: "/dashboard/menu/archived", label: "Archived" },
+];
+
 export default async function MenuPage() {
   // requireMenuPermission redirects to /dashboard/denied when the permission
   // is missing (#172) — no boundary round-trip, nothing to catch here.
@@ -39,6 +44,14 @@ export default async function MenuPage() {
           </Button>
         }
       />
+
+      <nav aria-label="Catalog tools" className="mb-5 flex flex-wrap gap-2">
+        {CATALOG_TOOLS.map((tool) => (
+          <Button key={tool.href} asChild variant="outline" size="sm">
+            <Link href={tool.href}>{tool.label}</Link>
+          </Button>
+        ))}
+      </nav>
 
       {cats.length === 0 ? (
         <EmptyState

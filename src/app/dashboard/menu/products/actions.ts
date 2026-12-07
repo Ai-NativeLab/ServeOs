@@ -18,6 +18,7 @@ import {
 } from "@/server/catalog/images";
 import { actionAudit } from "@/server/audit/action-context";
 import { DomainError } from "@/shared/errors";
+import { archiveProduct, restoreProduct } from "@/server/catalog/archive";
 
 export async function createProductAction(formData: FormData) {
   const ctx = await requireMenuPermission();
@@ -66,11 +67,40 @@ export async function updateProductAction(productId: string, formData: FormData)
   redirect(`/dashboard/menu/products/${productId}`);
 }
 
-export async function deleteProductAction(productId: string) {
+/** Permanent delete — only offered on the archive list, and only for a product
+ *  that was never sold; the service refuses anything else. */
+export async function deleteProductAction(productId: string): Promise<{ error?: string }> {
   const ctx = await requireMenuPermission();
-  await deleteProduct(ctx.tenantId, productId, await actionAudit(ctx));
+  try {
+    await deleteProduct(ctx.tenantId, productId, await actionAudit(ctx));
+  } catch (e) {
+    if (e instanceof DomainError) return { error: e.messageFor("en") };
+    throw e;
+  }
   revalidatePath("/dashboard/menu");
-  redirect("/dashboard/menu");
+  revalidatePath("/dashboard/menu/archived");
+  return {};
+}
+
+export async function archiveProductAction(productId: string) {
+  const ctx = await requireMenuPermission();
+  await archiveProduct(ctx.tenantId, productId, await actionAudit(ctx));
+  revalidatePath("/dashboard/menu");
+  revalidatePath("/dashboard/menu/archived");
+  redirect("/dashboard/menu/archived");
+}
+
+export async function restoreProductAction(productId: string): Promise<{ error?: string }> {
+  const ctx = await requireMenuPermission();
+  try {
+    await restoreProduct(ctx.tenantId, productId, await actionAudit(ctx));
+  } catch (e) {
+    if (e instanceof DomainError) return { error: e.messageFor("en") };
+    throw e;
+  }
+  revalidatePath("/dashboard/menu");
+  revalidatePath("/dashboard/menu/archived");
+  return {};
 }
 
 export async function upsertModifierGroupAction(productId: string, formData: FormData) {
