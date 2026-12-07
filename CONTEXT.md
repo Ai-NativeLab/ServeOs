@@ -40,6 +40,10 @@
 - **Modifier Option**: A choice within a modifier group (e.g. "Large +35 EGP"). Has a price delta.
 - **Category**: A classification for organizing products in the catalog (e.g. "Pizza", "Hinges").
 - **Unit of Measure (UoM)**: How a product is measured/priced — each, g, kg, ml, l, m, m², bf (board feet). Platform-wide enumeration covering both sellable and stockable units.
+- **Primary image**: Position 0 of a product's gallery (`product_images`); mirrored to `products.image_url`, which is what cards, POS and WhatsApp read.
+- **Archived product**: A product with `archived_at` set — hidden from every shopper and till surface, kept for history. Replaces delete for anything ever sold.
+- **Review**: A buyer's 1–5 rating (and optional text) of one order line of a completed order. Shown only once a merchant approves it, by first name.
+- **Back-in-stock request**: A shopper's address waiting on one out-of-stock product; closed with one email when the product is published and in stock again.
 - **Catalog Version**: A per-tenant counter bumped by catalog and pricing changes. The POS caches it with its offline catalog and sends it with replayed sales, so price drift can be detected.
 
 ## Ordering

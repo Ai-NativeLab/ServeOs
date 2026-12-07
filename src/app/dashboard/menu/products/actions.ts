@@ -1,6 +1,8 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { after } from "next/server";
+import { notifyBackInStockNow } from "@/server/stock-alerts/trigger";
 import { requireMenuPermission } from "../../menu-permission";
 import {
   createProduct,
@@ -63,6 +65,8 @@ export async function updateProductAction(productId: string, formData: FormData)
         }
       : {}),
   }, await actionAudit(ctx));
+  // Publishing or restocking can satisfy waiting back-in-stock requests.
+  after(() => notifyBackInStockNow(ctx.tenantId));
   revalidatePath("/dashboard/menu");
   redirect(`/dashboard/menu/products/${productId}`);
 }
@@ -161,6 +165,7 @@ export async function upsertVariantAction(productId: string, formData: FormData)
     price: String(formData.get("price")),
     stockQuantity: stockRaw !== null && stockRaw !== "" ? Number(stockRaw) : null,
   }, await actionAudit(ctx));
+  after(() => notifyBackInStockNow(ctx.tenantId));
   revalidatePath(`/dashboard/menu/products/${productId}`);
 }
 
@@ -174,6 +179,7 @@ export async function setProductStockAction(productId: string, formData: FormDat
   const ctx = await requireMenuPermission();
   const raw = formData.get("stockQuantity");
   await setProductStock(ctx.tenantId, productId, raw !== null && raw !== "" ? Number(raw) : null, await actionAudit(ctx));
+  after(() => notifyBackInStockNow(ctx.tenantId));
   revalidatePath("/dashboard/menu");
 }
 

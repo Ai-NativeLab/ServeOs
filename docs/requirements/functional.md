@@ -45,6 +45,12 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 - Per-branch availability and price override (`branch_product_availability`).
 - A per-tenant catalog version counter, bumped on catalog/pricing writes and cached by the POS.
 - Banners for the storefront.
+- Several ordered images per product with a primary (`product_images`; `products.image_url` mirrors the primary); the storefront sheet shows a swipeable, keyboard-accessible gallery.
+- Archive instead of delete (`products.archived_at`): archived products leave the storefront, POS and WhatsApp but keep their order, stock and fiscal history; restore returns a draft. Permanent delete only for never-sold products.
+- Bulk edit with preview (regular price set/±%/±amount rounded to 2 decimals, category, published, branch availability), one audit event per product.
+- CSV export/import (`/dashboard/menu/import`): BOM for Arabic, formula-injection guard, products matched by SKU, per-row validation preview, all-or-nothing apply, 2,000-row cap. Modifiers, images, units of measure and branch availability are not importable.
+- Reviews and ratings (`src/server/reviews`): buyers of a completed order review each line once from the order page; merchant moderation (approve, hide, reply); approved average and count on the storefront; first name only.
+- "Tell me when it's back" (`src/server/stock-alerts`): shoppers leave an email on an out-of-stock product; one email through the notification outbox when it returns; unsubscribe link; merchant sees waiting counts.
 
 ### 3.2 Ordering
 - Channels: storefront (`POST /api/orders`), POS (`POST /api/pos/v1/sales`, offline replay via sync events) and the WhatsApp bot.

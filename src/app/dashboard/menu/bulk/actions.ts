@@ -1,5 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { notifyBackInStockNow } from "@/server/stock-alerts/trigger";
 import { requireMenuPermission } from "../../menu-permission";
 import { previewBulkEdit, applyBulkEdit, type BulkChange, type BulkPreview } from "@/server/catalog/bulk";
 import { actionAudit } from "@/server/audit/action-context";
@@ -45,6 +47,7 @@ export async function applyBulkEditAction(productIds: unknown, change: unknown, 
   if (!parsed || typeof previewedVersion !== "number") return { error: "Preview the change first" };
   try {
     const res = await applyBulkEdit(ctx.tenantId, ids(productIds), parsed, previewedVersion, await actionAudit(ctx));
+    after(() => notifyBackInStockNow(ctx.tenantId));
     revalidatePath("/dashboard/menu");
     revalidatePath("/dashboard/menu/bulk");
     return res;

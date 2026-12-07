@@ -1,5 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import { notifyBackInStockNow } from "@/server/stock-alerts/trigger";
 import { requireMenuPermission } from "../../menu-permission";
 import {
   previewCatalogImport, applyCatalogImport, MAX_IMPORT_BYTES, type ImportPreview,
@@ -34,6 +36,7 @@ export async function applyImportAction(formData: FormData): Promise<{ created?:
   if (!Number.isInteger(version)) return { error: "Preview the file first" };
   try {
     const res = await applyCatalogImport(ctx.tenantId, text, version, await actionAudit(ctx));
+    after(() => notifyBackInStockNow(ctx.tenantId));
     revalidatePath("/dashboard/menu");
     return res;
   } catch (e) {

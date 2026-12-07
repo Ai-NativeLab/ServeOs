@@ -5,6 +5,7 @@ import { useI18n } from "@/lib/i18n/client";
 import { ProductGallery } from "@/app/_components/storefront/ProductGallery";
 import { galleryImages } from "@/app/_components/storefront/gallery-images";
 import { ProductReviews, RatingSummary } from "@/app/_components/storefront/ProductReviews";
+import { BackInStockForm } from "@/app/_components/storefront/BackInStockForm";
 import type { MessageKey } from "@/lib/i18n";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -155,6 +156,7 @@ export function RetailProductSheet({
               </div>
             </div>
           )}
+          {!product.inStock && <BackInStockForm key={product.id} productId={product.id} />}
           <ProductReviews productId={product.id} rating={product.rating ?? null} />
         </div>
 

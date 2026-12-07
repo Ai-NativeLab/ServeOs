@@ -34,6 +34,7 @@ import { bumpCatalogVersion } from "./version";
 import { applyPrimaryImageUrl } from "./images";
 import { countLiveProducts, productHasSalesOnTx } from "./archive";
 import { ratingsForProducts } from "@/server/reviews/service";
+import { isProductInStock } from "./stock-rule";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -496,11 +497,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           price: Number(v.price),
           inStock: v.stockQuantity === null || v.stockQuantity > 0,
         })),
-        inStock: (variantsByProduct[p.id] ?? []).length > 0
-          ? (variantsByProduct[p.id] ?? []).some((v) => v.stockQuantity === null || v.stockQuantity > 0)
-          : p.trackStock
-            ? (p.stockQuantity ?? 0) > 0
-            : true,
+        inStock: isProductInStock(p, variantsByProduct[p.id] ?? []),
         isFeatured: p.isFeatured,
         createdAt: p.createdAt.toISOString(),
         modifierGroups: groupsByProduct[p.id] ?? [],

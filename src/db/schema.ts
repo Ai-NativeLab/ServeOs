@@ -27,3 +27,4 @@ export * from "../server/purchasing/schema";
 export * from "../server/purchasing/reorder-schema";
 export * from "../server/enquiries/schema";
 export * from "../server/reviews/schema";
+export * from "../server/stock-alerts/schema";
