@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { requireDashboardUser } from "@/server/auth/dashboard-context";
 
-const ALLOWED_TYPES = ["category", "product", "banner", "logo", "cover"] as const;
+const ALLOWED_TYPES = ["category", "product", "banner", "logo", "cover", "section"] as const;
 type MediaType = (typeof ALLOWED_TYPES)[number];
 
 const ALLOWED_CONTENT_TYPES: Record<string, string> = {

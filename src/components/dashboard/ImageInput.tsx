@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
-type UploadType = "product" | "category" | "banner" | "logo" | "cover";
+type UploadType = "product" | "category" | "banner" | "logo" | "cover" | "section";
 
 const MAX_BYTES = 5 * 1024 * 1024; // keep in sync with the /api/media-upload route
 const ACCEPTED_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
@@ -17,14 +17,21 @@ export function ImageInput({
   defaultValue,
   aspect = "square",
   required = false,
+  onChange,
 }: {
   name: string;
   type: UploadType;
   defaultValue?: string | null;
   aspect?: "square" | "wide";
   required?: boolean;
+  /** For controlled editors (the page editor): called with every new URL. */
+  onChange?: (url: string) => void;
 }) {
-  const [value, setValue] = useState(defaultValue ?? "");
+  const [value, setStoredValue] = useState(defaultValue ?? "");
+  const setValue = (url: string) => {
+    setStoredValue(url);
+    onChange?.(url);
+  };
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
