@@ -1,0 +1,212 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { db } from "@/db/client";
+import { withTenant, type Tx } from "@/db/with-tenant";
+import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
+import { emptyFingerprint } from "@/server/audit/fingerprint";
+import { tenants } from "@/server/tenancy/schema";
+import type { VerticalId } from "@/server/verticals";
+import { storefrontThemes, type StorefrontThemeRow } from "./schema";
+import { isPresetId, parseStoredTheme, parseThemeTokens, type StoredTheme } from "./tokens";
+import { themeFromLegacy } from "./presets";
+import { InvalidThemeError, NoThemeDraftError, NothingToRevertError } from "./errors";
+
+/** How long a customizer preview link stays valid. */
+export const PREVIEW_TTL_MS = 60 * 60 * 1000;
+
+export type ThemeState = {
+  /** What the editor starts from: the saved draft, else the published theme, else the store's legacy look. */
+  draft: StoredTheme;
+  /** True when `draft` is a saved row value (so it can be published). */
+  draftSaved: boolean;
+  /** Null = the store renders as it did before themes existed. */
+  published: StoredTheme | null;
+  publishedAt: Date | null;
+  publishedBy: string | null;
+  canRevert: boolean;
+  /** What a revert would restore (null = the original look). Meaningful only when canRevert. */
+  revertTarget: StoredTheme | null;
+};
+
+export type ThemeDraftInput = { preset: unknown; tokens: unknown };
+
+function auditCtx(tenantId: string, audit?: AuditActorInput) {
+  return { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
+}
+
+async function readRow(tx: Tx, tenantId: string): Promise<StorefrontThemeRow | null> {
+  const [row] = await tx.select().from(storefrontThemes).where(eq(storefrontThemes.tenantId, tenantId)).limit(1);
+  return row ?? null;
+}
+
+/** `previous` is `{ theme }` when a revert is possible. */
+function revertTargetOf(row: StorefrontThemeRow | null): { theme: StoredTheme | null } | null {
+  const prev = row?.previous as { theme?: unknown } | null | undefined;
+  if (!prev || typeof prev !== "object" || !("theme" in prev)) return null;
+  if (prev.theme === null) return { theme: null };
+  const theme = parseStoredTheme(prev.theme);
+  return theme ? { theme } : null;
+}
+
+async function legacyThemeFor(tenantId: string): Promise<StoredTheme> {
+  // tenants is a control table (no RLS) → plain db, as the tenancy service does.
+  const [t] = await db
+    .select({ primaryColor: tenants.primaryColor, vertical: tenants.vertical })
+    .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  return themeFromLegacy(t?.primaryColor, (t?.vertical ?? "restaurant") as VerticalId);
+}
+
+export async function getThemeState(tenantId: string): Promise<ThemeState> {
+  const row = await withTenant(tenantId, (tx) => readRow(tx, tenantId));
+  const saved = parseStoredTheme(row?.draft);
+  const published = parseStoredTheme(row?.published);
+  const target = revertTargetOf(row);
+  return {
+    draft: saved ?? published ?? (await legacyThemeFor(tenantId)),
+    draftSaved: saved !== null,
+    published,
+    publishedAt: row?.publishedAt ?? null,
+    publishedBy: row?.publishedBy ?? null,
+    canRevert: target !== null,
+    revertTarget: target?.theme ?? null,
+  };
+}
+
+/** The live theme, or null when the store renders its original look. */
+export async function getPublishedTheme(tenantId: string): Promise<StoredTheme | null> {
+  const row = await withTenant(tenantId, (tx) => readRow(tx, tenantId));
+  return parseStoredTheme(row?.published);
+}
+
+/** Validates untrusted draft input into a StoredTheme, or throws InvalidThemeError. */
+export function validateThemeDraft(input: ThemeDraftInput): StoredTheme {
+  const parsed = parseThemeTokens(input.tokens);
+  const fields = parsed.ok ? [] : Object.keys(parsed.errors);
+  if (!isPresetId(input.preset)) fields.unshift("preset");
+  if (!parsed.ok || fields.length > 0) throw new InvalidThemeError(fields);
+  return { v: 1, preset: input.preset as StoredTheme["preset"], tokens: parsed.tokens };
+}
+
+async function writeThemeRow(tx: Tx, tenantId: string, values: Partial<Omit<StorefrontThemeRow, "tenantId">>): Promise<void> {
+  await tx.insert(storefrontThemes)
+    .values({ tenantId, ...values, updatedAt: new Date() })
+    .onConflictDoUpdate({ target: storefrontThemes.tenantId, set: { ...values, updatedAt: new Date() } });
+}
+
+/** Saves the editor's state as the draft. Not visible to shoppers until published. */
+export async function saveThemeDraft(tenantId: string, input: ThemeDraftInput, audit?: AuditActorInput): Promise<StoredTheme> {
+  const theme = validateThemeDraft(input);
+  await withTenant(tenantId, async (tx) => {
+    await writeThemeRow(tx, tenantId, { draft: theme });
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "theme.draft_saved", entityType: "theme", entityId: "storefront",
+      summary: `Theme draft saved (${theme.preset})`,
+      metadata: { preset: theme.preset, tokens: theme.tokens, roleKey: audit?.roleKey ?? null },
+      actorType: audit?.actorType,
+    }, tx);
+  });
+  return theme;
+}
+
+/** Drops unpublished edits: the draft goes back to the published theme (or the legacy look). */
+export async function discardThemeDraft(tenantId: string, audit?: AuditActorInput): Promise<void> {
+  await withTenant(tenantId, async (tx) => {
+    const row = await readRow(tx, tenantId);
+    if (row) await tx.update(storefrontThemes).set({ draft: null, updatedAt: new Date() }).where(eq(storefrontThemes.tenantId, tenantId));
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "theme.draft_discarded", entityType: "theme", entityId: "storefront",
+      summary: "Unpublished theme changes discarded",
+      metadata: { roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+  });
+}
+
+/**
+ * Makes the saved draft the live theme. What it replaces (possibly the
+ * original, pre-theme look) becomes the one-step revert target.
+ */
+export async function publishTheme(tenantId: string, audit?: AuditActorInput): Promise<StoredTheme> {
+  return withTenant(tenantId, async (tx) => {
+    const row = await readRow(tx, tenantId);
+    const draft = parseStoredTheme(row?.draft);
+    if (!draft) throw new NoThemeDraftError();
+    const before = parseStoredTheme(row?.published);
+    await writeThemeRow(tx, tenantId, {
+      published: draft,
+      previous: { theme: before },
+      publishedAt: new Date(),
+      publishedBy: audit?.actorUserId ?? null,
+    });
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "theme.published", entityType: "theme", entityId: "storefront",
+      summary: `Theme published (${draft.preset})`,
+      metadata: { before, after: draft, roleKey: audit?.roleKey ?? null },
+      actorType: audit?.actorType,
+    }, tx);
+    return draft;
+  });
+}
+
+/** Restores what the last publish replaced; the editor's draft follows it. */
+export async function revertPublishedTheme(tenantId: string, audit?: AuditActorInput): Promise<StoredTheme | null> {
+  return withTenant(tenantId, async (tx) => {
+    const row = await readRow(tx, tenantId);
+    const target = revertTargetOf(row);
+    if (!target) throw new NothingToRevertError();
+    const before = parseStoredTheme(row?.published);
+    await tx.update(storefrontThemes).set({
+      published: target.theme,
+      draft: target.theme,
+      previous: null,
+      publishedAt: new Date(),
+      publishedBy: audit?.actorUserId ?? null,
+      updatedAt: new Date(),
+    }).where(eq(storefrontThemes.tenantId, tenantId));
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "theme.reverted", entityType: "theme", entityId: "storefront",
+      summary: target.theme ? `Theme reverted to ${target.theme.preset}` : "Theme reverted to the original look",
+      metadata: { before, after: target.theme, roleKey: audit?.roleKey ?? null },
+      actorType: audit?.actorType,
+    }, tx);
+    return target.theme;
+  });
+}
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+/**
+ * A fresh link secret for the customizer's preview iframe. Only its sha-256 is
+ * stored; issuing one replaces the previous one.
+ */
+export async function issueThemePreviewToken(
+  tenantId: string,
+  audit?: AuditActorInput,
+): Promise<{ token: string; expiresAt: Date }> {
+  const token = randomBytes(32).toString("base64url");
+  const expiresAt = new Date(Date.now() + PREVIEW_TTL_MS);
+  await withTenant(tenantId, async (tx) => {
+    await writeThemeRow(tx, tenantId, { previewTokenHash: hashToken(token), previewExpiresAt: expiresAt });
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "theme.preview_link_issued", entityType: "theme", entityId: "storefront",
+      summary: "Theme preview link issued",
+      metadata: { expiresAt: expiresAt.toISOString(), roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+  });
+  return { token, expiresAt };
+}
+
+/**
+ * The draft to render for a preview request, or null when the token is not
+ * this store's live preview token. Read-only.
+ */
+export async function getThemeForPreview(tenantId: string, token: string | null | undefined): Promise<StoredTheme | null> {
+  if (!token || token.length > 200) return null;
+  const row = await withTenant(tenantId, (tx) => readRow(tx, tenantId));
+  if (!row?.previewTokenHash || !row.previewExpiresAt || row.previewExpiresAt.getTime() <= Date.now()) return null;
+  const expected = Buffer.from(row.previewTokenHash, "hex");
+  const actual = Buffer.from(hashToken(token), "hex");
+  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
+  return parseStoredTheme(row.draft) ?? parseStoredTheme(row.published) ?? (await legacyThemeFor(tenantId));
+}

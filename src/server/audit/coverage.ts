@@ -116,6 +116,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
+  // Storefront themes (#196): every exported writer emits theme.* on its tx.
+  "src/server/themes/service.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -462,6 +464,7 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
    * allowlist entries only. Ticketed in the round-2 plan's future list. The
    * entry is worded so nobody reads it as a clean bill of health.
    */
+  "service.writeThemeRow": "private upsert helper of src/server/themes/service.ts; only ever runs on a caller's transaction beside that caller's theme.* event (draft_saved / published / preview_link_issued)",
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",
   // Forward references — land with later specs; the guardrail enforces they emit then.
   "forward:refund.*": "Spec 3 refunds must emit refund.* via recordAuditEvent",
