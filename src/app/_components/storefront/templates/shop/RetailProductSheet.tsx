@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { LowStockBadge, OfferCountdown } from "../../UrgencyBadges";
 import type { QuantityTier } from "@/lib/promotion-rules";
 import { QuantityTierPicker } from "../../QuantityTierPicker";
 import { BundleContents } from "../../BundleContents";
@@ -19,7 +20,7 @@ const DIMENSION_LABEL: Record<DimensionField, MessageKey> = {
 };
 
 export function RetailProductSheet({
-  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion,
+  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion, lowStock, offerEndsAt,
 }: {
   product: MenuProduct | null;
   open: boolean;
@@ -31,6 +32,9 @@ export function RetailProductSheet({
   suggestions?: MenuProduct[];
   onAddSuggestion?: (p: MenuProduct) => void;
   onOpenSuggestion?: (p: MenuProduct) => void;
+  /** Honest urgency (conversion spec §6): real stock left, a real offer end. */
+  lowStock?: number;
+  offerEndsAt?: string;
   currency: string;
 }) {
   const { t, money, text: pick, locale } = useI18n();
@@ -167,6 +171,8 @@ export function RetailProductSheet({
             </div>
           )}
 
+          <LowStockBadge count={lowStock} />
+          <OfferCountdown endsAt={offerEndsAt} />
           <BundleContents bundle={product.bundle} />
           {!isDimensional && (
             <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />

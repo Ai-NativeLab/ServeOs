@@ -209,8 +209,7 @@ discount is the coupon's — same engine, same limits, same server recomputation
 
 Settings (`tenant_settings.data.conversion.urgency`), all off by default:
 
-- **Low stock badge** — `lowStockThreshold` (null = off). Shown on a product card and
-  sheet when the product tracks stock and `0 < stock_quantity ≤ threshold`: "Only N left".
+- **Low stock badge** — `lowStockThreshold` (null = off). Shown on the product sheet when the product tracks stock and `0 < stock_quantity ≤ threshold`: "Only N left".
   Variant products show it from the product-level stock only.
 - **Countdown** — `countdown` (default false). On the product sheet, only when a live
   automatic offer that reaches this product (scope includes it, or whole cart) has an

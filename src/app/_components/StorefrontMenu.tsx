@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { RecentOrdersPopup } from "./storefront/RecentOrdersPopup";
 import { suggestedProducts } from "./storefront/CrossSellStrip";
 import { cartSuggestions } from "@/lib/cross-sell";
 import { NO_CONVERSION, type StorefrontConversion } from "./storefront/conversion";
@@ -176,6 +177,8 @@ export function StorefrontMenu({
             suggestions={activeProduct ? suggestedProducts(allProducts, conversion.crossSell[activeProduct.id] ?? [], [activeProduct.id]) : []}
             onAddSuggestion={addSuggested}
             onOpenSuggestion={setActiveProduct}
+            lowStock={activeProduct ? conversion.lowStock[activeProduct.id] : undefined}
+            offerEndsAt={activeProduct ? conversion.offerEnds[activeProduct.id] : undefined}
           />
           <BranchPickSheet
             branches={branches}
@@ -202,6 +205,7 @@ export function StorefrontMenu({
             }}
           />
           <CartAnnouncer message={announcement} />
+          {conversion.recentOrders && <RecentOrdersPopup slug={slug} />}
         </>
       )}
     </>

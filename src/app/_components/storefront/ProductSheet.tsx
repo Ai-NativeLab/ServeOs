@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { LowStockBadge, OfferCountdown } from "./UrgencyBadges";
 import { productText } from "./bilingual";
 import { useI18n } from "@/lib/i18n/client";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
@@ -11,7 +12,7 @@ import { BundleContents } from "./BundleContents";
 import { CrossSellStrip } from "./CrossSellStrip";
 
 export function ProductSheet({
-  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion,
+  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion, lowStock, offerEndsAt,
 }: {
   product: MenuProduct | null;
   open: boolean;
@@ -24,6 +25,9 @@ export function ProductSheet({
   suggestions?: MenuProduct[];
   onAddSuggestion?: (p: MenuProduct) => void;
   onOpenSuggestion?: (p: MenuProduct) => void;
+  /** Honest urgency (conversion spec §6): real stock left, a real offer end. */
+  lowStock?: number;
+  offerEndsAt?: string;
 }) {
   const { t, money, text: pick, locale } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
@@ -141,6 +145,8 @@ export function ProductSheet({
             );
           })}
 
+          <LowStockBadge count={lowStock} />
+          <OfferCountdown endsAt={offerEndsAt} />
           <BundleContents bundle={product.bundle} />
           <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
           <CrossSellStrip

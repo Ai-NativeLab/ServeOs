@@ -1,7 +1,8 @@
 import { headers } from "next/headers";
 import { quantityTiersByProduct } from "./_components/storefront/quantity-tiers";
 import type { StorefrontConversion } from "./_components/storefront/conversion";
-import { crossSellMap, getConversionSettings } from "@/server/conversion";
+import { crossSellMap, getConversionSettings, lowStockCounts } from "@/server/conversion";
+import { offerEndsByProduct } from "@/lib/urgency";
 import { loadPromotionRules } from "@/server/promotions";
 import { liveFreeDeliveryThreshold } from "@/lib/promotions";
 import { notFound } from "next/navigation";
@@ -91,9 +92,16 @@ export default async function Home({
     const freeDeliveryThreshold = ruleCtx ? liveFreeDeliveryThreshold(webRules, ruleCtx) : null;
     // Conversion tools (#237): live quantity-offer tiers per product.
     const conversionSettings = await getConversionSettings(tenant.id);
+    const { urgency } = conversionSettings;
     const conversion: StorefrontConversion = {
       quantityTiers: ruleCtx ? quantityTiersByProduct(webRules, ruleCtx) : {},
       crossSell: await crossSellMap(tenant.id, { oftenBoughtTogether: conversionSettings.crossSell.oftenBoughtTogether, now }),
+      // Honest urgency (#237 §6): every figure is a real record; all off by default.
+      lowStock: await lowStockCounts(tenant.id, urgency.lowStockThreshold),
+      offerEnds: urgency.countdown && ruleCtx
+        ? offerEndsByProduct(webRules, ruleCtx, menu.categories.flatMap((c) => c.products.map((p) => p.id)))
+        : {},
+      recentOrders: urgency.recentOrders,
     };
     const activeAreas = areas.filter((a) => a.isActive);
 

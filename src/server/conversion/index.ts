@@ -3,3 +3,4 @@ export * from "./errors";
 export { setRelatedProducts, listRelatedProducts, oftenBoughtTogether, crossSellMap, cartSuggestions, MAX_RELATED } from "./cross-sell";
 export { postPurchaseOfferFor, acceptPostPurchaseOffer, linkedOrderOf, POST_PURCHASE_WINDOW_MS, type PostPurchaseOffer } from "./post-purchase";
 export type { ProductRelated, ConversionEvent, OrderLink } from "./schema";
+export { lowStockCounts, recentOrderNotices, RECENT_NOTICES_MAX, type RecentOrderNotice } from "./urgency";
