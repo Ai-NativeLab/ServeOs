@@ -9,8 +9,12 @@ import { guardAction } from "./guard-action";
  * for why, and for why framework redirects still pass through.
  *
  * Use this, not a bare `useTransition`, whenever the callback calls an action.
+ *
+ * `name` is the action this transition runs (`"sendPo"`, `"postReceipt"`); it
+ * is what the console line for a rejection says failed. Required: a rejection
+ * logged without it cannot be told from any other.
  */
-export function useActionTransition(): [pending: boolean, startTransition: (action: () => Promise<void>) => void] {
+export function useActionTransition(name: string): [pending: boolean, startTransition: (action: () => Promise<void>) => void] {
   const [pending, startTransition] = useTransition();
-  return [pending, (action) => startTransition(() => guardAction(action))];
+  return [pending, (action) => startTransition(() => guardAction(action, undefined, name))];
 }

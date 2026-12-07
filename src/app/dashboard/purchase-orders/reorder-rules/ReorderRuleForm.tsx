@@ -34,8 +34,8 @@ export function ReorderRuleHeaderActions({
   suppliers: ReorderSupplierOption[];
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useActionTransition();
-  const [checking, startCheck] = useActionTransition();
+  const [pending, startTransition] = useActionTransition("upsertReorderRule");
+  const [checking, startCheck] = useActionTransition("runReorderCheck");
 
   const [itemId, setItemId] = useState(items[0]?.id ?? "");
   const [locationId, setLocationId] = useState(locations[0]?.id ?? "");

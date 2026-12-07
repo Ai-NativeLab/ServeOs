@@ -42,7 +42,7 @@ export function SupplierItemCatalog({
   availableItems: AvailableItem[];
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useActionTransition();
+  const [pending, startTransition] = useActionTransition("upsertSupplierItem");
 
   const [itemId, setItemId] = useState(availableItems[0]?.id ?? "");
   const [supplierSku, setSupplierSku] = useState("");

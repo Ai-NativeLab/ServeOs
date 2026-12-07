@@ -129,6 +129,13 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
   // failing the action's own request, which is what any non-domain server
   // failure looks like to the client.
   test("a failed purchasing action shows a toast and keeps the page", async ({ page }) => {
+    // The toast says the same thing for every failure, so the failure itself
+    // has to be on the console, named — or a genuine bug leaves no trace.
+    const consoleErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+
     await page.goto("/dashboard/purchase-orders/reorder-rules");
     await expect(page.getByRole("heading", { name: "Reorder rules", exact: true })).toBeVisible();
 
@@ -140,6 +147,7 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
     await page.getByRole("button", { name: "Run check now" }).click();
 
     await expect(page.getByText("Something went wrong. Please try again.")).toBeVisible();
+    await expect.poll(() => consoleErrors.some((line) => line.includes("[action] runReorderCheck failed"))).toBe(true);
     // Still the page they were on — not the error boundary that replaced it.
     await expect(page.getByRole("heading", { name: "Reorder rules", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Run check now" })).toBeEnabled();

@@ -21,7 +21,7 @@ export function PoActionBar({
     lines: ReceiveDialogLine[];
   };
 }) {
-  const [pending, startTransition] = useActionTransition();
+  const [pending, startTransition] = useActionTransition("sendPo");
 
   function handleSend() {
     startTransition(async () => {

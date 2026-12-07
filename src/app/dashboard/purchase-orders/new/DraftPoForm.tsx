@@ -36,7 +36,7 @@ export function DraftPoForm({
   items: FormItem[];
 }) {
   const router = useRouter();
-  const [pending, startTransition] = useActionTransition();
+  const [pending, startTransition] = useActionTransition("createDraftPo");
 
   const activeSuppliers = suppliers.filter((s) => s.isActive);
   const [supplierId, setSupplierId] = useState(activeSuppliers[0]?.id ?? "");

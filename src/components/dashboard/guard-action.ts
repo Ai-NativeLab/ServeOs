@@ -23,6 +23,14 @@ export const ACTION_FAILED_MESSAGE = "Something went wrong. Please try again.";
  * (#172). Toasting before rethrowing would swallow that navigation into
  * "Something went wrong".
  *
+ * THE ERROR IS LOGGED before the toast (`console.error`, with `name`). The
+ * toast is deliberately the same words for every failure, so without the log
+ * the failure itself was gone: a genuine bug looked exactly like a dropped
+ * connection, and neither left a trace. `name` says which action it was —
+ * the caller passes it, because the callback is a closure and carries no
+ * usable name of its own. After `unstable_rethrow`, so a redirect is never
+ * logged as a failure.
+ *
  * The same shape as ConfirmActionButton's catch, in one place. This only
  * guards the action's rejection — an error while RENDERING still reaches the
  * boundary, which is where a rendering bug belongs.
@@ -30,11 +38,13 @@ export const ACTION_FAILED_MESSAGE = "Something went wrong. Please try again.";
 export async function guardAction(
   action: () => Promise<void>,
   notify: (message: string) => void = toast.error,
+  name = "server action",
 ): Promise<void> {
   try {
     await action();
   } catch (err) {
     unstable_rethrow(err);
+    console.error(`[action] ${name} failed`, err);
     notify(ACTION_FAILED_MESSAGE);
   }
 }

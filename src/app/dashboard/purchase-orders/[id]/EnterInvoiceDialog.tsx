@@ -26,7 +26,7 @@ export function EnterInvoiceDialog({
   currentInvoiceTotal?: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useActionTransition();
+  const [pending, startTransition] = useActionTransition("enterInvoice");
   const [amount, setAmount] = useState(currentInvoiceTotal ? String(Number(currentInvoiceTotal)) : "");
 
   function onSubmit(e: React.FormEvent) {

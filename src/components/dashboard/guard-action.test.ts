@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { redirect, notFound } from "next/navigation";
@@ -45,6 +45,42 @@ describe("guardAction", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  // #159 review: the toast is the same for every failure, so without a log the
+  // failure itself was gone — a genuine bug looked exactly like a dropped
+  // connection, and neither left a trace in the browser console.
+  describe("logging", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("logs the error with the action's name BEFORE the toast, so a genuine bug is visible", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const notify = vi.fn();
+      const bug = new TypeError("Cannot read properties of undefined (reading 'id')");
+
+      await guardAction(async () => { throw bug; }, notify, "sendPo");
+
+      expect(logged).toHaveBeenCalledOnce();
+      const [message, error] = logged.mock.calls[0];
+      expect(message).toContain("sendPo");
+      expect(error).toBe(bug); // the error itself, stack and all — not a string of it
+      expect(logged.mock.invocationCallOrder[0]).toBeLessThan(notify.mock.invocationCallOrder[0]);
+    });
+
+    it("does not log a redirect or notFound — those are navigation, not failures, and still rethrow first", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      const toLogin = thrownBy(() => redirect("/login"));
+      await expect(guardAction(async () => { throw toLogin; }, vi.fn(), "sendPo")).rejects.toBe(toLogin);
+      const missing = thrownBy(() => notFound());
+      await expect(guardAction(async () => { throw missing; }, vi.fn(), "sendPo")).rejects.toBe(missing);
+      expect(logged).not.toHaveBeenCalled();
+    });
+
+    it("logs nothing when the action succeeds", async () => {
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+      await guardAction(async () => {}, vi.fn(), "sendPo");
+      expect(logged).not.toHaveBeenCalled();
+    });
+  });
+
   it("stays out of the way when the action succeeds", async () => {
     const notify = vi.fn();
     const ran = vi.fn();
@@ -75,5 +111,21 @@ describe("purchasing components route server actions through useActionTransition
     const source = readFileSync(path.join(DASHBOARD, file), "utf8");
     expect(source).toContain("useActionTransition");
     expect(source).not.toMatch(/\buseTransition\b/);
+  });
+
+  // Each transition says which action it runs, so the log line above names it.
+  it.each(Object.entries({
+    "purchase-orders/[id]/PoActionBar.tsx": ["sendPo"],
+    "purchase-orders/[id]/ReceiveStockDialog.tsx": ["postReceipt"],
+    "purchase-orders/[id]/EnterInvoiceDialog.tsx": ["enterInvoice"],
+    "purchase-orders/new/DraftPoForm.tsx": ["createDraftPo"],
+    "purchase-orders/reorder-rules/ReorderRuleForm.tsx": ["upsertReorderRule", "runReorderCheck"],
+    "suppliers/[id]/EditSupplierForm.tsx": ["updateSupplier"],
+    "suppliers/[id]/SupplierItemCatalog.tsx": ["upsertSupplierItem"],
+  }))("%s names its action(s)", (file, names) => {
+    const source = readFileSync(path.join(DASHBOARD, file), "utf8");
+    const named = [...source.matchAll(/useActionTransition\("([^"]+)"\)/g)].map((m) => m[1]);
+    expect(named).toEqual(names);
+    expect(source).not.toMatch(/useActionTransition\(\s*\)/);
   });
 });

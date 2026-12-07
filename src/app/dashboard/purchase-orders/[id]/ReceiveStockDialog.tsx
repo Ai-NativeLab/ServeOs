@@ -36,7 +36,7 @@ export function ReceiveStockDialog({
   lines: ReceiveDialogLine[];
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useActionTransition();
+  const [pending, startTransition] = useActionTransition("postReceipt");
   const [deliveryNote, setDeliveryNote] = useState("");
   const [expiryAt, setExpiryAt] = useState("");
 
