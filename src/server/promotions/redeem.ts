@@ -3,6 +3,7 @@ import type { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import type { AppliedPromotion } from "@/lib/promotions";
+import { phoneKey } from "@/lib/phone";
 import { promotions, orderPromotions, orderItemPromotions } from "./schema";
 import { CouponRejectedError, PromotionChangedError } from "./errors";
 
@@ -73,10 +74,13 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
       // Per-customer limits are coupon-only (validated on save): the row lock
       // taken by the UPDATE above serialises two orders from one customer, so
       // this count sees every earlier committed use.
-      if (live.perCustomerLimit !== null && (input.customerId || input.customerPhone)) {
+      if (live.perCustomerLimit !== null && (input.customerId || phoneKey(input.customerPhone))) {
+        // One number however it was typed (01…, +20…, 0020…): compared on the
+        // same key the customer directory groups guests by (migration 0059).
+        const key = phoneKey(input.customerPhone);
         const who = [
           input.customerId ? eq(orderPromotions.customerId, input.customerId) : undefined,
-          input.customerPhone ? eq(orderPromotions.customerPhone, input.customerPhone) : undefined,
+          key ? sql`customer_phone_key(${orderPromotions.customerPhone}) = ${key}` : undefined,
         ].filter((c) => c !== undefined);
         const [{ n }] = await tx.select({ n: count() }).from(orderPromotions)
           .where(and(eq(orderPromotions.promotionId, live.id), or(...who)));

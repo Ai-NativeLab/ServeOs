@@ -140,6 +140,18 @@ describe("placeOrder with promotions", () => {
     await expect(placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCE", customerPhone: "01099999999" }))).resolves.toBeTruthy();
   });
 
+  it("counts one number as one customer however it is spelled (review #2)", async () => {
+    const { t, branch, pizza } = await setup("pp-percust-spellings");
+    await createPromotion(t.id, { nameEn: "Once", code: "ONCEPP", type: "fixed", value: "10", perCustomerLimit: 1 }, audit);
+    const one = [{ productId: pizza.id, quantity: 1 }];
+    await placeOrder(t.id, order(branch.id, one, { couponCode: "ONCEPP", customerPhone: "01012345678" }));
+    for (const spelling of ["+201012345678", "00201012345678"]) {
+      const again = await placeOrder(t.id, order(branch.id, one, { couponCode: "ONCEPP", customerPhone: spelling })).catch((e) => e);
+      expect(again.code, spelling).toBe("coupon_exhausted");
+    }
+    expect(await orderCount(t.id)).toBe(1);
+  });
+
   it("refuses when the discount the shopper saw is no longer the server's", async () => {
     const { t, branch, pizza } = await setup("pp-changed");
     const p = await createPromotion(t.id, { nameEn: "Happy", type: "percentage", value: "20" }, audit);
