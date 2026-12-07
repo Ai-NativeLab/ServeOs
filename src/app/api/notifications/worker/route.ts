@@ -5,7 +5,7 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
-import { drainMissedOrderFollowUps, notConnectedSender, purgeMissedOrders } from "@/server/missed-orders";
+import { drainMissedOrderFollowUps, notConnectedSender, purgeMissedOrders, purgePlatformRateEvents } from "@/server/missed-orders";
 import { buildTenantUrl } from "@/lib/urls";
 
 /**
@@ -61,6 +61,8 @@ export async function GET(req: NextRequest) {
         restoreUrl: (slug, token) => buildTenantUrl(slug, `/checkout/restore?t=${encodeURIComponent(token)}`),
       }),
       purged: (await purgeMissedOrders()).deleted,
+      // The cross-store limit ledger only ever looks back a day.
+      platformRateEventsPurged: await purgePlatformRateEvents(),
     };
   } catch (error) {
     console.error("missed order follow-ups failed", error);

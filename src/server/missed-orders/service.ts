@@ -1,15 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, gte, ilike, inArray, isNotNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, ilike, inArray, isNotNull, lt, ne, or, type SQL } from "drizzle-orm";
 import { db } from "@/db/client";
 import { tenants } from "@/server/tenancy/schema";
 import { withTenant } from "@/db/with-tenant";
 import { placeOrder, type PlaceOrderResult } from "@/server/ordering/service";
-import { orders } from "@/server/ordering/schema";
+import { orders, paymentMethodEnum } from "@/server/ordering/schema";
+import { isMethodEnabled } from "@/server/payments/offline/methods";
+import { customers } from "@/server/customers/schema";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { phoneSearchFragments } from "@/lib/phone";
-import { missedOrders, type MissedOrder, type MissedOrderReason, type MissedOrderStatus } from "./schema";
-import { hashRestoreToken } from "./capture";
+import { missedOrders, missedOrderRestoreLinks, type MissedOrder, type MissedOrderReason, type MissedOrderStatus } from "./schema";
+import { hashRestoreToken, SCRUBBED } from "./capture";
+import { getTenantById } from "@/server/tenancy";
+import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
+import { sanitizeCapturedAnswers } from "@/lib/checkout-fields";
 import { MissedOrderNotFoundError, MissedOrderStateError } from "./errors";
 
 export const MISSED_PAGE_SIZE = 50;
@@ -93,32 +98,54 @@ export async function convertMissedOrder(
   const row = await getMissedOrder(tenantId, id);
   if (!ACTIONABLE.includes(row.status)) throw new MissedOrderStateError();
   if (!row.branchId) throw new MissedOrderStateError("The branch this cart was for no longer exists");
+  if (!row.phone) throw new MissedOrderStateError();
   const lines = row.cart.flatMap((l, i) => {
     const q = Math.floor(Number(input.quantities[i] ?? l.quantity));
     if (!Number.isFinite(q) || q < 1) return [];
     return [{ productId: l.productId, variantId: l.variantId, quantity: Math.min(q, 999), selectedOptionIds: l.selectedOptionIds, dimensions: l.dimensions }];
   });
+  // The captured answers and notes, judged by the store's fields as they are NOW (review fix).
+  const country = (await getTenantById(tenantId))?.country ?? "EG";
+  const judged = sanitizeCapturedAnswers(
+    await getCheckoutFieldsForCountry(tenantId, country),
+    { answers: row.formValues.answers, notes: input.notes ?? row.formValues.notes }, country,
+  );
+  // The shopper's own choices, where still valid (review fix): a transfer
+  // method the store still accepts and for which a reference was captured,
+  // else cash; the signed-in account while it is still active, else a guest.
+  const method = paymentMethodEnum.enumValues.find((m) => m === row.formValues.paymentMethod) ?? "cash";
+  const reference = row.formValues.paymentReference?.trim() || null;
+  const keepMethod = method !== "cash" && reference !== null && await isMethodEnabled(tenantId, method);
+  const [account] = row.customerId
+    ? await withTenant(tenantId, (tx) => tx.select({ id: customers.id }).from(customers)
+      .where(and(eq(customers.id, row.customerId!), eq(customers.status, "active"))).limit(1))
+    : [];
   return placeOrder(tenantId, {
     branchId: row.branchId,
+    paymentMethod: keepMethod ? method : "cash",
+    paymentReference: keepMethod ? reference! : undefined,
+    customerId: account?.id,
     channel: "web",
     fulfillmentType: input.fulfillmentType,
     customerName: input.customerName.trim() || row.customerName || "",
-    customerPhone: row.phone,
-    notes: input.notes ?? row.formValues.notes ?? undefined,
+    customerPhone: row.phone!,
+    notes: judged.notes ?? undefined,
     areaId: input.fulfillmentType === "delivery" ? (input.areaId ?? undefined) : undefined,
     addressText: input.fulfillmentType === "delivery" ? (input.addressText ?? undefined) : undefined,
-    checkoutAnswers: row.formValues.answers ?? [],
+    checkoutAnswers: judged.answers,
     locale: row.source.locale,
     lines,
     now: input.now,
     audit: { fingerprint: audit.fingerprint, actorUserId: audit.actorUserId ?? null, actorType: "user" },
     onPlaced: async (tx, placed) => {
       const [done] = await tx.update(missedOrders)
-        .set({ status: "converted", convertedOrderId: placed.orderId, convertedAt: new Date(), updatedAt: new Date() })
+        // Only the order link and the status stay; the personal data and cart go (review fix).
+        .set({ status: "converted", convertedOrderId: placed.orderId, convertedAt: new Date(), updatedAt: new Date(), ...SCRUBBED })
         .where(and(eq(missedOrders.id, id), inArray(missedOrders.status, ACTIONABLE)))
         .returning({ id: missedOrders.id });
       // Converted by someone else meanwhile: roll the order back rather than make two.
       if (!done) throw new MissedOrderStateError();
+      await tx.delete(missedOrderRestoreLinks).where(eq(missedOrderRestoreLinks.missedOrderId, id));
       await recordAuditEvent(auditCtx(tenantId, row.branchId, audit), {
         action: "missed_order.converted", entityType: "missed_order", entityId: id,
         summary: `Missed order converted to order #${placed.orderNumber}`,
@@ -131,17 +158,20 @@ export async function convertMissedOrder(
 
 /**
  * A link that refills this cart on the storefront (spec §5) — for the
- * follow-up message, and for the merchant to send by hand. Valid 7 days,
- * reusable until the record is converted; only its hash is stored. Audited.
+ * follow-up message, and for the merchant to send by hand. Valid 7 days, until
+ * the record is converted; only its hash is stored. Each link is its own row,
+ * so a new one never invalidates a link already sent (review fix). Audited.
  */
 export async function createRestoreLinkToken(tenantId: string, id: string, audit?: AuditActorInput, now = new Date()): Promise<string> {
   const token = randomBytes(24).toString("base64url");
   await withTenant(tenantId, async (tx) => {
-    const [row] = await tx.update(missedOrders)
-      .set({ restoreTokenHash: hashRestoreToken(token), restoreExpiresAt: new Date(now.getTime() + RESTORE_TTL_MS), updatedAt: now })
-      .where(and(eq(missedOrders.id, id), inArray(missedOrders.status, ACTIONABLE)))
-      .returning({ branchId: missedOrders.branchId });
+    const [row] = await tx.select({ id: missedOrders.id, branchId: missedOrders.branchId }).from(missedOrders)
+      .where(and(eq(missedOrders.id, id), inArray(missedOrders.status, ACTIONABLE))).limit(1).for("update");
     if (!row) throw new MissedOrderStateError();
+    await tx.insert(missedOrderRestoreLinks).values({
+      tenantId, missedOrderId: id, tokenHash: hashRestoreToken(token), expiresAt: new Date(now.getTime() + RESTORE_TTL_MS), createdAt: now,
+    });
+    await tx.update(missedOrders).set({ updatedAt: now }).where(eq(missedOrders.id, id));
     await recordAuditEvent(auditCtx(tenantId, row.branchId, audit), {
       action: "missed_order.restore_link_created", entityType: "missed_order", entityId: id,
       summary: "Cart restore link created", metadata: { roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType ?? "system",
@@ -150,14 +180,16 @@ export async function createRestoreLinkToken(tenantId: string, id: string, audit
   return token;
 }
 
-/** What the restore page needs; null when the token is unknown, expired or already used. */
+/** What the restore page needs; null when the token is unknown, expired or its record already converted. */
 export async function findByRestoreToken(tenantId: string, token: string, now = new Date()): Promise<MissedOrder | null> {
-  const [row] = await withTenant(tenantId, (tx) => tx.select().from(missedOrders).where(and(
-    eq(missedOrders.restoreTokenHash, hashRestoreToken(token)),
-    inArray(missedOrders.status, ACTIONABLE),
-    sql`${missedOrders.restoreExpiresAt} > ${now}`,
-  )).limit(1));
-  return row ?? null;
+  const [row] = await withTenant(tenantId, (tx) => tx.select({ m: missedOrders }).from(missedOrderRestoreLinks)
+    .innerJoin(missedOrders, eq(missedOrders.id, missedOrderRestoreLinks.missedOrderId))
+    .where(and(
+      eq(missedOrderRestoreLinks.tokenHash, hashRestoreToken(token)),
+      gt(missedOrderRestoreLinks.expiresAt, now),
+      inArray(missedOrders.status, ACTIONABLE),
+    )).limit(1));
+  return row?.m ?? null;
 }
 
 /** Spec §4: conversion with and without recovered missed orders, last 30 days, web. */

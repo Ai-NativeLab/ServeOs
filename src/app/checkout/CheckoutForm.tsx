@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_components/cart";
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
@@ -17,8 +17,8 @@ import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 import { groupAreas, OTHER_AREAS, type CheckoutArea } from "./area-choice";
-import { RESTORE_SESSION_KEY } from "./restore-session";
-import { MISSED_DEBOUNCE_MS, sendMissedSnapshot, type MissedSnapshot } from "./missed-capture";
+import { createMissedCapture, sendMissedSnapshot, type MissedSnapshot } from "./missed-capture";
+import { checkoutStoragePolicy } from "./restore/restored-checkout";
 import {
   resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail, COLUMN_FIELDS,
   type ResolvedCheckoutField, type CheckoutFieldKey,
@@ -66,6 +66,8 @@ export function CheckoutForm({
   checkoutFields,
   initialAreas,
   whatsappFollowUp = false,
+  checkoutToken = null,
+  restoreToken = null,
 }: {
   slug: string;
   branchId: string;
@@ -106,6 +108,10 @@ export function CheckoutForm({
   initialAreas?: CheckoutArea[];
   /** The store has a connected WhatsApp number (G5, #228): offer the follow-up consent box. */
   whatsappFollowUp?: boolean;
+  /** Signed by the server for this page (G5 review): names the store and this checkout session. Null = no capture. */
+  checkoutToken?: string | null;
+  /** Set when the page was opened from a missed order's cart link; the cart and details then came with the page. */
+  restoreToken?: string | null;
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
@@ -130,12 +136,11 @@ export function CheckoutForm({
     [checkoutFields, country],
   );
   const [extra, setExtra] = useState<Partial<Record<CheckoutFieldKey, string>>>({});
-  // Missed orders (G5, #228): this page's id, the shopper's WhatsApp consent,
-  // and a cart link's token when the shopper arrived through one.
-  const sessionId = useRef("");
-  const restoreToken = useRef<string | null>(null);
-  const orderPlaced = useRef(false);
-  const lastSnapshot = useRef<string>("");
+  // Missed orders (G5, #228): when the page may send a snapshot, and the
+  // shopper's WhatsApp consent. A page opened from a cart link leaves this
+  // browser's storage alone (review fix).
+  const capture = useMemo(() => createMissedCapture<MissedSnapshot>((snap, beacon) => sendMissedSnapshot(snap, { beacon })), []);
+  const storage = checkoutStoragePolicy(restoreToken !== null);
   const [whatsappConsent, setWhatsappConsent] = useState(false);
   // The store's email field doubles as the tax-receipt input ONLY when the
   // merchant designated it so (spec §2); a relabelled one is just a contact field.
@@ -188,6 +193,7 @@ export function CheckoutForm({
   useEffect(() => {
     const sync = () => setCart(loadCart());
     if (!initialCart) sync();
+    if (!storage.readSavedDetails) return;
     const saved = loadCustomer();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrating client-only saved customer details after mount
     setName((prev) => prev || saved.name);
@@ -196,14 +202,7 @@ export function CheckoutForm({
     setEmail((prev) => prev || saved.email);
     window.addEventListener("serveos-cart-changed", sync);
     return () => window.removeEventListener("serveos-cart-changed", sync);
-  }, [initialCart]);
-
-  useEffect(() => {
-    sessionId.current = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random()).slice(2);
-    try {
-      restoreToken.current = window.sessionStorage.getItem(RESTORE_SESSION_KEY);
-    } catch { /* storage blocked: no recovery attribution, nothing else lost */ }
-  }, []);
+  }, [initialCart, storage.readSavedDetails]);
 
   useEffect(() => {
     if (initialAreas) return;
@@ -287,59 +286,52 @@ export function CheckoutForm({
 
   const phoneValid = isValidCustomerPhone(phone, country);
   const snapshot = (reason: MissedSnapshot["reason"], reasonDetail?: string): MissedSnapshot => ({
-    slug, branchId, reason, reasonDetail, customerName: name, customerPhone: phone, whatsappConsent,
+    checkoutToken: checkoutToken ?? "", branchId, reason, reasonDetail, customerName: name, customerPhone: phone, whatsappConsent,
+    // Ids and quantities only: the server names and prices the cart from the catalogue.
     lines: cart.lines.map((l) => ({
-      productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
-      dimensions: l.dimensions, nameEn: l.nameEn, nameAr: l.nameAr, unitPrice: l.unitPrice,
+      productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds, dimensions: l.dimensions,
     })),
     formValues: {
       fulfillmentType: fulfillment, areaId: fulfillment === "delivery" ? areaId || null : null,
-      areaName: fulfillment === "delivery" && area ? area.nameEn : null,
+      areaName: null,
       addressText: fulfillment === "delivery" ? address : null, notes, paymentMethod: payMethod,
-      answers: Object.entries(extra).filter(([, v]) => v?.trim()).map(([key, value]) => {
-        const f = fields.find((x) => x.key === key);
-        return { key, labelEn: f ? checkoutFieldLabel(f, "en") : key, labelAr: f ? checkoutFieldLabel(f, "ar") : key, value: value! };
-      }),
+      paymentReference: selectedMethod ? payRef.trim() || null : null,
+      answers: Object.entries(extra).filter(([, v]) => v?.trim()).map(([key, value]) => ({ key, labelEn: key, labelAr: key, value: value! })),
     },
-    source: { locale, path: "/checkout", referrerHost: referrerHost(), sessionId: sessionId.current },
+    source: { locale, path: "/checkout", referrerHost: referrerHost() },
   });
   // Abandonment (spec §2): once the phone is valid, a snapshot 20 s after the
   // shopper stops typing, and one more when the page goes away. Never without
-  // a valid phone, never after the order was placed.
+  // a valid phone or a checkout token; never once submit has started, never
+  // after the order was placed (`capture`, review fix).
+  const canCapture = checkoutToken !== null && phoneValid && cart.lines.length > 0;
   const snapshotRef = useRef<(() => MissedSnapshot) | null>(null);
   useEffect(() => {
-    snapshotRef.current = () => snapshot("abandoned");
+    snapshotRef.current = canCapture ? () => snapshot("abandoned") : null;
   });
-  const snapshotKey = JSON.stringify([name, phone, extra, address, notes, areaId, fulfillment, payMethod, whatsappConsent, cart.lines.length, subtotal]);
+  const snapshotKey = JSON.stringify([name, phone, extra, address, notes, areaId, fulfillment, payMethod, payRef, whatsappConsent, cart.lines.length, subtotal]);
   useEffect(() => {
-    if (!phoneValid || cart.lines.length === 0) return;
-    const id = window.setTimeout(() => {
-      if (orderPlaced.current || !snapshotRef.current) return;
-      const snap = snapshotRef.current();
-      const key = JSON.stringify(snap);
-      if (key === lastSnapshot.current) return;
-      lastSnapshot.current = key;
-      sendMissedSnapshot(snap);
-    }, MISSED_DEBOUNCE_MS);
-    return () => window.clearTimeout(id);
-  }, [snapshotKey, phoneValid, cart.lines.length]);
+    if (!canCapture) {
+      capture.cancel();
+      return;
+    }
+    capture.changed(() => snapshotRef.current!());
+  }, [snapshotKey, canCapture, capture]);
   useEffect(() => {
     const onHide = () => {
-      if (orderPlaced.current || !snapshotRef.current || !isValidCustomerPhone(phone, country) || cart.lines.length === 0) return;
-      const snap = snapshotRef.current();
-      const key = JSON.stringify(snap);
-      if (key === lastSnapshot.current) return;
-      lastSnapshot.current = key;
-      sendMissedSnapshot(snap, { beacon: true });
+      if (snapshotRef.current) capture.pageHidden(snapshotRef.current);
     };
     window.addEventListener("pagehide", onHide);
-    return () => window.removeEventListener("pagehide", onHide);
-  }, [phone, country, cart.lines.length]);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+    };
+  }, [capture]);
+  useEffect(() => () => capture.cancel(), [capture]);
 
   /** A pre-check refused the submit: show why, and keep the attempt when the phone is valid. */
   function refuse(message: string, detail: string) {
     setError(message);
-    if (phoneValid && cart.lines.length > 0 && !orderPlaced.current) sendMissedSnapshot(snapshot("validation_failed", detail));
+    if (canCapture) capture.refused(snapshot("validation_failed", detail));
   }
 
   async function submit() {
@@ -395,6 +387,9 @@ export function CheckoutForm({
       return;
     }
     setSubmitting(true);
+    // From here the order request carries the attempt: the pending snapshot
+    // and the page-leave beacon are stopped (review fix).
+    capture.submitStarted();
     try {
       // The upload's id is threaded through as a local value inside
       // submitCheckoutOrder — state set here would not reach this submit's
@@ -428,16 +423,16 @@ export function CheckoutForm({
           // sent too, and the server refuses rather than charge a different one.
           couponCode: promotionSent.current.couponCode,
           expectedPromotionIds: promotionSent.current.promotionIds,
-          // Missed orders (G5, #228): the server keeps a refused attempt, and
-          // clears this page's own snapshots once the order is placed. The
-          // names and prices are what the shopper saw, for the merchant only.
-          sessionId: sessionId.current,
+          // Missed orders (G5, #228): the server keeps a refused attempt under
+          // this page's checkout token, and closes the shopper's missed orders
+          // once the order is placed; a cart link's record becomes converted.
+          checkoutToken: checkoutToken ?? undefined,
           whatsappConsent,
-          restoreToken: restoreToken.current ?? undefined,
+          restoreToken: restoreToken ?? undefined,
           missedFormValues: snapshot("refused").formValues,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
-            dimensions: l.dimensions, nameEn: l.nameEn, nameAr: l.nameAr, unitPrice: l.unitPrice,
+            dimensions: l.dimensions,
           })),
         },
       });
@@ -446,6 +441,7 @@ export function CheckoutForm({
         // the shopper's language whatever the route answered in.
         setError(apiErrorMessage({ t, locale }, outcome, "checkout.rxUploadFailed"));
         setSubmitting(false);
+        capture.submitFailed();
         return;
       }
       if (outcome.kind === "proof_upload_failed") {
@@ -454,6 +450,7 @@ export function CheckoutForm({
         // worded here by its code.
         setProofError(outcome.error ?? t(outcome.code === "too_large" ? "checkout.proofTooLarge" : "checkout.proofUploadFailed"));
         setSubmitting(false);
+        capture.submitFailed();
         return;
       }
       // Remember a fresh upload so a retry after a non-Rx refusal reuses it.
@@ -483,24 +480,28 @@ export function CheckoutForm({
           setError(apiErrorMessage({ t, locale }, data));
         }
         setSubmitting(false);
+        capture.submitFailed();
         return;
       }
-      orderPlaced.current = true;
-      try {
-        window.localStorage.setItem(CUSTOMER_KEY, JSON.stringify({ name, phone, address, email }));
-        window.sessionStorage.removeItem(RESTORE_SESSION_KEY);
-      } catch { /* best-effort */ }
+      capture.placed();
+      // A page opened from a cart link does not remember the shopper on this device.
+      if (storage.saveDetailsAfterOrder) {
+        try {
+          window.localStorage.setItem(CUSTOMER_KEY, JSON.stringify({ name, phone, address, email }));
+        } catch { /* best-effort */ }
+      }
       // A 201 from /api/orders always carries both (placeOrder's result).
       const placed = data as { statusToken: string; orderNumber: number };
       rememberOrder({
         token: placed.statusToken, orderNumber: placed.orderNumber,
         placedAt: new Date().toISOString(), status: "pending",
       });
-      clearCart();
+      if (storage.clearDeviceCartAfterOrder) clearCart();
       window.location.href = `/order/${placed.statusToken}`;
     } catch {
       setError(t("common.networkError"));
       setSubmitting(false);
+      capture.submitFailed();
     }
   }
 
@@ -699,8 +700,8 @@ export function CheckoutForm({
 
       <div className="card-lift space-y-3 rounded-2xl border border-border bg-card p-4">
         {fields.map((f) => (
+          <Fragment key={f.key}>
           <FieldInput
-            key={f.key}
             field={f}
             label={checkoutFieldLabel(f, locale)}
             placeholder={(locale === "ar" ? f.placeholderAr : f.placeholderEn) ?? defaultPlaceholder(f)}
@@ -714,6 +715,12 @@ export function CheckoutForm({
               else setExtra((prev) => ({ ...prev, [f.key]: v }));
             }}
           />
+          {/* G5 (#228, review fix): before the shopper types, right under the
+              phone, what may happen to what they enter here. */}
+          {f.key === "phone" && (
+            <p className="-mt-1 text-xs text-muted-foreground" data-testid="missed-notice">{t("checkout.missedNotice")}</p>
+          )}
+          </Fragment>
         ))}
         {/* OPTIONAL, and the label says what it is FOR rather than just what it
             is. An address asked for with no stated purpose reads as a mailing
@@ -740,8 +747,6 @@ export function CheckoutForm({
             {t("checkout.whatsappConsent")}
           </label>
         )}
-        {/* G5 (#228): the details typed here are kept if the order does not go through. */}
-        <p className="text-xs text-muted-foreground" data-testid="missed-notice">{t("checkout.missedNotice")}</p>
         {fulfillment === "delivery" && (
           <>
             {areaGroups.structured && (

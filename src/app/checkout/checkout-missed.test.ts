@@ -19,9 +19,20 @@ const render = (locale: "en" | "ar", extra: Record<string, unknown> = {}) => ren
 );
 
 describe("CheckoutForm and missed orders (G5, #228)", () => {
-  it("tells the shopper, in both languages, that what they enter may be used to help complete the order", () => {
-    expect(render("en")).toContain("The details you enter may be used to help you complete this order.");
-    expect(render("ar")).toContain("قد تُستخدم البيانات التي تدخلها لمساعدتك على إتمام هذا الطلب.");
+  it("tells the shopper, in both languages and right under the phone field, that what they enter may be kept and used to contact them", () => {
+    for (const [locale, text] of [
+      ["en", "Details you enter here may be kept for up to 30 days even if you don&#x27;t place the order, and the store may contact you about it."],
+      ["ar", "قد نحتفظ بالبيانات التي تدخلها هنا لمدة تصل إلى 30 يومًا حتى إن لم تُرسل الطلب، وقد يتواصل معك المتجر بخصوصه."],
+    ] as const) {
+      const html = render(locale);
+      expect(html).toContain(text);
+      // Shown before anything is typed, directly after the phone input and before the next field.
+      const phone = html.indexOf('id="co-phone"');
+      const notice = html.indexOf('data-testid="missed-notice"');
+      expect(phone).toBeGreaterThan(-1);
+      expect(notice).toBeGreaterThan(phone);
+      expect(html.indexOf('id="co-notes"')).toBeGreaterThan(notice);
+    }
   });
 
   it("asks for WhatsApp consent only when the store has a connected WhatsApp number, unticked", () => {

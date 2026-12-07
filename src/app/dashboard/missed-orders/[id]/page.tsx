@@ -5,6 +5,8 @@ import { getMissedOrder } from "@/server/missed-orders";
 import { listDeliveryAreas } from "@/server/branches/service";
 import { getTenantById } from "@/server/tenancy";
 import { formatDayTime } from "@/lib/datetime";
+import { recordMissedOrderView } from "@/server/audit/read-events";
+import { actionAudit } from "@/server/audit/action-context";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
@@ -22,6 +24,8 @@ export default async function MissedOrderPage({ params }: { params: Promise<{ id
   const { id } = await params;
   const ctx = await requireCustomersPermission();
   const [m, tenant] = await Promise.all([getMissedOrder(ctx.tenantId, id), getTenantById(ctx.tenantId)]);
+  // The shopper's details, answers and cart on one screen: a sensitive read.
+  await recordMissedOrderView(ctx.tenantId, m.id, await actionAudit(ctx));
   const areas = m.branchId ? (await listDeliveryAreas(ctx.tenantId, m.branchId)).filter((a) => a.isActive) : [];
   const actionable = m.status === "open" || m.status === "followed_up";
   const fv = m.formValues;
@@ -33,7 +37,7 @@ export default async function MissedOrderPage({ params }: { params: Promise<{ id
       </Link>
       <PageHeader
         eyebrow="Missed order"
-        title={m.customerName || m.phone}
+        title={m.customerName || m.phone || "Converted missed order"}
         description={`Captured ${formatDayTime(m.createdAt, tenant?.timezone ?? "Africa/Cairo")} · ${m.reason}${m.reasonDetail ? ` (${m.reasonDetail})` : ""} · ${m.status}`}
       />
 
@@ -59,7 +63,7 @@ export default async function MissedOrderPage({ params }: { params: Promise<{ id
             </div>
             <div className="grid gap-1.5">
               <Label>Phone</Label>
-              <div className="font-mono text-sm" dir="ltr">{m.phone}</div>
+              <div className="font-mono text-sm" dir="ltr">{m.phone ?? "—"}</div>
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="mo-fulfillment">Fulfilment</Label>
@@ -92,7 +96,7 @@ export default async function MissedOrderPage({ params }: { params: Promise<{ id
             </dl>
           )}
           <p className="text-xs text-muted-foreground">
-            Prices, stock, the delivery fee and automatic offers are worked out again when you confirm, exactly as for a shopper. Paid cash on delivery. A coupon the shopper tried is not re-applied.
+            Prices, stock, the delivery fee and automatic offers are worked out again when you confirm, exactly as for a shopper. The shopper&rsquo;s payment method is kept when your store still accepts it and they gave a transfer reference, otherwise it is cash on delivery; a signed-in shopper&rsquo;s account is attached while it is active. A coupon the shopper tried is not re-applied. Once converted, the shopper&rsquo;s details and cart are deleted from this record.
           </p>
           {actionable && <div><SubmitButton>Convert to order</SubmitButton></div>}
         </ToastForm>

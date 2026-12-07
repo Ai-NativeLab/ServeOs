@@ -6,7 +6,7 @@ import { tenants } from "@/server/tenancy/schema";
 import { users } from "@/server/auth/schema";
 import { auditEvents } from "./schema";
 import { verifyChain } from "./verifier";
-import { recordFinancialView, recordCustomerPiiView, recordCustomerProfileView, recordCustomerDirectoryView } from "./read-events";
+import { recordFinancialView, recordCustomerPiiView, recordCustomerProfileView, recordCustomerDirectoryView, recordMissedOrdersListView, recordMissedOrderView } from "./read-events";
 import type { AuditActorInput } from "./service";
 
 const fp = () => ({ deviceId: null, deviceTokenHash: null, appVersion: null, ip: null, userAgent: null });
@@ -70,6 +70,26 @@ describe("sensitive read emission", () => {
     expect(row.entityType).toBe("customer");
     expect(row.entityId).toBe("directory");
     expect(row.metadata).toEqual({ page: 2, searched: true, shown: 7, fields: ["name", "phone", "email"], roleKey: "owner" });
+    expect((await verifyChain(tenantId)).ok).toBe(true);
+  });
+
+  it("recordMissedOrdersListView records that the missed-orders list was viewed, never the search text", async () => {
+    const { tenantId, actor } = await seed();
+    await recordMissedOrdersListView(tenantId, { page: 1, searched: true, shown: 3 }, actor);
+    const [row] = await eventsFor(tenantId, "missed_order.list_viewed");
+    expect(row.entityType).toBe("missed_order");
+    expect(row.entityId).toBe("list");
+    expect(row.metadata).toEqual({ page: 1, searched: true, shown: 3, fields: ["name", "phone", "cart"], roleKey: "owner" });
+    expect((await verifyChain(tenantId)).ok).toBe(true);
+  });
+
+  it("recordMissedOrderView records which missed order's details were opened, naming fields not values", async () => {
+    const { tenantId, actor } = await seed();
+    await recordMissedOrderView(tenantId, "missed-1", actor);
+    const [row] = await eventsFor(tenantId, "missed_order.viewed");
+    expect(row.entityId).toBe("missed-1");
+    expect(row.actorType).toBe("user");
+    expect(row.metadata).toEqual({ fields: ["name", "phone", "address", "answers", "cart"], roleKey: "owner" });
     expect((await verifyChain(tenantId)).ok).toBe(true);
   });
 });

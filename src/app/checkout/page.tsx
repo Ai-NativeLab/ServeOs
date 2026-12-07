@@ -17,15 +17,18 @@ import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { loadPromotionRules } from "@/server/promotions";
 import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 import { resolveAccountForTenant } from "@/server/whatsapp/routing";
+import { findByRestoreToken } from "@/server/missed-orders";
+import { issueCheckoutToken } from "@/server/missed-orders/checkout-token";
+import { restoredCheckout } from "./restore/restored-checkout";
 
 export default async function CheckoutPage({
   searchParams,
 }: {
-  searchParams: Promise<{ slug?: string; branch?: string }>;
+  searchParams: Promise<{ slug?: string; branch?: string; restore?: string }>;
 }) {
   const h = await headers();
   const headerSlug = h.get("x-tenant-slug");
-  const { slug: querySlug, branch: branchParam } = await searchParams;
+  const { slug: querySlug, branch: branchParam, restore: restoreParam } = await searchParams;
   const slug = headerSlug ?? querySlug;
   const { t } = await getI18n();
   if (!slug) {
@@ -90,6 +93,11 @@ export default async function CheckoutPage({
     resolveAccountForTenant(tenant.id),
   ]);
 
+  // A missed order's cart link (G5, #228): the cart and the shopper's details
+  // come with this page from the server — never through browser storage.
+  const missed = restoreParam ? await findByRestoreToken(tenant.id, restoreParam.slice(0, 128)) : null;
+  const restored = missed && missed.branchId === branch.id ? restoredCheckout(missed, restoreParam!.slice(0, 128)) : null;
+
   const now = new Date();
   const openState = getBranchOpenState(branch, tenant.timezone, now);
   const today = localDateKey(now, tenant.timezone);
@@ -117,9 +125,12 @@ export default async function CheckoutPage({
         </header>
         <CheckoutForm
           slug={slug}
-          initialName={me?.name ?? ""}
-          initialPhone={me?.phone ?? ""}
-          initialAddress={me?.defaultAddressText ?? ""}
+          initialName={restored?.name || me?.name || ""}
+          initialPhone={restored?.phone || me?.phone || ""}
+          initialAddress={restored?.address || me?.defaultAddressText || ""}
+          initialCart={restored?.cart}
+          restoreToken={restored?.token ?? null}
+          checkoutToken={issueCheckoutToken(tenant.id)}
           initialEmail={fiscalEnabled ? (me?.email ?? "") : ""}
           fiscalEnabled={fiscalEnabled}
           branchId={branch.id}

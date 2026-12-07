@@ -27,7 +27,7 @@ test("an abandoned checkout appears in the dashboard and is converted into an or
   await page.getByRole("button", { name: "Add Garlic Bread to cart" }).click();
   await page.getByRole("button", { name: /View cart/ }).click();
   await page.getByRole("link", { name: /Checkout/ }).click();
-  await expect(page.getByTestId("missed-notice")).toHaveText("The details you enter may be used to help you complete this order.");
+  await expect(page.getByTestId("missed-notice")).toHaveText("Details you enter here may be kept for up to 30 days even if you don't place the order, and the store may contact you about it.");
   await page.getByRole("button", { name: "Pickup" }).click();
   await page.getByPlaceholder("Name").fill(NAME);
   await page.locator("#co-phone").fill(PHONE);
@@ -57,6 +57,7 @@ test("an abandoned checkout appears in the dashboard and is converted into an or
   const order = await getOrder(tenant.id, orderId);
   expect(order.customerName).toBe(NAME);
   expect(order.items[0].nameEn).toBe("Garlic Bread");
-  const [missed] = await withTenant(tenant.id, (tx) => tx.select().from(missedOrders).where(eq(missedOrders.customerName, NAME)));
-  expect(missed).toMatchObject({ status: "converted", convertedOrderId: orderId, reason: "abandoned" });
+  // Once converted, only the order link and the status stay (review fix).
+  const [missed] = await withTenant(tenant.id, (tx) => tx.select().from(missedOrders).where(eq(missedOrders.convertedOrderId, orderId)));
+  expect(missed).toMatchObject({ status: "converted", reason: "abandoned", customerName: null, phone: null });
 });

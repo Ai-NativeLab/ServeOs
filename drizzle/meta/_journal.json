@@ -477,6 +477,13 @@
       "when": 1796672417746,
       "tag": "0067_worthless_beast",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796672583133,
+      "tag": "0068_smooth_otto_octavius",
+      "breakpoints": true
     }
   ]
 }
