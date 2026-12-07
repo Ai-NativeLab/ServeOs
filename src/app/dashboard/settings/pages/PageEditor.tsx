@@ -11,7 +11,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { sectionChanges, storePagePath, type PageDocument, type PageKind, type Section, type SectionType } from "@/server/pages/sections";
+import { sectionChanges, storePagePath, type DocumentKind, type PageDocument, type Section, type SectionType } from "@/server/pages/sections";
 import { PAGES_PREVIEW_FOCUS } from "@/server/pages/preview";
 import { PREVIEW_EXPIRED } from "@/server/themes/render";
 import { renewalDelay } from "../theme/preview-session";
@@ -28,11 +28,26 @@ import { SectionSettingsForm, type CatalogOption } from "./SectionSettingsForm";
 
 type Confirm = "publish" | "unpublish" | null;
 
+/** The server actions behind the editor — store pages by default; landing pages pass their own (#239). */
+export type EditorActions = {
+  save: (id: string, doc: unknown) => Promise<PageActionResult>;
+  publish: (id: string, doc: unknown) => Promise<PageActionResult>;
+  discard?: (id: string) => Promise<PageActionResult>;
+  revert: (id: string) => Promise<PageActionResult>;
+  unpublish: (id: string) => Promise<PageActionResult>;
+  issuePreview: (id: string) => Promise<{ url: string; origin: string; expiresAt: string }>;
+};
+
+const PAGE_ACTIONS: EditorActions = {
+  save: savePageDraftAction, publish: publishPageAction, discard: discardPageDraftAction,
+  revert: revertPageAction, unpublish: unpublishPageAction, issuePreview: issuePagePreviewLinkAction,
+};
+
 export function PageEditor({
-  id, kind, slug, initial, published, canRevert, catalog, extraActions,
+  id, kind, slug, initial, published, canRevert, catalog, extraActions, actions = PAGE_ACTIONS,
 }: {
   id: string;
-  kind: PageKind;
+  kind: DocumentKind;
   slug: string;
   initial: PageDocument;
   published: PageDocument | null;
@@ -40,6 +55,7 @@ export function PageEditor({
   catalog: CatalogOption[];
   /** Page-kind specific controls (delete a custom page). */
   extraActions?: React.ReactNode;
+  actions?: EditorActions;
 }) {
   const router = useRouter();
   const [doc, setDoc] = useState<PageDocument>(initial);
@@ -72,7 +88,7 @@ export function PageEditor({
   // One preview link per editor session, on the store's own host.
   useEffect(() => {
     let live = true;
-    issuePagePreviewLinkAction(id)
+    actions.issuePreview(id)
       .then((link) => {
         if (!live) return;
         setPreview({ ...link, token: new URL(link.url).searchParams.get("themePreview") ?? "" });
@@ -82,6 +98,9 @@ export function PageEditor({
     return () => {
       live = false;
     };
+    // One link per editor session: a re-rendered page hands in a new `actions`
+    // object (same server actions), which must not issue another link.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, previewSession]);
 
   // Renewed before it expires while the editor stays open (as the theme customizer does).
@@ -148,11 +167,12 @@ export function PageEditor({
       router.refresh();
     });
 
-  const save = () => act(() => savePageDraftAction(id, doc), "Draft saved — the preview shows it now.");
-  const publish = () => act(() => publishPageAction(id, doc), "Published — shoppers see it now.", () => setConfirming(null));
-  const discard = () => act(() => discardPageDraftAction(id), "Unpublished changes discarded.");
-  const revert = () => act(() => revertPageAction(id), "Reverted to the previous version.");
-  const unpublish = () => act(() => unpublishPageAction(id), kind === "home" ? "Your home page is back to its original layout." : "Page taken off your store.", () => setConfirming(null));
+  const save = () => act(() => actions.save(id, doc), "Draft saved — the preview shows it now.");
+  const publish = () => act(() => actions.publish(id, doc), "Published — shoppers see it now.", () => setConfirming(null));
+  const discardAction = actions.discard;
+  const discard = discardAction ? () => act(() => discardAction(id), "Unpublished changes discarded.") : null;
+  const revert = () => act(() => actions.revert(id), "Reverted to the previous version.");
+  const unpublish = () => act(() => actions.unpublish(id), kind === "home" ? "Your home page is back to its original layout." : "Page taken off your store.", () => setConfirming(null));
 
   const summary = (d: PageDocument | null) =>
     d ? d.sections.map((s) => `${sectionLabel(s)}${s.hidden ? " (hidden)" : ""}`) : [];
@@ -172,7 +192,7 @@ export function PageEditor({
                 <Input id="page-title-ar" dir="rtl" maxLength={80} value={doc.titleAr} onChange={(e) => setDoc((d) => ({ ...d, titleAr: e.target.value }))} />
               </div>
             </div>
-            <p className="text-xs text-muted-foreground" dir="ltr">Address: {storePagePath(slug)}</p>
+            <p className="text-xs text-muted-foreground" dir="ltr">Address: {kind === "landing" ? `/lp/${slug}` : storePagePath(slug)}</p>
           </Card>
         )}
 
@@ -294,7 +314,7 @@ export function PageEditor({
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" disabled={pending} onClick={save}>Save draft</Button>
           <Button type="button" disabled={pending} onClick={() => setConfirming("publish")}>Publish</Button>
-          <Button type="button" variant="ghost" disabled={pending} onClick={discard}>Discard changes</Button>
+          {discard && <Button type="button" variant="ghost" disabled={pending} onClick={discard}>Discard changes</Button>}
           {canRevert && <Button type="button" variant="ghost" disabled={pending} onClick={revert}>Revert to previous</Button>}
           {published && (
             <Button type="button" variant="ghost" disabled={pending} onClick={() => setConfirming("unpublish")}>

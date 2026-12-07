@@ -19,8 +19,17 @@ describe("settings tabs — Pages (#238)", () => {
   it("shows Pages after Theme to owners and managers, not staff", () => {
     const pages = "/dashboard/settings/pages";
     const owner = visibleSettingsTabs(["owner"]).map((t) => t.href);
-    expect(owner.slice(-2)).toEqual(["/dashboard/settings/theme", pages]);
+    expect(owner.indexOf(pages)).toBe(owner.indexOf("/dashboard/settings/theme") + 1);
     expect(visibleSettingsTabs(["manager"]).map((t) => t.href)).toContain(pages);
     expect(visibleSettingsTabs(["staff"]).map((t) => t.href)).not.toContain(pages);
+  });
+});
+
+describe("settings tabs — Landing pages (#239)", () => {
+  it("shows Landing pages last to owners and managers, not staff", () => {
+    const landing = "/dashboard/settings/landing";
+    expect(visibleSettingsTabs(["owner"]).map((t) => t.href).at(-1)).toBe(landing);
+    expect(visibleSettingsTabs(["manager"]).map((t) => t.href)).toContain(landing);
+    expect(visibleSettingsTabs(["staff"]).map((t) => t.href)).not.toContain(landing);
   });
 });
