@@ -11,10 +11,10 @@ import { getTenantById } from "@/server/tenancy";
 import { lastWhatsappCart } from "@/server/whatsapp/reorder";
 import { orders } from "@/server/ordering/schema";
 import {
-  getPublishedMenu, listProducts, updateProduct, deleteProduct, createProduct,
+  getPublishedMenu, listProducts, updateProduct, deleteProduct, createProduct, deleteCategory, listCategories,
 } from "./service";
 import { archiveProduct, restoreProduct, listArchivedProducts, productHasSales } from "./archive";
-import { ProductArchivedError, ProductHasHistoryError } from "./errors";
+import { CategoryNotEmptyError, ProductArchivedError, ProductHasHistoryError } from "./errors";
 import { seedCatalogTenant, seedProduct } from "./test-fixtures";
 
 async function events(tenantId: string, action: string) {
@@ -129,5 +129,23 @@ describe("archive instead of hard delete", () => {
     const b = await seedCatalogTenant();
     await expect(archiveProduct(b.tenantId, a.p.id)).rejects.toThrow();
     expect((await getPublishedMenu(a.tenantId)).categories.flatMap((c) => c.products)).toHaveLength(1);
+  });
+
+  it("a category holding only archived products is not deleted, and the refusal says they are archived (review #7)", async () => {
+    const { tenantId, category } = await seedCatalogTenant();
+    const p = await seedProduct(tenantId, category.id);
+    await archiveProduct(tenantId, p.id);
+    const err = await deleteCategory(tenantId, category.id).catch((e) => e);
+    expect(err).toBeInstanceOf(CategoryNotEmptyError);
+    expect(err).toMatchObject({ live: 0, archived: 1 });
+    expect(err.messageFor("en")).toMatch(/1 archived product/);
+    expect(err.messageFor("en")).toMatch(/Archived/);
+    expect(err.messageFor("ar")).toMatch(/مؤرشف/);
+    expect((await listCategories(tenantId)).map((c) => c.id)).toContain(category.id);
+
+    // Once the archived product is permanently deleted (never sold), the category can go.
+    await deleteProduct(tenantId, p.id);
+    await deleteCategory(tenantId, category.id);
+    expect(await listCategories(tenantId)).toHaveLength(0);
   });
 });

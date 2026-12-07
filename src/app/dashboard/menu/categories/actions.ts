@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { requireMenuPermission } from "../../menu-permission";
 import { createCategory, updateCategory, deleteCategory } from "@/server/catalog/service";
 import { actionAudit } from "@/server/audit/action-context";
+import { domainErrorValue } from "../../action-errors";
 
 export async function createCategoryAction(formData: FormData) {
   const ctx = await requireMenuPermission();
@@ -29,8 +30,13 @@ export async function updateCategoryAction(categoryId: string, formData: FormDat
   redirect("/dashboard/menu");
 }
 
-export async function deleteCategoryAction(categoryId: string) {
+export async function deleteCategoryAction(categoryId: string): Promise<void | { error: string }> {
   const ctx = await requireMenuPermission();
-  await deleteCategory(ctx.tenantId, categoryId, await actionAudit(ctx));
+  try {
+    await deleteCategory(ctx.tenantId, categoryId, await actionAudit(ctx));
+  } catch (e) {
+    // Returned, not thrown: a thrown DomainError's message does not survive to the toast.
+    return domainErrorValue(e);
+  }
   revalidatePath("/dashboard/menu");
 }

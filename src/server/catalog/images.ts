@@ -20,13 +20,15 @@ import { ProductNotFoundError } from "./errors";
 export const MAX_PRODUCT_IMAGES = 8;
 
 /**
- * An http(s) URL, or a root-relative path on our own site (the demo seed's
- * committed photos live at `/marketing/demo/…`). Anything else — javascript:,
- * data:, protocol-relative `//host`, backslash tricks — is refused.
+ * An http(s) URL. A root-relative path on our own site is accepted only with
+ * `allowSitePaths` — the demo seed's committed photos at `/marketing/demo/…`
+ * — never from a merchant: such a path means "this host", which differs per
+ * surface (a store subdomain, the POS renderer's file://). Anything else —
+ * javascript:, data:, protocol-relative `//host`, backslash tricks — is refused.
  */
-export function normalizeImageUrl(raw: string): string | null {
+export function normalizeImageUrl(raw: string, opts: { allowSitePaths?: boolean } = {}): string | null {
   const v = raw.trim();
-  if (/^\/(?![\/\\])[^\s\\]*$/.test(v)) return v;
+  if (/^\/(?![\/\\])[^\s\\]*$/.test(v)) return opts.allowSitePaths ? v : null;
   return sanitizeHttpUrl(v);
 }
 
@@ -50,9 +52,15 @@ function auditMeta(audit: AuditActorInput | undefined, extra: Record<string, unk
   return { roleKey: audit?.roleKey ?? null, ...extra };
 }
 
-async function requireProduct(tx: Tx, tenantId: string, productId: string): Promise<void> {
+/**
+ * Locks the product row for the rest of the transaction. Every gallery writer
+ * takes it before reading the gallery, so concurrent uploads queue one behind
+ * another and each sees the previous one's image — the count check before an
+ * insert cannot be raced past MAX_PRODUCT_IMAGES.
+ */
+async function lockProduct(tx: Tx, tenantId: string, productId: string): Promise<void> {
   const [p] = await tx.select({ id: products.id }).from(products)
-    .where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).limit(1);
+    .where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).limit(1).for("update");
   if (!p) throw new ProductNotFoundError();
 }
 
@@ -85,7 +93,7 @@ export async function addProductImage(tenantId: string, productId: string, rawUr
   const url = normalizeImageUrl(rawUrl);
   if (!url) throw new ProductImageError("bad_url");
   return withTenant(tenantId, async (tx) => {
-    await requireProduct(tx, tenantId, productId);
+    await lockProduct(tx, tenantId, productId);
     const current = await imagesOnTx(tx, productId);
     if (current.length >= MAX_PRODUCT_IMAGES) throw new ProductImageError("too_many");
     const [row] = await tx.insert(productImages).values({ tenantId, productId, url, sortOrder: current.length }).returning();
@@ -102,6 +110,7 @@ export async function addProductImage(tenantId: string, productId: string, rawUr
 
 export async function removeProductImage(tenantId: string, productId: string, imageId: string, audit?: AuditActorInput): Promise<void> {
   await withTenant(tenantId, async (tx) => {
+    await lockProduct(tx, tenantId, productId).catch(() => { throw new ProductImageError("not_found"); });
     const current = await imagesOnTx(tx, productId);
     const target = current.find((i) => i.id === imageId);
     if (!target || target.tenantId !== tenantId) throw new ProductImageError("not_found");
@@ -119,6 +128,7 @@ export async function removeProductImage(tenantId: string, productId: string, im
 /** `orderedIds` must name every image of the product exactly once. */
 export async function reorderProductImages(tenantId: string, productId: string, orderedIds: string[], audit?: AuditActorInput): Promise<void> {
   await withTenant(tenantId, async (tx) => {
+    await lockProduct(tx, tenantId, productId);
     const current = await imagesOnTx(tx, productId);
     const byId = new Map(current.map((i) => [i.id, i]));
     if (orderedIds.length !== current.length || new Set(orderedIds).size !== orderedIds.length || !orderedIds.every((id) => byId.has(id))) {
@@ -146,7 +156,10 @@ export async function setPrimaryProductImage(tenantId: string, productId: string
  * inserted in front otherwise); `null` removes the current primary. Runs on
  * the caller's transaction, beside the caller's own product event.
  */
-export async function applyPrimaryImageUrl(tx: Tx, tenantId: string, productId: string, rawUrl: string | null): Promise<void> {
+export async function applyPrimaryImageUrl(
+  tx: Tx, tenantId: string, productId: string, rawUrl: string | null, opts: { allowSitePaths?: boolean } = {},
+): Promise<void> {
+  await lockProduct(tx, tenantId, productId);
   const current = await imagesOnTx(tx, productId);
   if (rawUrl === null || rawUrl === "") {
     if (current.length === 0) {
@@ -157,11 +170,18 @@ export async function applyPrimaryImageUrl(tx: Tx, tenantId: string, productId: 
     await writeOrder(tx, productId, current.slice(1));
     return;
   }
-  const url = normalizeImageUrl(rawUrl);
-  if (!url) throw new ProductImageError("bad_url");
-  const existing = current.find((i) => i.url === url);
+  // An image already in the gallery is promoted as stored — the product form
+  // posts the current image back on every save, including a seeded site path.
+  const existing = current.find((i) => i.url === rawUrl.trim());
   if (existing) {
     await writeOrder(tx, productId, [existing, ...current.filter((i) => i.id !== existing.id)]);
+    return;
+  }
+  const url = normalizeImageUrl(rawUrl, opts);
+  if (!url) throw new ProductImageError("bad_url");
+  const already = current.find((i) => i.url === url);
+  if (already) {
+    await writeOrder(tx, productId, [already, ...current.filter((i) => i.id !== already.id)]);
     return;
   }
   if (current.length >= MAX_PRODUCT_IMAGES) throw new ProductImageError("too_many");

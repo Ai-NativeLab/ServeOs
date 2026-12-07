@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { checkQuota } from "@/server/entitlements/service";
 import { getTenantById } from "@/server/tenancy";
@@ -100,10 +100,16 @@ export async function updateCategory(tenantId: string, categoryId: string, input
 }
 
 export async function deleteCategory(tenantId: string, categoryId: string, audit?: AuditActorInput): Promise<void> {
-  const [{ value }] = await withTenant(tenantId, (tx) =>
-    tx.select({ value: count() }).from(products).where(eq(products.categoryId, categoryId)),
+  // Archived products count: they still belong here (restore returns them to
+  // this category, and products.category_id is ON DELETE RESTRICT). The error
+  // says which kind is left, because archived ones are not on the menu page.
+  const [counts] = await withTenant(tenantId, (tx) =>
+    tx.select({
+      live: sql<number>`count(*) FILTER (WHERE ${products.archivedAt} IS NULL)::int`,
+      archived: sql<number>`count(*) FILTER (WHERE ${products.archivedAt} IS NOT NULL)::int`,
+    }).from(products).where(eq(products.categoryId, categoryId)),
   );
-  if (Number(value) > 0) throw new CategoryNotEmptyError();
+  if (Number(counts.live) + Number(counts.archived) > 0) throw new CategoryNotEmptyError(Number(counts.live), Number(counts.archived));
   await withTenant(tenantId, async (tx) => {
     await tx.delete(categories).where(and(eq(categories.id, categoryId), eq(categories.tenantId, tenantId)));
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -180,13 +186,16 @@ export async function assertCanAddProducts(tenantId: string, adding = 1): Promis
   await checkQuota(tenantId, "products", live + adding - 1);
 }
 
-export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput): Promise<Product> {
+/** `allowSiteImagePaths`: the demo seed's own `/marketing/demo/…` photos. Never set from a merchant request. */
+export type CreateProductOptions = { allowSiteImagePaths?: boolean };
+
+export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput, opts: CreateProductOptions = {}): Promise<Product> {
   await assertCanAddProducts(tenantId);
   return withTenant(tenantId, async (tx) => {
     const { imageUrl, ...fields } = input;
     const [inserted] = await tx.insert(products).values({ ...fields, tenantId }).returning();
     // G9: the single-image field lands as the gallery's primary (and mirrors back).
-    if (imageUrl) await applyPrimaryImageUrl(tx, tenantId, inserted.id, imageUrl);
+    if (imageUrl) await applyPrimaryImageUrl(tx, tenantId, inserted.id, imageUrl, { allowSitePaths: opts.allowSiteImagePaths });
     const row = imageUrl ? { ...inserted, imageUrl: (await tx.select({ u: products.imageUrl }).from(products).where(eq(products.id, inserted.id)))[0].u } : inserted;
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.created", entityType: "product", entityId: row.id,

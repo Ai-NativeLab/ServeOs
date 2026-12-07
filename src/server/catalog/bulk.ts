@@ -1,12 +1,13 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { DomainError, type Locale } from "@/shared/errors";
 import { applyPriceChange } from "@/lib/order-totals";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { branches } from "@/server/branches/schema";
+import { isUuid } from "@/lib/uuid";
 import { bumpCatalogVersion } from "./version";
-import { branchProductAvailability, catalogVersions, categories, products, type Product } from "./schema";
+import { branchProductAvailability, catalogVersions, categories, products, productVariants, type Product } from "./schema";
 
 /**
  * G9 bulk edit: one change applied to many products. `previewBulkEdit` shows
@@ -34,9 +35,15 @@ export type BulkPreviewRow = {
   before: string;
   after: string;
   error: string | null;
+  /**
+   * Price changes only: why the new base price is not what every shopper will
+   * pay — the product's variants carry their own prices, or a branch overrides
+   * it. Shown, not blocking.
+   */
+  warnings: string[];
 };
 
-export type BulkPreview = { catalogVersion: number; rows: BulkPreviewRow[]; errorCount: number };
+export type BulkPreview = { catalogVersion: number; rows: BulkPreviewRow[]; errorCount: number; warningCount: number };
 
 export class BulkEditError extends DomainError {
   readonly code = "bulk_edit_invalid";
@@ -75,26 +82,47 @@ async function plan(tx: Tx, tenantId: string, productIds: string[], change: Bulk
   const ids = [...new Set(productIds)];
   if (change.field === "price" && !Number.isFinite(change.value)) throw new BulkEditError("bad_value");
 
-  const rows = await tx.select().from(products).where(and(eq(products.tenantId, tenantId), inArray(products.id, ids)));
+  // A malformed id cannot name a product: it becomes a "not found" row rather
+  // than reaching a uuid column (a database error, i.e. a 500).
+  const valid = ids.filter(isUuid);
+  const rows = valid.length === 0 ? [] : await tx.select().from(products).where(and(eq(products.tenantId, tenantId), inArray(products.id, valid)));
   const byId = new Map(rows.map((p) => [p.id, p]));
   const cats = await tx.select({ id: categories.id, nameEn: categories.nameEn }).from(categories).where(eq(categories.tenantId, tenantId));
   const catName = new Map(cats.map((c) => [c.id, c.nameEn]));
 
   if (change.field === "category" && !catName.has(change.categoryId)) throw new BulkEditError("bad_category");
+  const warnings = new Map<string, string[]>();
+  if (change.field === "price" && rows.length > 0) {
+    const found = rows.map((p) => p.id);
+    const vars = await tx.select({ productId: productVariants.productId }).from(productVariants)
+      .where(and(inArray(productVariants.productId, found), eq(productVariants.isActive, true)));
+    const overrides = await tx.select({ productId: branchProductAvailability.productId, branch: branches.name })
+      .from(branchProductAvailability).innerJoin(branches, eq(branches.id, branchProductAvailability.branchId))
+      .where(and(inArray(branchProductAvailability.productId, found), isNotNull(branchProductAvailability.priceOverride)));
+    for (const id of found) {
+      const w: string[] = [];
+      const nv = vars.filter((v) => v.productId === id).length;
+      if (nv > 0) w.push(`${nv} variant${nv === 1 ? "" : "s"} with ${nv === 1 ? "its" : "their"} own price — shoppers pay the variant price, which this does not change`);
+      const ov = overrides.filter((o) => o.productId === id).map((o) => o.branch);
+      if (ov.length > 0) w.push(`${ov.length} branch${ov.length === 1 ? "" : "es"} (${ov.join(", ")}) ${ov.length === 1 ? "has a price override" : "have price overrides"} — shoppers there keep paying the override`);
+      warnings.set(id, w);
+    }
+  }
   let availability = new Map<string, boolean>();
   if (change.field === "availability") {
+    if (!isUuid(change.branchId)) throw new BulkEditError("bad_branch");
     const [b] = await tx.select({ id: branches.id }).from(branches)
       .where(and(eq(branches.id, change.branchId), eq(branches.tenantId, tenantId))).limit(1);
     if (!b) throw new BulkEditError("bad_branch");
-    const bpa = await tx.select().from(branchProductAvailability)
-      .where(and(eq(branchProductAvailability.branchId, change.branchId), inArray(branchProductAvailability.productId, ids)));
+    const bpa = valid.length === 0 ? [] : await tx.select().from(branchProductAvailability)
+      .where(and(eq(branchProductAvailability.branchId, change.branchId), inArray(branchProductAvailability.productId, valid)));
     availability = new Map(bpa.map((r) => [r.productId, r.isAvailable]));
   }
 
   return ids.map((id): Planned => {
     const p = byId.get(id) ?? null;
-    if (!p) return { productId: id, name: "—", before: "", after: "", error: "Product not found", product: null, next: null };
-    const base = { productId: id, name: p.nameEn, product: p };
+    if (!p) return { productId: id, name: "—", before: "", after: "", error: "Product not found", warnings: [], product: null, next: null };
+    const base = { productId: id, name: p.nameEn, product: p, warnings: warnings.get(id) ?? [] };
     if (p.archivedAt) return { ...base, before: "", after: "", error: "Archived — restore it first", next: null };
     switch (change.field) {
       case "price": {
@@ -120,12 +148,15 @@ async function versionOnTx(tx: Tx, tenantId: string): Promise<number> {
   return row?.version ?? 0;
 }
 
-const strip = (r: Planned): BulkPreviewRow => ({ productId: r.productId, name: r.name, before: r.before, after: r.after, error: r.error });
+const strip = (r: Planned): BulkPreviewRow => ({ productId: r.productId, name: r.name, before: r.before, after: r.after, error: r.error, warnings: r.warnings });
 
 export async function previewBulkEdit(tenantId: string, productIds: string[], change: BulkChange): Promise<BulkPreview> {
   return withTenant(tenantId, async (tx) => {
     const rows = await plan(tx, tenantId, productIds, change);
-    return { catalogVersion: await versionOnTx(tx, tenantId), rows: rows.map(strip), errorCount: rows.filter((r) => r.error).length };
+    return {
+      catalogVersion: await versionOnTx(tx, tenantId), rows: rows.map(strip),
+      errorCount: rows.filter((r) => r.error).length, warningCount: rows.filter((r) => r.warnings.length > 0).length,
+    };
   });
 }
 

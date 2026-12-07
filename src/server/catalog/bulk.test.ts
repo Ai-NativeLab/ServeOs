@@ -6,6 +6,7 @@ import { createBranch } from "@/server/branches/service";
 import { branchProductAvailability } from "./schema";
 import { createCategory, getProduct, setBranchAvailability, updateProduct, getPublishedMenu } from "./service";
 import { archiveProduct } from "./archive";
+import { upsertVariant } from "./variants";
 import { getCatalogVersion } from "./version";
 import { previewBulkEdit, applyBulkEdit, BulkEditError, MAX_BULK_PRODUCTS } from "./bulk";
 import { seedCatalogTenant, seedProduct } from "./test-fixtures";
@@ -119,5 +120,35 @@ describe("bulk edit", () => {
     const tooMany = Array.from({ length: MAX_BULK_PRODUCTS + 1 }, () => a.id);
     await expect(previewBulkEdit(tenantId, tooMany, { field: "published", value: false })).rejects.toBeInstanceOf(BulkEditError);
     await expect(previewBulkEdit(tenantId, [], { field: "published", value: false })).rejects.toBeInstanceOf(BulkEditError);
+  });
+
+  it("flags a price change on products whose base price is not what shoppers pay: variants, branch price overrides (review #10)", async () => {
+    const { tenantId, category } = await seedCatalogTenant({ vertical: "retail" });
+    const branch = await createBranch(tenantId, { name: "Downtown" });
+    const plain = await seedProduct(tenantId, category.id, { basePrice: "10" });
+    const sized = await seedProduct(tenantId, category.id, { basePrice: "10" });
+    await upsertVariant(tenantId, sized.id, { nameEn: "L", nameAr: "ك", price: "14" });
+    const local = await seedProduct(tenantId, category.id, { basePrice: "10" });
+    await setBranchAvailability(tenantId, branch.id, local.id, true, 12);
+    const preview = await previewBulkEdit(tenantId, [plain.id, sized.id, local.id], { field: "price", mode: "percent", value: 10 });
+    const byId = new Map(preview.rows.map((r) => [r.productId, r]));
+    expect(byId.get(plain.id)!.warnings).toEqual([]);
+    expect(byId.get(sized.id)!.warnings).toEqual([expect.stringMatching(/1 variant.*own price/)]);
+    expect(byId.get(local.id)!.warnings).toEqual([expect.stringMatching(/1 branch.*Downtown/)]);
+    expect(preview.warningCount).toBe(2);
+    expect(preview.errorCount).toBe(0); // a warning, not a block
+    // Only price changes carry these warnings.
+    const pub = await previewBulkEdit(tenantId, [sized.id, local.id], { field: "published", value: true });
+    expect(pub.rows.every((r) => r.warnings.length === 0)).toBe(true);
+  });
+
+  it("malformed ids are a refusal (a client error), never a database error (review #12)", async () => {
+    const { tenantId, category } = await seedCatalogTenant();
+    const a = await seedProduct(tenantId, category.id);
+    const preview = await previewBulkEdit(tenantId, [a.id, "not-a-uuid"], { field: "published", value: true });
+    expect(preview.rows.find((r) => r.productId === "not-a-uuid")?.error).toMatch(/not found/i);
+    await expect(previewBulkEdit(tenantId, [a.id], { field: "category", categoryId: "x" })).rejects.toMatchObject({ reason: "bad_category" });
+    await expect(previewBulkEdit(tenantId, [a.id], { field: "availability", branchId: "x", available: false })).rejects.toMatchObject({ reason: "bad_branch" });
+    await expect(applyBulkEdit(tenantId, ["nope"], { field: "published", value: true }, preview.catalogVersion)).rejects.toBeInstanceOf(BulkEditError);
   });
 });

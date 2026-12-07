@@ -70,12 +70,44 @@ describe("product images", () => {
     await expect(reorderProductImages(tenantId, p.id, [a.id, a.id])).rejects.toBeInstanceOf(ProductImageError);
   });
 
-  it("accepts http(s) URLs and our own root-relative paths, nothing else", () => {
+  // Review #9: a root-relative path is accepted only on the demo seed's path,
+  // never from a merchant (previously: accepted from anyone).
+  it("accepts http(s) URLs from merchants and root-relative paths only for the demo seed", () => {
     expect(normalizeImageUrl("https://cdn.example.com/a.jpg")).toBe("https://cdn.example.com/a.jpg");
-    expect(normalizeImageUrl("/marketing/demo/chips.jpg")).toBe("/marketing/demo/chips.jpg");
+    expect(normalizeImageUrl("/marketing/demo/chips.jpg")).toBeNull();
+    expect(normalizeImageUrl("/marketing/demo/chips.jpg", { allowSitePaths: true })).toBe("/marketing/demo/chips.jpg");
     for (const bad of ["//evil.example/a.jpg", "/\\evil.example", "javascript:alert(1)", "data:image/png;base64,AA", "relative.jpg", "/a b.jpg"]) {
       expect(normalizeImageUrl(bad), bad).toBeNull();
+      expect(normalizeImageUrl(bad, { allowSitePaths: true }), bad).toBeNull();
     }
+  });
+
+  it("a merchant cannot add a root-relative image; the seed can, and re-saving a seeded product keeps it", async () => {
+    const { tenantId, category } = await seedCatalogTenant();
+    const p = await seedProduct(tenantId, category.id);
+    await expect(addProductImage(tenantId, p.id, "/marketing/demo/chips.jpg")).rejects.toBeInstanceOf(ProductImageError);
+    await expect(updateProduct(tenantId, p.id, { imageUrl: "/marketing/demo/chips.jpg" })).rejects.toBeInstanceOf(ProductImageError);
+    await expect(createProduct(tenantId, { nameEn: "X", nameAr: "س", basePrice: "1", categoryId: category.id, imageUrl: "/x.jpg" }))
+      .rejects.toBeInstanceOf(ProductImageError);
+
+    const seeded = await createProduct(tenantId, { nameEn: "Chips", nameAr: "شيبس", basePrice: "5", categoryId: category.id, imageUrl: "/marketing/demo/chips.jpg" }, undefined, { allowSiteImagePaths: true });
+    expect(seeded.imageUrl).toBe("/marketing/demo/chips.jpg");
+    // The product form posts the current image back with every save.
+    await updateProduct(tenantId, seeded.id, { nameEn: "Chips!", imageUrl: "/marketing/demo/chips.jpg" });
+    expect((await listProductImages(tenantId, seeded.id)).map((i) => i.url)).toEqual(["/marketing/demo/chips.jpg"]);
+  });
+
+  it(`holds the ${MAX_PRODUCT_IMAGES}-image limit under concurrent uploads (review #8)`, async () => {
+    const { tenantId, category } = await seedCatalogTenant();
+    const p = await seedProduct(tenantId, category.id);
+    const results = await Promise.allSettled(Array.from({ length: MAX_PRODUCT_IMAGES + 4 }, (_, i) => addProductImage(tenantId, p.id, url(100 + i))));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(MAX_PRODUCT_IMAGES);
+    for (const r of results.filter((x) => x.status === "rejected")) {
+      expect((r as PromiseRejectedResult).reason).toMatchObject({ reason: "too_many" });
+    }
+    const imgs = await listProductImages(tenantId, p.id);
+    expect(imgs).toHaveLength(MAX_PRODUCT_IMAGES);
+    expect(imgs.map((i) => i.sortOrder)).toEqual(Array.from({ length: MAX_PRODUCT_IMAGES }, (_, i) => i));
   });
 
   it("caps images per product and refuses script and data URLs", async () => {

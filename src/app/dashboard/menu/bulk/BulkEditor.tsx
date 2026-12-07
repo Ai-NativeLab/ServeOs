@@ -155,7 +155,10 @@ export function BulkEditor({ products, categories, branches }: { products: P[]; 
                   <TableCell>{r.name}</TableCell>
                   <TableCell className="font-mono text-sm">{r.before}</TableCell>
                   <TableCell className="font-mono text-sm">{r.after}</TableCell>
-                  <TableCell className="text-sm text-destructive">{r.error ?? ""}</TableCell>
+                  <TableCell className="text-sm">
+                    {r.error && <span className="text-destructive">{r.error}</span>}
+                    {r.warnings.map((w) => <span key={w} className="block text-muted-foreground">{w}</span>)}
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
