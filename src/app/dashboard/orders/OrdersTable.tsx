@@ -15,6 +15,7 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from "@/components/ui/table";
 import { BulkActions } from "./BulkActions";
+import { bulkSelectableIds, isBulkSelectable } from "./bulk-selection";
 
 /** #165: an offline payment awaiting verification blocks hand-over — make that
  * impossible to miss on a busy kitchen screen, not just red text. */
@@ -128,14 +129,15 @@ export function OrdersTable({ rows, timezone, filtered, realtime, store }: {
   // Selection is by id and survives a refresh; an order that has left the page
   // (moved to another status tab, paged away) simply drops out of `selected`.
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set());
-  const selected = useMemo(() => rows.filter((r) => selectedIds.has(r.id)), [rows, selectedIds]);
-  const allSelected = rows.length > 0 && selected.length === rows.length;
+  const selected = useMemo(() => rows.filter((r) => selectedIds.has(r.id) && isBulkSelectable(r)), [rows, selectedIds]);
+  const selectable = useMemo(() => bulkSelectableIds(rows), [rows]);
+  const allSelected = selectable.length > 0 && selected.length === selectable.length;
   const toggle = (id: string) => setSelectedIds((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
-  const toggleAll = () => setSelectedIds(allSelected ? new Set() : new Set(rows.map((r) => r.id)));
+  const toggleAll = () => setSelectedIds(allSelected ? new Set() : new Set(selectable));
   const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
 
   if (rows.length === 0) {
@@ -157,7 +159,8 @@ export function OrdersTable({ rows, timezone, filtered, realtime, store }: {
             <label className="flex items-center px-1">
               <input
                 type="checkbox" className="size-4" checked={selectedIds.has(r.id)} onChange={() => toggle(r.id)}
-                aria-label={`Select order ${r.orderNumber}`}
+                disabled={!isBulkSelectable(r)}
+                aria-label={isBulkSelectable(r) ? `Select order ${r.orderNumber}` : `Order ${r.orderNumber} is a POS sale — change it at the till`}
               />
             </label>
             <Link
@@ -198,7 +201,7 @@ export function OrdersTable({ rows, timezone, filtered, realtime, store }: {
           <TableHeader>
             <TableRow>
               <TableHead className="w-8">
-                <input type="checkbox" className="size-4" checked={allSelected} onChange={toggleAll} aria-label="Select all orders on this page" />
+                <input type="checkbox" className="size-4" checked={allSelected} onChange={toggleAll} disabled={selectable.length === 0} aria-label="Select all orders on this page" />
               </TableHead>
               <TableHead className="eyebrow">#</TableHead>
               <TableHead className="eyebrow">Placed</TableHead>
@@ -221,7 +224,8 @@ export function OrdersTable({ rows, timezone, filtered, realtime, store }: {
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   <input
                     type="checkbox" className="size-4" checked={selectedIds.has(r.id)} onChange={() => toggle(r.id)}
-                    aria-label={`Select order ${r.orderNumber}`}
+                    disabled={!isBulkSelectable(r)}
+                    aria-label={isBulkSelectable(r) ? `Select order ${r.orderNumber}` : `Order ${r.orderNumber} is a POS sale — change it at the till`}
                   />
                 </TableCell>
                 <TableCell className="font-mono text-sm">

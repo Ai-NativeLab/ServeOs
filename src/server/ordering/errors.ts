@@ -257,3 +257,19 @@ export class OrderNotEditableError extends DomainError {
     }
   }
 }
+
+/**
+ * #227 review: a POS sale's status is not the dashboard's to change. A till
+ * sale sits in `pending` forever, so a dashboard cancel or reject would pass
+ * the state machine and restock it — with no void, no tender reversal and no
+ * receipt. It is reversed only through the POS refund and void flows.
+ */
+export class PosSaleNotReversibleHereError extends DomainError {
+  readonly code = "pos_sale_not_reversible_here";
+  constructor() { super("A POS sale is reversed only at the till"); this.name = "PosSaleNotReversibleHereError"; }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "مبيعات نقطة البيع لا تُغيَّر من هنا — استخدم الاسترجاع أو الإلغاء من الكاشير"
+      : "A POS sale can't be changed from here — refund or void it at the till";
+  }
+}

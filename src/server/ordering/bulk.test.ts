@@ -6,7 +6,9 @@ import { upsertOfflineMethod } from "@/server/payments/offline/methods";
 import { placeOrder, getOrder, transitionStatus } from "./service";
 import { orderStatusEvents } from "./schema";
 import { bulkTransitionStatus, BULK_TRANSITION_LIMIT } from "./bulk";
-import { BulkLimitExceededError } from "./errors";
+import { BulkLimitExceededError, PosSaleNotReversibleHereError } from "./errors";
+import { onHand } from "@/server/inventory/service";
+import { seedFinishedGood } from "@/server/inventory/test-helpers";
 import { seedOrderingTenant, type OrderingFixture } from "./test-helpers";
 
 async function place(f: OrderingFixture, extra: Partial<Parameters<typeof placeOrder>[1]> = {}) {
@@ -103,6 +105,26 @@ describe("bulkTransitionStatus", () => {
     expect((await getOrder(f.tenantId, a.orderId)).status).toBe("pending");
   });
 
+  it("refuses a POS sale in a bulk cancel or reject — no status change and no restock", async () => {
+    const f = await seedOrderingTenant("bulk-pos");
+    const web = await place(f);
+    const till = await place(f, { channel: "pos", customerPhone: "000000000", cashierUserId: f.userId });
+
+    for (const to of ["cancelled", "rejected"] as const) {
+      const res = await bulkTransitionStatus(f.tenantId, [till.orderId], to, f.userId, "Closed early");
+      expect(res.succeeded).toEqual([]);
+      expect(res.refused).toEqual([
+        { orderId: till.orderId, orderNumber: 2, code: "pos_sale_not_reversible_here", message: expect.stringMatching(/till/i) },
+      ]);
+    }
+    const res = await bulkTransitionStatus(f.tenantId, [web.orderId, till.orderId], "cancelled", f.userId);
+    expect(res.succeeded.map((s) => s.orderId)).toEqual([web.orderId]);
+    expect((await getOrder(f.tenantId, till.orderId)).status).toBe("pending");
+    const events = await withTenant(f.tenantId, (tx) => tx.select().from(orderStatusEvents)
+      .where(eq(orderStatusEvents.orderId, till.orderId)));
+    expect(events.map((e) => e.toStatus)).toEqual(["pending"]);
+  });
+
   it("cannot touch another tenant's order", async () => {
     const a = await seedOrderingTenant("bulk-iso-a");
     const b = await seedOrderingTenant("bulk-iso-b");
@@ -111,5 +133,31 @@ describe("bulkTransitionStatus", () => {
     expect(res.succeeded).toEqual([]);
     expect(res.refused[0].code).toBe("order_not_found");
     expect((await getOrder(b.tenantId, theirs.orderId)).status).toBe("pending");
+  });
+});
+
+describe("transitionStatus — a POS sale is reversed only at the till", () => {
+  async function tillSaleWithStock(slug: string) {
+    const f = await seedOrderingTenant(slug);
+    const { itemId, locationId } = await seedFinishedGood(f.tenantId, { branchId: f.branchId, productId: f.productId, onHand: 10 });
+    const till = await place(f, { channel: "pos", customerPhone: "000000000", cashierUserId: f.userId });
+    expect(await onHand(f.tenantId, itemId, locationId)).toBe(9);
+    return { f, till, stock: () => onHand(f.tenantId, itemId, locationId) };
+  }
+
+  it("refuses a dashboard cancel or reject of a POS sale and leaves its stock deducted", async () => {
+    const { f, till, stock } = await tillSaleWithStock("tr-pos-dash");
+    for (const to of ["cancelled", "rejected"] as const) {
+      await expect(transitionStatus(f.tenantId, till.orderId, to, f.userId, "mistake"))
+        .rejects.toBeInstanceOf(PosSaleNotReversibleHereError);
+    }
+    expect((await getOrder(f.tenantId, till.orderId)).status).toBe("pending");
+    expect(await stock()).toBe(9);
+  });
+
+  it("still lets the till itself move its own sale (POS behaviour unchanged)", async () => {
+    const { f, till } = await tillSaleWithStock("tr-pos-till");
+    const updated = await transitionStatus(f.tenantId, till.orderId, "cancelled", f.userId, "POS", { origin: "pos" });
+    expect(updated.status).toBe("cancelled");
   });
 });

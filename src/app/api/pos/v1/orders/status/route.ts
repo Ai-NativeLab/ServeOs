@@ -33,7 +33,8 @@ export async function POST(req: NextRequest) {
       body.toStatus as OrderStatus,
       device.createdByUserId,
       "POS",
-      { fingerprint: webFingerprint(req) },
+      // The till is the one caller allowed to cancel its own sale here.
+      { fingerprint: webFingerprint(req), origin: "pos" },
     );
     return NextResponse.json({ id: order.id, status: order.status });
   } catch (e) {

@@ -4,7 +4,7 @@ import { DomainError } from "@/shared/errors";
 import type { AuditFingerprint } from "@/server/audit/service";
 import { orders, type OrderStatus } from "./schema";
 import { transitionStatus } from "./service";
-import { BulkLimitExceededError, OrderNotFoundError } from "./errors";
+import { BulkLimitExceededError, OrderNotFoundError, PosSaleNotReversibleHereError } from "./errors";
 
 /**
  * Bulk status change (G7, spec §6).
@@ -50,9 +50,14 @@ export async function bulkTransitionStatus(
   const valid = ids.filter((id) => UUID.test(id));
   const known = valid.length > 0
     ? await withTenant(tenantId, (tx) =>
-        tx.select({ id: orders.id, orderNumber: orders.orderNumber }).from(orders).where(inArray(orders.id, valid)))
+        tx.select({ id: orders.id, orderNumber: orders.orderNumber, channel: orders.channel }).from(orders).where(inArray(orders.id, valid)))
     : [];
   const numberById = new Map(known.map((o) => [o.id, o.orderNumber]));
+  // A POS sale is never part of a bulk change, whatever the target: it sits in
+  // `pending` forever, so "select all → cancel" would void till sales with no
+  // tender reversal, and "→ confirm" would push them into a kitchen flow they
+  // are not in. The list does not offer them for selection; this is the rule.
+  const posSales = new Set(known.filter((o) => o.channel === "pos").map((o) => o.id));
 
   const result: BulkTransitionResult = { succeeded: [], refused: [] };
   for (const orderId of ids) {
@@ -61,6 +66,7 @@ export async function bulkTransitionStatus(
       // A malformed id never reaches SQL (a uuid cast error would abort the
       // statement); it is the same answer as an unknown one.
       if (orderNumber === null) throw new OrderNotFoundError();
+      if (posSales.has(orderId)) throw new PosSaleNotReversibleHereError();
       await transitionStatus(tenantId, orderId, to, userId, reason, audit);
       result.succeeded.push({ orderId, orderNumber });
     } catch (e) {

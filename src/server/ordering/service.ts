@@ -25,7 +25,7 @@ import { resolveCatalogLine, type OrderItemRow } from "./line-resolution";
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
-import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
+import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError, PosSaleNotReversibleHereError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -804,13 +804,29 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
   return Number(row.c);
 }
 
-export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
+/**
+ * Who is moving the order. Only the till's own API (`/api/pos/v1/orders/status`)
+ * says `pos`; everything else — the dashboard, bulk, the payments queue — is
+ * the default, which may not cancel or reject a POS sale (#227 review).
+ */
+export type TransitionOrigin = "dashboard" | "pos";
+
+export async function transitionStatus(
+  tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string,
+  audit?: { fingerprint?: AuditFingerprint; origin?: TransitionOrigin },
+): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const updated = await withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new OrderNotFoundError();
     if (!canTransition(order.status, to, order.fulfillmentType)) throw new InvalidTransitionError(order.status, to);
+    // A till sale stays `pending` forever, so the state machine would happily
+    // cancel it and restock — with no void and no tender reversal. Off the
+    // till, a POS sale is reversed only by the POS refund and void flows.
+    if (order.channel === "pos" && (to === "cancelled" || to === "rejected") && (audit?.origin ?? "dashboard") !== "pos") {
+      throw new PosSaleNotReversibleHereError();
+    }
     // P3: a script still awaiting (or refused by) a pharmacist blocks release
     // into fulfilment. Cancelling/rejecting stays available — a blocked order
     // must never be stuck.
