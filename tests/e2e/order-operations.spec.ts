@@ -188,6 +188,29 @@ test("an owner edits a pending order: quantity, totals and history", async ({ pa
   await expect(history).toContainText(": 1 → 3");
 });
 
+test("a POS sale offers no edit and cannot be bulk-selected", async ({ page }) => {
+  const base = new Date();
+  base.setUTCMinutes(0, 0, 0);
+  let tillSale = "";
+  for (let h = 0; h < 48 && !tillSale; h += 3) {
+    try {
+      tillSale = (await placeOrder(tenantId, {
+        branchId, fulfillmentType: "pickup", customerName: `${NAME} Till`, customerPhone: "000000000", channel: "pos",
+        lines: [{ productId, quantity: 1, selectedOptionIds: [] }], now: new Date(base.getTime() + h * 3_600_000),
+      })).orderId;
+    } catch (e) {
+      if (!(e instanceof BranchNotAcceptingOrdersError)) throw e;
+    }
+  }
+  await asOwner(page);
+  await page.goto(`/dashboard/orders/${tillSale}`);
+  await expect(page.getByText(`${NAME} Till`).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Edit order" })).toHaveCount(0);
+
+  await page.goto(`/dashboard/orders?q=${encodeURIComponent(`${NAME} Till`)}`);
+  await expect(page.locator("table").getByRole("checkbox", { name: /is a POS sale/ })).toBeDisabled();
+});
+
 test("the export downloads the filtered list as CSV with a byte-order mark", async ({ page }) => {
   await asOwner(page);
   await page.goto(`/dashboard/orders?q=${encodeURIComponent(NAME)}`);
