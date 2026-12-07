@@ -8,6 +8,9 @@ import { validateCustomerSession } from "@/server/customers/service";
 import { DomainError } from "@/shared/errors";
 import { isUuid } from "@/lib/uuid";
 import { paymentMethodEnum } from "@/server/ordering/schema";
+import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
+import { CheckoutFieldError } from "@/server/checkout-config/errors";
+import { validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail } from "@/lib/checkout-fields";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -38,6 +41,21 @@ export async function POST(req: NextRequest) {
   const tenant = await getTenantBySlug(slug);
   if (!tenant || !isTenantServable(tenant)) return NextResponse.json({ error: "Not found", code: "not_found" }, { status: 404 });
 
+  // The store's checkout fields (G4, #226), judged with the same rules the
+  // form ran. Name, phone and notes travel in their own body fields; every
+  // other answer in `checkoutFields`. A switched-off field's value is dropped.
+  const fields = await getCheckoutFieldsForCountry(tenant.id, tenant.country);
+  const rawAnswers = typeof body.checkoutFields === "object" && body.checkoutFields !== null && !Array.isArray(body.checkoutFields)
+    ? (body.checkoutFields as Record<string, unknown>) : {};
+  const checked = validateCheckoutAnswers(fields, {
+    ...rawAnswers, name: body.customerName, phone: body.customerPhone, notes: body.notes,
+  }, tenant.country);
+  if (!checked.ok) {
+    const field = fields.find((f) => f.key === checked.key)!;
+    const err = new CheckoutFieldError(checked.key, checked.reason, { en: checkoutFieldLabel(field, "en"), ar: checkoutFieldLabel(field, "ar") });
+    return NextResponse.json({ error: err.messageFor(locale), code: err.code, field: checked.key }, { status: 422 });
+  }
+
   // A signed-in customer attaches to the order — resolved from the session
   // cookie against THIS tenant, never from the request body.
   const customerToken = (await cookies()).get(CUSTOMER_COOKIE)?.value;
@@ -58,8 +76,11 @@ export async function POST(req: NextRequest) {
     // it: a non-string is absent rather than the literal "undefined" that
     // `String(...)` would produce. The address itself is validated in
     // `placeOrder`, with the other order-shape rules.
-    customerEmail: typeof body.customerEmail === "string" ? body.customerEmail : undefined,
-    notes: typeof body.notes === "string" ? body.notes : undefined,
+    // Spec §2: the store's own email field is the receipt address only when
+    // the merchant designated it so; otherwise only the fixed receipt input.
+    customerEmail: taxReceiptEmail(fields, checked.values, typeof body.customerEmail === "string" ? body.customerEmail : undefined).value,
+    notes: checked.values.notes,
+    checkoutAnswers: checked.answers,
     // Recorded on the order. Only a supported locale is passed on — the
     // English fallback above is for error messages, not a fact about the order.
     locale: body.locale === "ar" || body.locale === "en" ? body.locale : undefined,

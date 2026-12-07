@@ -40,6 +40,17 @@ describe("orders queries + transitions", () => {
     expect(row.channel).toBe("whatsapp");
   });
 
+  it("stores the checkout field answers with their labels, and none when there are none (#226)", async () => {
+    const { t, branch, pizza, order } = await setup("o-answers");
+    const answers = [{ key: "phone2" as const, labelEn: "Second phone", labelAr: "رقم هاتف آخر", value: "01112345678" }];
+    const res = await placeOrder(t.id, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "01012345678",
+      checkoutAnswers: answers, lines: [{ productId: pizza.id, quantity: 1, selectedOptionIds: [] }],
+    });
+    expect((await getOrder(t.id, res.orderId)).checkoutAnswers).toEqual(answers);
+    expect((await getOrder(t.id, order.orderId)).checkoutAnswers).toBeNull();
+  });
+
   it("getOrderByToken returns the order with items and computed total", async () => {
     const { t, order } = await setup("o1");
     const found = await getOrderByToken(t.id, order.statusToken);

@@ -1,6 +1,7 @@
 import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
+import type { CheckoutAnswer } from "@/lib/checkout-fields";
 
 export const orderStatusEnum = pgEnum("order_status", [
   "pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed", "rejected", "cancelled",
@@ -85,6 +86,15 @@ export const orders = pgTable("orders", {
    * this order can do it in the language they ordered in.
    */
   locale: text("locale"),
+  /**
+   * Answers to the store's extra checkout fields (G4, #226): second phone,
+   * contact email, national address, custom fields — each with the label the
+   * shopper saw, so a later relabel does not rewrite history. Null when the
+   * order had none (every POS and WhatsApp order, and every order before G4).
+   * Name, phone and notes keep their own columns. Like `customerEmail`, the
+   * contact email here is for THIS order only, never marketing.
+   */
+  checkoutAnswers: jsonb("checkout_answers").$type<CheckoutAnswer[]>(),
   cashierUserId: uuid("cashier_user_id"),
   rxReviewStatus: rxReviewStatusEnum("rx_review_status").notNull().default("not_required"),
   /** P2: set when a signed-in customer checks out; guest orders stay null forever. */

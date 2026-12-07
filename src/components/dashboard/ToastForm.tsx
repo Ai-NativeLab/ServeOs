@@ -12,7 +12,7 @@ export function ToastForm({
    * domain message shown must RETURN `{ error }` instead of throwing — see
    * domainErrorValue(). The catch below only backstops unexpected failures.
    */
-  action: (formData: FormData) => Promise<void | { error: string }>;
+  action: (formData: FormData) => Promise<void | { error: string } | { message: string }>;
   successMessage: string;
   className?: string;
   children: ReactNode;
@@ -25,11 +25,12 @@ export function ToastForm({
       action={async (formData) => {
         try {
           const result = await action(formData);
-          if (result?.error) {
+          if (result && "error" in result) {
             toast.error(result.error);
             return;
           }
-          toast.success(successMessage);
+          // An action may say more than "saved" (e.g. what an import matched).
+          toast.success(result && "message" in result ? result.message : successMessage);
           onSuccess?.();
         } catch (err) {
           toast.error(toastMessageFor(err));

@@ -16,9 +16,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
+import { groupAreas, OTHER_AREAS, type CheckoutArea } from "./area-choice";
+import {
+  resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail, COLUMN_FIELDS,
+  type ResolvedCheckoutField, type CheckoutFieldKey,
+} from "@/lib/checkout-fields";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
-type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
+type Area = CheckoutArea;
 
 const CUSTOMER_KEY = "serveos.customer";
 type SavedCustomer = { name: string; phone: string; address: string; email: string };
@@ -56,6 +61,8 @@ export function CheckoutForm({
   rxProductIds = [],
   promotionRules = [],
   timeZone = "UTC",
+  checkoutFields,
+  initialAreas,
 }: {
   slug: string;
   branchId: string;
@@ -89,6 +96,11 @@ export function CheckoutForm({
   promotionRules?: PromotionRule[];
   /** The tenant's timezone: happy-hour windows are judged in it. */
   timeZone?: string;
+  /** The store's checkout fields (G4, #226), every one, in render order.
+   *  Absent = the built-in defaults (name, phone, notes). */
+  checkoutFields?: ResolvedCheckoutField[];
+  /** Test seam only: production fetches the branch's areas after mount. */
+  initialAreas?: CheckoutArea[];
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
@@ -96,13 +108,26 @@ export function CheckoutForm({
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
   const [slotIso, setSlotIso] = useState<string>(slots[0]?.iso ?? "");
   const [slotDay, setSlotDay] = useState<"Today" | "Tomorrow">(slots[0]?.day ?? "Today");
-  const [areas, setAreas] = useState<Area[]>([]);
+  const [areas, setAreas] = useState<Area[]>(initialAreas ?? []);
   const [areaId, setAreaId] = useState("");
+  // Governorate, then area (#226) — only when the store has grouped its areas.
+  const [governorateId, setGovernorateId] = useState("");
+  const areaGroups = useMemo(() => groupAreas(areas), [areas]);
   const [name, setName] = useState(initialName);
   const [phone, setPhone] = useState(initialPhone);
   const [address, setAddress] = useState(initialAddress);
   const [email, setEmail] = useState(initialEmail);
   const [notes, setNotes] = useState("");
+  // The store's field registry: which inputs render, in what order, and the
+  // rules the server will apply. Answers to non-column fields live in `extra`.
+  const fields = useMemo(
+    () => (checkoutFields ?? resolveCheckoutFields([], country)).filter((f) => f.active),
+    [checkoutFields, country],
+  );
+  const [extra, setExtra] = useState<Partial<Record<CheckoutFieldKey, string>>>({});
+  // The store's email field doubles as the tax-receipt input ONLY when the
+  // merchant designated it so (spec §2); a relabelled one is just a contact field.
+  const registryEmail = taxReceiptEmail(fields, {}, undefined).source === "registry";
   const [payMethod, setPayMethod] = useState<string>(initialPayMethod);
   const [payRef, setPayRef] = useState("");
   // Payment receipt (optional): the prepared file, its preview, and the id an
@@ -162,11 +187,12 @@ export function CheckoutForm({
   }, [initialCart]);
 
   useEffect(() => {
+    if (initialAreas) return;
     fetch(`/api/delivery-areas?slug=${encodeURIComponent(slug)}&branch=${branchId}`)
       .then((r) => r.json())
       .then((d) => Array.isArray(d) && setAreas(d))
       .catch(() => {});
-  }, [slug, branchId]);
+  }, [slug, branchId, initialAreas]);
 
   const rxIds = useMemo(() => new Set(rxProductIds), [rxProductIds]);
   const hasRxLine = cart.lines.some((l) => l.requiresPrescription || rxIds.has(l.productId));
@@ -228,6 +254,12 @@ export function CheckoutForm({
     fulfillment === "delivery" && area && subtotal < Number(area.minOrderAmount)
       ? Number(area.minOrderAmount) - subtotal
       : 0;
+  const defaultPlaceholder = (f: ResolvedCheckoutField): string => {
+    if (f.kind === "phone") return getPhoneFormatHint(country, locale);
+    if (f.kind === "email") return t("checkout.emailPlaceholder");
+    if (f.kind === "national_address") return t("checkout.nationalAddressPlaceholder");
+    return checkoutFieldLabel(f, locale);
+  };
   const daySlots = slots.filter((s) => s.day === slotDay);
   const hasTomorrow = slots.some((s) => s.day === "Tomorrow");
   const branchMismatch = cart.lines.length > 0 && cart.branchId !== null && cart.branchId !== branchId;
@@ -274,7 +306,14 @@ export function CheckoutForm({
     // which for a mistyped email points the customer at the wrong field
     // entirely. The server check stays (this route is public and the form is
     // not the only caller); this one is what makes the message actionable.
-    const emailError = checkoutEmailError(fiscalEnabled, email);
+    // The store's own fields, judged by the rules the server applies (#226).
+    const checked = validateCheckoutAnswers(fields, { ...extra, name, phone, notes }, country);
+    if (!checked.ok) {
+      const label = checkoutFieldLabel(fields.find((f) => f.key === checked.key)!, locale);
+      setError(t(checked.reason === "required" ? "checkout.fieldRequired" : "checkout.fieldInvalid", { field: label }));
+      return;
+    }
+    const emailError = registryEmail ? null : checkoutEmailError(fiscalEnabled, email);
     if (emailError) {
       setError(t("checkout.emailInvalid"));
       return;
@@ -296,8 +335,14 @@ export function CheckoutForm({
           // The language this order was placed in: the server answers refusals
           // in it and records it on the order (R1).
           locale,
-          customerName: name, customerPhone: phone, notes,
-          ...checkoutEmailPayload(fiscalEnabled, email),
+          customerName: name, customerPhone: phone,
+          notes: fields.some((f) => f.key === "notes") ? notes : undefined,
+          checkoutFields: Object.fromEntries(
+            fields.filter((f) => !COLUMN_FIELDS.has(f.key)).map((f) => [f.key, extra[f.key] ?? ""]),
+          ),
+          // The tax-receipt address (spec §2): the store's email field when the
+          // merchant designated it the receipt email, else the fixed receipt input.
+          ...checkoutEmailPayload(fiscalEnabled, taxReceiptEmail(fields, extra, email).value ?? ""),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
           scheduledFor: when === "scheduled" ? slotIso : undefined,
@@ -568,23 +613,23 @@ export function CheckoutForm({
       )}
 
       <div className="card-lift space-y-3 rounded-2xl border border-border bg-card p-4">
-        <div className="grid gap-1.5">
-          <Label htmlFor="co-name">{t("checkout.name")}</Label>
-          <Input id="co-name" placeholder={t("checkout.name")} value={name} onChange={(e) => setName(e.target.value)} />
-        </div>
-        <div className="grid gap-1.5">
-          <div className="flex items-center justify-between">
-            <Label htmlFor="co-phone">{t("checkout.phone")}</Label>
-            <span className="text-xs text-muted-foreground">{getPhoneFormatHint(country, locale)}</span>
-          </div>
-          <Input
-            id="co-phone"
-            placeholder={getPhoneFormatHint(country, locale)}
-            inputMode="tel"
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
+        {fields.map((f) => (
+          <FieldInput
+            key={f.key}
+            field={f}
+            label={checkoutFieldLabel(f, locale)}
+            placeholder={(locale === "ar" ? f.placeholderAr : f.placeholderEn) ?? defaultPlaceholder(f)}
+            optionalLabel={t("checkout.optional")}
+            hint={f.kind === "phone" ? getPhoneFormatHint(country, locale) : null}
+            value={f.key === "name" ? name : f.key === "phone" ? phone : f.key === "notes" ? notes : (extra[f.key] ?? "")}
+            onChange={(v) => {
+              if (f.key === "name") setName(v);
+              else if (f.key === "phone") setPhone(v);
+              else if (f.key === "notes") setNotes(v);
+              else setExtra((prev) => ({ ...prev, [f.key]: v }));
+            }}
           />
-        </div>
+        ))}
         {/* OPTIONAL, and the label says what it is FOR rather than just what it
             is. An address asked for with no stated purpose reads as a mailing
             list, which is both why people decline and why the column it lands
@@ -595,8 +640,10 @@ export function CheckoutForm({
             gate the order because the restaurant cannot deliver without them; a
             tax receipt is the seller's obligation to FILE, not the buyer's to
             receive, so a blank here costs the customer their emailed copy and
-            nothing else. */}
-        {fiscalEnabled && (
+            nothing else. When the merchant designated the store's own email
+            field as the receipt email, that one input serves both (spec §2), so
+            this one is not shown twice; a merely relabelled field never does. */}
+        {fiscalEnabled && !registryEmail && (
           <div className="grid gap-1.5">
             <Label htmlFor="co-email">{t("checkout.email")}</Label>
             <Input id="co-email" placeholder={t("checkout.emailPlaceholder")} dir="ltr" className="text-start" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -604,16 +651,37 @@ export function CheckoutForm({
         )}
         {fulfillment === "delivery" && (
           <>
+            {areaGroups.structured && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="co-governorate">{t(country === "SA" ? "checkout.region" : "checkout.governorate")}</Label>
+                <select
+                  id="co-governorate"
+                  value={governorateId}
+                  onChange={(e) => {
+                    setGovernorateId(e.target.value);
+                    // An area belongs to one governorate: a new governorate clears the pick.
+                    setAreaId("");
+                  }}
+                  className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+                >
+                  <option value="">{t(country === "SA" ? "checkout.selectRegion" : "checkout.selectGovernorate")}</option>
+                  {areaGroups.governorates.map((g) => (
+                    <option key={g.id} value={g.id}>{g.id === OTHER_AREAS ? t("checkout.otherAreas") : text(g.nameEn, g.nameAr)}</option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="grid gap-1.5">
               <Label htmlFor="co-area">{t("checkout.area")}</Label>
               <select
                 id="co-area"
                 value={areaId}
+                disabled={areaGroups.structured && !governorateId}
                 onChange={(e) => setAreaId(e.target.value)}
-                className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+                className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 md:text-sm"
               >
                 <option value="">{t("checkout.selectArea")}</option>
-                {areas.map((a) => (
+                {(areaGroups.structured ? areaGroups.areasIn(governorateId) : areas).map((a) => (
                   <option key={a.id} value={a.id}>
                     {t(a.etaMinutes ? "checkout.areaOptionEta" : "checkout.areaOption", {
                       name: text(a.nameEn, a.nameAr),
@@ -630,10 +698,6 @@ export function CheckoutForm({
             </div>
           </>
         )}
-        <div className="grid gap-1.5">
-          <Label htmlFor="co-notes">{t("checkout.notes")}</Label>
-          <Input id="co-notes" placeholder={t("checkout.notes")} value={notes} onChange={(e) => setNotes(e.target.value)} />
-        </div>
       </div>
 
       <div className="card-lift rounded-2xl border border-border bg-card p-4">
@@ -858,6 +922,39 @@ export function CheckoutForm({
           : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
+    </div>
+  );
+}
+
+/** One registry field's input. Ids: `co-name`, `co-phone`, `co-notes` as before; `co-field-<key>` for the rest. */
+function FieldInput({ field, label, placeholder, optionalLabel, hint, value, onChange }: {
+  field: ResolvedCheckoutField; label: string; placeholder: string; optionalLabel: string;
+  hint: string | null; value: string; onChange: (v: string) => void;
+}) {
+  const id = COLUMN_FIELDS.has(field.key) ? `co-${field.key}` : `co-field-${field.key}`;
+  const latin = field.kind === "email" || field.kind === "national_address";
+  return (
+    <div className="grid gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <Label htmlFor={id}>
+          {label}
+          {!field.required && <span className="ms-1 text-xs font-normal text-muted-foreground">({optionalLabel})</span>}
+        </Label>
+        {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+      </div>
+      <Input
+        id={id}
+        name={field.key}
+        placeholder={placeholder}
+        value={value}
+        required={field.required}
+        dir={latin ? "ltr" : undefined}
+        className={latin ? "text-start" : undefined}
+        type={field.kind === "email" ? "email" : "text"}
+        inputMode={field.kind === "phone" ? "tel" : field.kind === "email" ? "email" : undefined}
+        autoComplete={field.key === "name" ? "name" : field.key === "phone" ? "tel" : field.kind === "email" ? "email" : undefined}
+        onChange={(e) => onChange(e.target.value)}
+      />
     </div>
   );
 }

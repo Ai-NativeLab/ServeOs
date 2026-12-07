@@ -121,6 +121,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/promotions/redeem.ts",
   // claimCouponUse holds a use for an online till and emits promotion.claimed.
   "src/server/promotions/claims.ts",
+  "src/server/checkout-config/service.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
 ];
