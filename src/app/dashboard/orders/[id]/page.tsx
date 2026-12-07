@@ -23,6 +23,7 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { refundOwedFor } from "@/server/shipping/couriers/returns";
 
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -45,10 +46,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     : nextStatuses(order.status, order.fulfillmentType);
   const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected");
   const danger = actions.filter((to) => to === "cancelled" || to === "rejected");
+  // S6: a prepaid online order the courier returned has no tender rows; its
+  // refundable base is the order total (mirrors `issueRefund`'s ceiling).
+  const returnedPrepaid = sale.tenders.length === 0 && order.status === "returned" && order.paymentStatus === "paid";
+  const paidBase = returnedPrepaid ? Number(order.total) : sale.tenders.reduce((s, t) => s + Number(t.amount), 0);
   const netPaidRemaining = Math.round(
-    (sale.tenders.reduce((s, t) => s + Number(t.amount), 0) -
-      sale.refunds.reduce((s, r) => s + r.payments.reduce((x, p) => x + Number(p.amount), 0), 0)) * 100,
+    (paidBase - sale.refunds.reduce((s, r) => s + r.payments.reduce((x, p) => x + Number(p.amount), 0), 0)) * 100,
   ) / 100;
+  const refundOwed = refundOwedFor(order);
   const priorLineQtys = sale.refunds.flatMap((r) =>
     r.lines.map((l) => ({ orderItemId: l.orderItemId, quantity: l.quantity })),
   );
@@ -184,6 +189,20 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           />
         ))}
       </div>
+
+      {order.status === "returned" && (
+        <Card className="p-5 mb-4 border-status-danger-fg/30" data-testid="returned-notice">
+          <h2 className="eyebrow text-status-danger-fg mb-2">Returned by the courier</h2>
+          <p className="text-sm">
+            The stock is back in inventory.{" "}
+            {refundOwed
+              ? <>This order was paid in advance: <strong>refund owed {refundOwed}</strong>. Send the money back to the customer, then record it below (leave Restock unticked — the stock already came back).</>
+              : order.paymentStatus === "unpaid"
+              ? "No cash was collected, and the order is excluded from revenue."
+              : `Payment: ${order.paymentStatus}.`}
+          </p>
+        </Card>
+      )}
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">
         {sale.tenders.length > 0 && (

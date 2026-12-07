@@ -10,14 +10,14 @@ async function getTenantTimezone(tenantId: string): Promise<string> {
 }
 
 /**
- * The status filter every revenue measure carries. Cancelled and rejected
- * orders are not revenue; everything else — including in-flight orders —
+ * The status filter every revenue measure carries. Cancelled, rejected and
+ * (S6) courier-returned orders are not revenue; everything else — including in-flight orders —
  * counts as committed demand. getOrdersByStatus and getPeakHours deliberately
  * do NOT use this: one reports cancellations, the other measures demand
  * timing. Definitions: docs/ailab/specs/reporting-metrics.md.
  */
-const SOLD = sql`status NOT IN ('cancelled', 'rejected')`;
-const SOLD_O = sql`o.status NOT IN ('cancelled', 'rejected')`;
+const SOLD = sql`status NOT IN ('cancelled', 'rejected', 'returned')`;
+const SOLD_O = sql`o.status NOT IN ('cancelled', 'rejected', 'returned')`;
 
 export type RevenueTrendPoint = { day: string; revenue: number; orderCount: number };
 

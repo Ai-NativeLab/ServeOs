@@ -6,7 +6,10 @@ import { publishTenantEvent } from "@/server/realtime/publish";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { orders, orderStatusEvents, type Order, type OrderStatus } from "@/server/ordering/schema";
 import { canTransition } from "@/server/ordering/state-machine";
+import { getTenantById } from "@/server/tenancy";
+import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { shipments, shipmentEvents } from "./schema";
+import { handleReturnedOrder } from "./returns";
 import type { CourierCode, CourierEvent, Milestone } from "./types";
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
@@ -60,6 +63,10 @@ export type ApplyResult = { outcome: EventOutcome; orderId: string | null; order
  *    allows. A move it does not allow is skipped, not forced (`stored`).
  */
 export async function applyCourierEvent(tenantId: string, courier: CourierCode, event: CourierEvent, source: "webhook" | "poll" | "api"): Promise<ApplyResult> {
+  // Read BEFORE the transaction (pool-deadlock rule, see `issueRefund`): a
+  // return restocks only for a vertical that keeps inventory.
+  const tenant = await getTenantById(tenantId);
+  const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const result = await withTenant(tenantId, async (tx): Promise<ApplyResult> => {
     const [shipment] = await tx.select().from(shipments)
       .where(and(eq(shipments.tenantId, tenantId), eq(shipments.courier, courier), eq(shipments.trackingNumber, event.trackingNumber)))
@@ -99,6 +106,7 @@ export async function applyCourierEvent(tenantId: string, courier: CourierCode, 
           await moveOrder(tx, order, current, step, courier, event);
           current = step;
           applied = true;
+          if (step === "returned") await handleReturnedOrder(tx, { ...order, status: step }, courier, caps);
         }
       }
       const message = customerMessageFor(m);

@@ -237,9 +237,16 @@ export async function issueRefund(
       .from(refundPayments)
       .innerJoin(refunds, eq(refundPayments.refundId, refunds.id))
       .where(eq(refunds.orderId, input.orderId));
+    // S6: an online order paid in advance (InstaPay, wallet — confirmed in the
+    // payments queue) has NO tender rows, so its ceiling would be zero. For an
+    // order the courier RETURNED — and only then — the paid total is the
+    // ceiling; every other order keeps the tender-based one exactly as before.
+    const paidBase =
+      tenders.length === 0 && order.status === "returned" && order.paymentStatus === "paid"
+        ? Number(order.total)
+        : tenders.reduce((s, t) => s + Number(t.amount), 0);
     const netPaid = round2(
-      tenders.reduce((s, t) => s + Number(t.amount), 0) -
-        prior.reduce((s, r) => s + Number(r.refundPayment.amount), 0),
+      paidBase - prior.reduce((s, r) => s + Number(r.refundPayment.amount), 0),
     );
     const thisTotal = round2(payments.reduce((s, p) => s + p.amount, 0));
     if (thisTotal > netPaid + 0.001)

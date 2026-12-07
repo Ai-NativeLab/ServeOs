@@ -114,6 +114,7 @@ export const AUDITED_SERVICE_FILES = [
   // S6 couriers: courier.connected|tested|disconnected, shipment.*.
   "src/server/shipping/couriers/accounts.ts",
   "src/server/shipping/couriers/progress.ts",
+  "src/server/shipping/couriers/returns.ts",
   "src/server/tenancy/settings.ts",
   "src/server/tenancy/service.ts",
   "src/server/auth/staff.ts",

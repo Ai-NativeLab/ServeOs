@@ -1102,6 +1102,11 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
     if (order.status === "cancelled" || order.status === "rejected") {
       throw new InvalidTransitionError(order.status, "paid");
     }
+    // S6: a parcel on its way back or returned collected no cash — marking it
+    // paid would record money that never came.
+    if (order.status === "returning" || order.status === "returned") {
+      throw new InvalidTransitionError(order.status, "paid");
+    }
     // An offline payment awaiting verification must be resolved via
     // confirmOrderPayment/the payments queue (owner/manager-gated), not this
     // cash mark-paid path (staff-gated on orders:manage) — otherwise staff
