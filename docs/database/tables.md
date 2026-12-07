@@ -739,6 +739,7 @@ RLS: enabled + forced (policy `orders_isolation`)
 | `payment_method` | enum `payment_method` | yes | `'cash'` |  |
 | `payment_reference` | text |  |  |  |
 | `payment_proof_url` | text |  |  |  |
+| `payment_proof_total` | numeric |  |  | Set when an edit changed the total of an order whose offline payment proof awaits verification: the total the proof was sent for. Confirming then needs an explicit re-check (#227) |
 | `payment_provider_ref` | text |  |  |  |
 | `customer_name` | text | yes |  |  |
 | `customer_phone` | text | yes |  |  |

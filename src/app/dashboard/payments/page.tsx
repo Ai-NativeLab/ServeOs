@@ -42,6 +42,11 @@ export default async function PaymentsQueuePage() {
                   <div className="text-muted-foreground">
                     {o.paymentMethod} · ref {o.paymentReference ?? "—"} · {Number(o.total).toFixed(2)} · <span className="capitalize">{o.status}</span>
                   </div>
+                  {o.paymentProofTotal !== null && (
+                    <div className="mt-1 rounded border border-status-danger-fg/30 bg-status-danger-fg/10 px-2 py-1 text-xs font-medium text-status-danger-fg">
+                      Order edited after the proof was sent: proof for {Number(o.paymentProofTotal).toFixed(2)}, total now {Number(o.total).toFixed(2)}.
+                    </div>
+                  )}
                   {o.paymentProofUrl && SAFE_URL_RE.test(o.paymentProofUrl) && (
                     <a href={o.paymentProofUrl} target="_blank" rel="noreferrer" className="text-primary hover:underline">
                       View screenshot
@@ -49,7 +54,17 @@ export default async function PaymentsQueuePage() {
                   )}
                 </div>
                 <div className="flex items-center gap-2">
-                  <ToastForm action={confirmOrderPaymentAction.bind(null, o.id)} successMessage="Payment confirmed">
+                  <ToastForm
+                    action={confirmOrderPaymentAction.bind(null, o.id)}
+                    successMessage="Payment confirmed"
+                    className="flex items-center gap-1.5"
+                  >
+                    {o.paymentProofTotal !== null && (
+                      <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                        <input type="checkbox" name="reverifiedTotal" className="size-3.5" />
+                        Transfer covers {Number(o.total).toFixed(2)}
+                      </label>
+                    )}
                     <SubmitButton size="sm">Confirm</SubmitButton>
                   </ToastForm>
                   {canCancel ? (

@@ -274,8 +274,19 @@ Additional refusals, each with its own error code and bilingual message:
   lists the lines. Address text and the note stay editable.
 - **`pending_verification` is editable, with a warning.** The payment is not
   confirmed, so the rule above does not apply; the edit screen says the
-  customer's transfer was made for the previous total, and the payments queue
-  shows the new one.
+  customer's transfer was made for the previous total. When the total changes,
+  `orders.payment_proof_total` records the amount the proof was sent for (the
+  first one, across several edits; cleared if the total comes back to it). The
+  payments queue shows the mismatch, and `confirmOrderPayment` refuses until
+  the confirmer ticks that the transfer covers the new total (#227 review).
+
+### The customer is told (#227 review)
+
+An edit that changes the items or the total of a WhatsApp order enqueues a
+chat message with the new total on the edit's own transaction (the existing
+status-message queue, worker and 24-hour-window rules). A web customer's
+tracking page refetches on the edit's `orders.changed` event. An address or
+note correction sends nothing.
 - **Prescription orders:** items cannot change when `rx_review_status` is not
   `not_required` (the pharmacist reviewed a script against that basket), and a
   prescription-only product cannot be added to any order by an edit.

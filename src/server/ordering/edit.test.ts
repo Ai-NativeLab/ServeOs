@@ -8,10 +8,11 @@ import { setVatRate } from "@/server/tenancy/settings";
 import { onHand } from "@/server/inventory/service";
 import { seedFinishedGood } from "@/server/inventory/test-helpers";
 import { computeOrderTotals } from "@/lib/order-totals";
-import { placeOrder, getOrder, transitionStatus, markPaid } from "./service";
+import { placeOrder, getOrder, transitionStatus, markPaid, confirmOrderPayment } from "./service";
 import { orderEditEvents, orders } from "./schema";
 import { editOrder, getOrderEditability, isAnythingEditable, listOrderEdits } from "./edit";
 import { OrderNotEditableError, OrderValidationError, OutOfStockError, AreaNotDeliverableError, OrderEditConflictError } from "./errors";
+import { PaymentNeedsReverificationError } from "@/server/payments/offline";
 import { seedOrderingTenant, type OrderingFixture } from "./test-helpers";
 
 /** A second published product (Cola, 20.00) with 10 in stock at the branch. */
@@ -551,5 +552,80 @@ describe("editOrder — money matches placeOrder", () => {
     }
     const fresh = await place(f, [{ productId: smallId, quantity: 9 }], extra);
     expect(money(await getOrder(f.tenantId, o.orderId))).toEqual(money(await getOrder(f.tenantId, fresh.orderId)));
+  });
+});
+
+describe("editOrder — the customer is told", () => {
+  async function queued(tenantId: string, orderId: string) {
+    const { whatsappStatusQueue } = await import("@/server/whatsapp/schema");
+    return withTenant(tenantId, (tx) => tx.select().from(whatsappStatusQueue).where(eq(whatsappStatusQueue.orderId, orderId)));
+  }
+
+  it("a WhatsApp order's customer gets a message with the new total when the items change", async () => {
+    const f = await seedOrderingTenant("ed-wa1");
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }], { channel: "whatsapp", customerPhone: "+201012345678" });
+    const line = (await getOrder(f.tenantId, o.orderId)).items[0].id;
+
+    const { order } = await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, actorOf(f));
+    expect(order.channel).toBe("whatsapp");
+    expect(order.total).toBe("228.00");
+    const rows = await queued(f.tenantId, o.orderId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].waId).toBe("201012345678");
+    expect(rows[0].body).toMatch(/#1/);
+    expect(rows[0].body).toMatch(/228\.00/);
+  });
+
+  it("an address or note correction sends nothing; a web order gets no WhatsApp message", async () => {
+    const f = await seedOrderingTenant("ed-wa2");
+    const wa = await place(f, [{ productId: f.productId, quantity: 1 }], { channel: "whatsapp", customerPhone: "+201012345678", notes: "a" });
+    await editOrder(f.tenantId, wa.orderId, { notes: "b" }, actorOf(f));
+    expect(await queued(f.tenantId, wa.orderId)).toEqual([]);
+
+    const web = await place(f, [{ productId: f.productId, quantity: 1 }]);
+    const line = (await getOrder(f.tenantId, web.orderId)).items[0].id;
+    await editOrder(f.tenantId, web.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, actorOf(f));
+    expect(await queued(f.tenantId, web.orderId)).toEqual([]);
+  });
+});
+
+describe("editOrder — an offline payment proof awaiting verification", () => {
+  async function unverified(slug: string) {
+    const f = await seedOrderingTenant(slug);
+    const { upsertOfflineMethod } = await import("@/server/payments/offline/methods");
+    await upsertOfflineMethod(f.tenantId, { type: "vodafone_cash", label: "Vodafone Cash", enabled: true, payToDetail: "01000000000" });
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }], { paymentMethod: "vodafone_cash", paymentReference: "VF-1" });
+    const line = (await getOrder(f.tenantId, o.orderId)).items[0].id;
+    return { f, o, line };
+  }
+
+  it("flags the payment for re-verification against the new total, and confirming requires saying the transfer was re-checked", async () => {
+    const { f, o, line } = await unverified("ed-pv1");
+    const { order } = await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, actorOf(f));
+    expect(order.paymentProofTotal).toBe("114.00"); // what the customer's transfer was made for
+    expect(order.total).toBe("228.00");
+
+    await expect(confirmOrderPayment(f.tenantId, o.orderId, f.userId)).rejects.toBeInstanceOf(PaymentNeedsReverificationError);
+    expect((await getOrder(f.tenantId, o.orderId)).paymentStatus).toBe("pending_verification");
+
+    const paid = await confirmOrderPayment(f.tenantId, o.orderId, f.userId, undefined, { reverifiedTotal: true });
+    expect(paid.paymentStatus).toBe("paid");
+    expect(paid.paymentProofTotal).toBeNull();
+  });
+
+  it("rejecting the payment resolves the flag too", async () => {
+    const { f, o, line } = await unverified("ed-pv3");
+    await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, actorOf(f));
+    const { rejectOrderPayment } = await import("./service");
+    await rejectOrderPayment(f.tenantId, o.orderId, f.userId, "no transfer");
+    expect((await getOrder(f.tenantId, o.orderId)).paymentProofTotal).toBeNull();
+  });
+
+  it("keeps the ORIGINAL proof amount over several edits, and clears the flag if the total comes back to it", async () => {
+    const { f, o, line } = await unverified("ed-pv2");
+    await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, actorOf(f));
+    expect((await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 3 }] }, actorOf(f))).order.paymentProofTotal).toBe("114.00");
+    expect((await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 1 }] }, actorOf(f))).order.paymentProofTotal).toBeNull();
+    expect((await confirmOrderPayment(f.tenantId, o.orderId, f.userId)).paymentStatus).toBe("paid");
   });
 });

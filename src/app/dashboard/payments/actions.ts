@@ -5,11 +5,14 @@ import { authorize } from "@/server/rbac/authorize";
 import { confirmOrderPayment, rejectOrderPayment } from "@/server/ordering/service";
 import { domainErrorValue } from "../action-errors";
 
-export async function confirmOrderPaymentAction(orderId: string) {
+export async function confirmOrderPaymentAction(orderId: string, formData?: FormData) {
   const { tenantId, user, roleKeys } = await requireDashboardUser();
   authorize(roleKeys, "payments:confirm");
   try {
-    await confirmOrderPayment(tenantId, orderId, user.id);
+    // #227 review: ticked only on a row whose order was edited after the proof
+    // was sent — "I checked the transfer covers the new total".
+    const reverifiedTotal = formData?.get("reverifiedTotal") === "on";
+    await confirmOrderPayment(tenantId, orderId, user.id, undefined, { reverifiedTotal });
     revalidatePath("/dashboard/payments");
   } catch (e) {
     return domainErrorValue(e);

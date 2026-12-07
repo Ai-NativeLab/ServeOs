@@ -30,6 +30,14 @@ export const orders = pgTable("orders", {
   paymentMethod: paymentMethodEnum("payment_method").notNull().default("cash"),
   paymentReference: text("payment_reference"),
   paymentProofUrl: text("payment_proof_url"),
+  /**
+   * #227 review: set when an edit changes the total of an order whose offline
+   * payment proof is still awaiting verification — the total the customer's
+   * transfer was made FOR. While set, the payments queue shows the mismatch and
+   * `confirmOrderPayment` requires an explicit re-check. Null otherwise, and
+   * cleared when the total returns to it or the payment is resolved.
+   */
+  paymentProofTotal: numeric("payment_proof_total"),
   paymentProviderRef: text("payment_provider_ref"),
   customerName: text("customer_name").notNull(),
   customerPhone: text("customer_phone").notNull(),

@@ -13,7 +13,7 @@ import { products, productVariants } from "@/server/catalog/schema";
 import { InvalidVariantError } from "@/server/catalog/errors";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodEnabled } from "@/server/payments/offline/methods";
-import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
+import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError, PaymentNeedsReverificationError } from "@/server/payments/offline";
 import { sanitizeHttpUrl } from "@/lib/safe-url";
 import { orders, orderItems, orderStatusEvents, type Order, type OrderWithItems, type OrderDetail, type OrderStatus } from "./schema";
 import { canTransition } from "./state-machine";
@@ -913,19 +913,29 @@ export async function confirmOrderPayment(
   orderId: string,
   userId: string | null,
   audit?: { fingerprint: AuditFingerprint },
+  /** `reverifiedTotal`: the person confirming checked the transfer against the
+   *  order's CURRENT total, after an edit changed it (#227 review). */
+  opts: { reverifiedTotal?: boolean } = {},
 ): Promise<Order> {
   const confirmed = await withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new OrderNotFoundError();
     if (order.paymentStatus !== "pending_verification") throw new PaymentAlreadyResolvedError();
+    // The proof was sent for a different total than the order now has.
+    if (order.paymentProofTotal !== null && !opts.reverifiedTotal) {
+      throw new PaymentNeedsReverificationError(order.paymentProofTotal, order.total);
+    }
     // Mirrors markPaid's terminal-state guard: a cancelled/rejected order can't be paid.
     if (order.status === "cancelled" || order.status === "rejected") throw new PaymentAlreadyResolvedError();
     // Guarded UPDATE serializes against concurrent writers (see cancelOrderByToken).
     const [updated] = await tx.update(orders)
-      .set({ paymentStatus: "paid", updatedAt: new Date() })
+      .set({ paymentStatus: "paid", paymentProofTotal: null, updatedAt: new Date() })
       .where(and(
         eq(orders.id, orderId),
         eq(orders.paymentStatus, "pending_verification"),
+        // Re-read under the guard: an edit that changed the total after the
+        // check above must not slip past it.
+        opts.reverifiedTotal ? sql`true` : isNull(orders.paymentProofTotal),
         notInArray(orders.status, ["cancelled", "rejected"]),
       ))
       .returning();
@@ -950,6 +960,8 @@ export async function confirmOrderPayment(
           paymentMethod: updated.paymentMethod,
           paymentReference: updated.paymentReference ?? null,
           total: updated.total,
+          // Set when an edit had changed the total after the proof was sent.
+          proofTotal: order.paymentProofTotal,
         },
         actorType: userId ? "user" : "system",
       },
@@ -990,7 +1002,7 @@ export async function rejectOrderPayment(tenantId: string, orderId: string, user
       throw new InvalidTransitionError(order.status, "cancelled");
     }
     const [claimed] = await tx.update(orders)
-      .set({ paymentStatus: "unpaid", updatedAt: new Date() })
+      .set({ paymentStatus: "unpaid", paymentProofTotal: null, updatedAt: new Date() })
       .where(and(eq(orders.id, orderId), eq(orders.paymentStatus, "pending_verification")))
       .returning();
     if (!claimed) throw new PaymentAlreadyResolvedError();

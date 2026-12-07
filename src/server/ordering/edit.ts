@@ -12,6 +12,7 @@ import { computeLineTotal, computeOrderTotals } from "@/lib/order-totals";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { publishTenantEvent } from "@/server/realtime/publish";
+import { enqueueOrderEditedUpdate } from "@/server/whatsapp/status-updates";
 import {
   orders, orderItems, orderStatusEvents, orderEditEvents,
   type Order, type OrderItem, type OrderDetail, type OrderEditEvent, type OrderEditSnapshot, type FulfillmentType,
@@ -351,7 +352,17 @@ export async function editOrder(
         discountAmount: money(discount),
         total: money(totals.total),
       };
+      // An offline transfer proof still awaiting verification was made for
+      // the total at the time it was sent. Remember THAT amount while the total
+      // differs from it, so the payments queue cannot verify the proof against
+      // a total it does not match (#227 review). Kept across edits: the proof
+      // is for the first amount, not for whatever the previous edit left.
+      if (order.paymentStatus === "pending_verification") {
+        const proofFor = Number(order.paymentProofTotal ?? order.total);
+        moneyColumns.paymentProofTotal = Math.abs(proofFor - totals.total) < 0.001 ? null : money(proofFor);
+      }
     }
+    const totalChanged = moneyColumns.total !== undefined && moneyColumns.total !== order.total;
 
     // ---- 4. Stock, through the inventory module ------------------------
     const byUserId = editor.id;
@@ -395,7 +406,13 @@ export async function editOrder(
       updatedAt: new Date(),
     }).where(eq(orders.id, orderId)).returning();
 
-    // ---- 6. The record --------------------------------------------------
+    // ---- 6. The customer ------------------------------------------------
+    // What they ordered or what they pay changed: a WhatsApp customer is told
+    // in the chat, on this transaction. A web customer's tracking page
+    // refetches on the realtime event published after commit.
+    if (itemsChanged || totalChanged) await enqueueOrderEditedUpdate(tx, updated);
+
+    // ---- 7. The record --------------------------------------------------
     const detail = await loadDetail(tx, updated);
     const after = snapshot(updated, detail.items);
     await tx.insert(orderEditEvents).values({

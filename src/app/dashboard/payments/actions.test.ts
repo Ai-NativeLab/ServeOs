@@ -93,3 +93,26 @@ describe("payments actions error handling (Issue #171)", () => {
     expect(order?.paymentStatus).toBe("paid");
   });
 });
+
+describe("confirming a payment after the order was edited (#227 review)", () => {
+  it("refuses until the confirmer ticks that the transfer was re-checked against the new total", async () => {
+    const { tenantId, branchId, productId, userId } = await seed("act-reverify");
+    currentMockUser = { tenantId, user: { id: userId }, roleKeys: ["owner"] };
+    const res = await placeOrder(tenantId, {
+      branchId, fulfillmentType: "pickup", customerName: "Test", customerPhone: "01012345678",
+      paymentMethod: "vodafone_cash", paymentReference: "VF-1", lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+    });
+    const { editOrder } = await import("@/server/ordering/edit");
+    const line = (await getOrder(tenantId, res.orderId)).items[0].id;
+    await editOrder(tenantId, res.orderId, { lines: [{ orderItemId: line, quantity: 2 }] }, { actorUserId: userId });
+
+    const refused = await confirmOrderPaymentAction(res.orderId, new FormData());
+    expect(refused?.error).toMatch(/sent for 114\.00.*now 228\.00/);
+    expect((await getOrder(tenantId, res.orderId)).paymentStatus).toBe("pending_verification");
+
+    const fd = new FormData();
+    fd.append("reverifiedTotal", "on");
+    expect(await confirmOrderPaymentAction(res.orderId, fd)).toBeUndefined();
+    expect((await getOrder(tenantId, res.orderId)).paymentStatus).toBe("paid");
+  });
+});
