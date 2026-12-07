@@ -248,10 +248,28 @@ and fiscal suites passing unchanged.
 - Merge notes: both touch `placeOrder`'s line loop and the checkout POST body; the
   second to merge regenerates its migration number (`fix-drizzle-migrations`).
 
-## 15. Out of scope
+## 15. Decided during the build
+
+- **Per-customer limits are coupon-only** (refused on save for an automatic offer): an
+  automatic offer is shown before the shopper is known, so a per-customer cap could only
+  ever surface as a refused order carrying a discount the shopper was already shown.
+- **No `orders.promotion_discount_amount` column**: Σ `order_promotions` gives it, and a
+  new `orders` column changes the `Order` row type that existing fiscal fixtures spell out.
+- **Dashboard navigation**: the nav's per-role item lists are pinned by existing tests, so
+  Promotions is reached from the Banners page and the financial report rather than a new
+  nav entry. Adding the entry is a one-line change plus those tests' expected lists.
+- **The till evaluates without its branch id**: the catalog pull already narrows rules to
+  the device's branch and sends them with `branchIds: null`.
+- **Fiscal and refunds needed no code change**: storing promotion amounts on the lines is
+  what the ETA builder and `refund-vat` already read; tests pin it.
+- **WhatsApp**: a tenant with no offers keeps the runner's original pricing path.
+
+## 16. Out of scope
 
 Maximum-discount caps on percentage coupons; an "exclude sale items" switch; more than
 one coupon per order; customer segments; bulk unique single-use codes; releasing uses
 on cancellation or refund; WhatsApp code entry (§10); buy X get Y across modifier
 selections (units are counted per product; variants of one product count as that
-product).
+product); rate limiting of the storefront's coupon lookup (a code can be guessed by
+repeated tries — worth adding with the customer rate-limit ledger before codes carry
+large values); coupon state on a parked POS ticket (a recalled ticket re-enters the code).
