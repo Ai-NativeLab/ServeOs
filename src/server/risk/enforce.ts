@@ -3,7 +3,10 @@ import type { Tx } from "@/db/with-tenant";
 import { phoneKey } from "@/lib/phone";
 import { localDateKey } from "@/server/branches/slots";
 import { orders } from "@/server/ordering/schema";
+import type { Locale } from "@/lib/i18n";
 import { findBlockedPhone } from "./blocklist";
+import { requirePhoneConfirmation } from "./phone-confirmation";
+import type { OrderProtection } from "./settings";
 import { OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
 
 /**
@@ -44,11 +47,21 @@ export function isProtectedShopperOrder(input: {
 }
 
 /**
- * The checks that run before `placeOrder` opens its transaction. Today: the
- * blocklist. Throws the neutral `OrderNotAcceptedError` for a blocked number.
+ * The checks that run before `placeOrder` opens its transaction, cheapest and
+ * most decisive first: the blocklist (neutral `OrderNotAcceptedError`), then
+ * — for a storefront order only — the phone code.
  */
-export async function assertShopperMayOrder(tenantId: string, input: { phone: string }): Promise<void> {
+export async function assertShopperMayOrder(tenantId: string, input: {
+  phone: string;
+  protection: OrderProtection;
+  storefront?: StorefrontContext;
+  locale: Locale;
+  now: Date;
+}): Promise<void> {
   if (await findBlockedPhone(tenantId, input.phone)) throw new OrderNotAcceptedError("blocked_phone");
+  if (input.protection.phoneConfirmation && input.storefront) {
+    await requirePhoneConfirmation(tenantId, { phone: input.phone, storefront: input.storefront, locale: input.locale, now: input.now });
+  }
 }
 
 /**

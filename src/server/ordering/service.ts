@@ -313,7 +313,12 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // on the storefront or WhatsApp — never a POS sale, a replay, or an order
   // the merchant's staff placed. Checked before any stock or totals work.
   const protection = isProtectedShopperOrder(input) ? await getOrderProtection(tenantId) : null;
-  if (protection) await assertShopperMayOrder(tenantId, { phone: input.customerPhone });
+  if (protection) {
+    await assertShopperMayOrder(tenantId, {
+      phone: input.customerPhone, protection, storefront: input.storefront,
+      locale: input.locale === "ar" ? "ar" : "en", now: new Date(),
+    });
+  }
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {

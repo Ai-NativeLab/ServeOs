@@ -89,6 +89,18 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
   missed_order_store: [
     { by: "target", windowMs: DAY, max: 2000 },
   ],
+  // Order protection phone codes at checkout (G6, #236): the target is the
+  // shopper's phone key, so every checkout session claiming one number shares
+  // its allowance and nobody's handset can be flooded through the storefront.
+  checkout_phone_code: [
+    { by: "target", windowMs: HOUR, max: 5 },
+    { by: "target", windowMs: DAY, max: 10 },
+    { by: "ip", windowMs: HOUR, max: 10, maxWithoutAddress: 5 },
+  ],
+  // One constant target per store: the store-wide ceiling on codes sent.
+  checkout_phone_code_store: [
+    { by: "target", windowMs: HOUR, max: 500 },
+  ],
   login_failed: [
     { by: "target", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: LOGIN_FAILURES_PER_ACCOUNT },
     { by: "ip", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: LOGIN_FAILURES_PER_IP, maxWithoutAddress: LOGIN_FAILURES_PER_ACCOUNT },

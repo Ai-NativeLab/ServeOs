@@ -168,6 +168,12 @@ export function CheckoutForm({
   }
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // Order protection (G6, #236): the masked number a WhatsApp code went to
+  // when the store asks for one, and the code the shopper types.
+  const [codeAsk, setCodeAsk] = useState<{ phone: string; sentTo: string } | null>(null);
+  const [phoneCode, setPhoneCode] = useState("");
+  // A code belongs to the number it was sent to: editing the phone drops the box.
+  const codeSentTo = codeAsk && codeAsk.phone === phone ? codeAsk.sentTo : null;
 
   // Promotions (#225): automatic offers from the page, plus the one coupon
   // the shopper applied. Totals come from the same evaluator placeOrder runs.
@@ -334,7 +340,7 @@ export function CheckoutForm({
     if (canCapture) capture.refused(snapshot("validation_failed", detail));
   }
 
-  async function submit() {
+  async function submit(opts: { resendCode?: boolean } = {}) {
     setError(null);
     if (hasRxLine && !customer) {
       refuse(t("checkout.errSignInForRx"), "rx_sign_in");
@@ -430,6 +436,9 @@ export function CheckoutForm({
           whatsappConsent,
           restoreToken: restoreToken ?? undefined,
           missedFormValues: snapshot("refused").formValues,
+          // Order protection (G6, #236): the code the shopper typed, or a resend.
+          phoneCode: codeSentTo !== null && !opts.resendCode && phoneCode.trim() ? phoneCode.trim() : undefined,
+          resendPhoneCode: opts.resendCode ? true : undefined,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
@@ -471,6 +480,13 @@ export function CheckoutForm({
           setError(t("checkout.promotionChanged"));
         } else if (data.code === "out_of_stock") {
           setError(t("checkout.errOutOfStock", { error: apiErrorMessage({ t, locale }, data) }));
+        } else if (data.code === "phone_confirmation_required") {
+          // Not a refusal: the store sent a code to the phone on WhatsApp.
+          setCodeAsk({ phone, sentTo: data.sentTo ?? "" });
+          setPhoneCode("");
+        } else if (data.code === "phone_code_locked" || data.code === "phone_code_rate_limited" || data.code === "phone_code_send_failed") {
+          setCodeAsk(null);
+          setError(apiErrorMessage({ t, locale }, data));
         } else if (data.code === "rx_required") {
           // The server judged this basket prescription-gated. Drop a consumed
           // upload id so the field re-arms for a fresh photo (#185).
@@ -1008,15 +1024,34 @@ export function CheckoutForm({
         )}
       </div>
 
+      {codeSentTo !== null && (
+        <div className="grid gap-2 rounded-lg border border-border p-3" data-testid="phone-code">
+          <p className="text-sm font-semibold text-ink">{t("checkout.phoneCodeTitle")}</p>
+          <p className="text-xs text-muted-foreground">{t("checkout.phoneCodeBody", { phone: codeSentTo })}</p>
+          <label className="grid gap-1 text-sm">
+            <span>{t("checkout.phoneCodeLabel")}</span>
+            <input
+              value={phoneCode} onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              inputMode="numeric" autoComplete="one-time-code" dir="ltr"
+              className="rounded-lg border border-border bg-background px-3 py-2 font-mono tracking-widest"
+            />
+          </label>
+          <button type="button" className="justify-self-start text-xs underline" disabled={submitting} onClick={() => submit({ resendCode: true })}>
+            {t("checkout.phoneCodeResend")}
+          </button>
+        </div>
+      )}
+
       {error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive">{error}</p>}
 
       <Button
-        onClick={submit}
+        onClick={() => submit()}
         disabled={submitting || proofPreparing || !name || !phone || minShortfall > 0 || missingPaymentRef}
         className="card-lift w-full rounded-full py-6 text-base transition-all active:scale-[0.98]"
       >
         {submitting
           ? t("checkout.placing")
+          : codeSentTo !== null ? t("checkout.phoneCodeConfirm")
           : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>

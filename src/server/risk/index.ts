@@ -1,9 +1,16 @@
 /** Order protection (G6, #236). Design: docs/moai/specs/2026-12-08-order-protection-design.md. */
-export { blockedPhones, type BlockedPhone } from "./schema";
+export { blockedPhones, checkoutPhoneCodes, type BlockedPhone, type CheckoutPhoneCode } from "./schema";
+export {
+  getOrderProtection, setOrderProtection, DEFAULT_ORDER_PROTECTION, MAX_DAILY_LIMIT, MIN_SECONDS_RANGE, type OrderProtection,
+} from "./settings";
+export {
+  checkoutCodeSender, phoneConfirmationState, requirePhoneConfirmation, purgeCheckoutPhoneCodes, CONFIRMATION_VALID_MS,
+  type PhoneConfirmationState,
+} from "./phone-confirmation";
 export {
   blockPhone, unblockPhone, listBlockedPhones, findBlockedPhone, isPhoneBlocked, BLOCK_NOTE_MAX,
 } from "./blocklist";
-export { isProtectedShopperOrder, assertShopperMayOrder, type StorefrontContext } from "./enforce";
+export { isProtectedShopperOrder, assertShopperMayOrder, assertUnderDailyLimit, type StorefrontContext } from "./enforce";
 export {
   OrderProtectionError, OrderNotAcceptedError, PhoneOrderLimitError, PhoneConfirmationRequiredError,
   PhoneCodeInvalidError, PhoneCodeLockedError, PhoneCodeRateLimitedError, PhoneCodeSendFailedError,
