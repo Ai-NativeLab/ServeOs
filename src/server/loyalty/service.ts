@@ -3,11 +3,13 @@ import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { customers } from "@/server/customers/schema";
+import { tenants } from "@/server/tenancy/schema";
+import { db } from "@/db/client";
 import {
-  cumulativeShare, fromMinor, minorToMoney, planRedemption, refundLoyaltyShare, toMinor,
+  cumulativeShare, earnPoints, fromMinor, minorToMoney, planRedemption, refundLoyaltyShare, toMinor,
   type LoyaltyRules, type RedemptionPlan,
 } from "@/lib/loyalty";
-import { loyaltyLedger, loyaltyWallets, type LoyaltyCurrency, type LoyaltyLedgerEntry } from "./schema";
+import { loyaltyLedger, loyaltyPrograms, loyaltyWallets, type LoyaltyCurrency, type LoyaltyLedgerEntry } from "./schema";
 import { getLoyaltyRulesTx, isProgrammeOn, type LoyaltyActor } from "./program";
 import {
   appendEntries, findWallet, lockWallet, lockWalletById, lotExpiry, orderLoyaltyTx, settleExpiry, walletBalance,
@@ -114,6 +116,93 @@ export async function redeemForWebOrderTx(tx: Tx, ctx: LoyaltyCtx, input: {
     actorType: ctx.actorType,
   }, tx);
   return plan;
+}
+
+// ---------------------------------------------------------------------------
+// Earning on completion (spec §1)
+// ---------------------------------------------------------------------------
+
+export type EarnOrder = {
+  id: string;
+  orderNumber: number;
+  total: string;
+  deliveryFee: string;
+  customerId: string | null;
+  customerPhone: string;
+};
+
+/**
+ * Credits the points an order earned, when it COMPLETES (spec §1) — web and
+ * WhatsApp orders on the transition to `completed`, a till sale when it is
+ * recorded paid (including a replayed offline sale). On the caller's
+ * transaction. Earned on what was paid in money after every discount, VAT
+ * and service charge included, delivery fee and any credit or points used
+ * excluded. Once per order (a unique index backs the check).
+ *
+ * The wallet is the signed-in account's VERIFIED phone when there is one,
+ * otherwise the order's phone (spec §2). Returns the points credited.
+ */
+export async function earnForOrderTx(tx: Tx, ctx: LoyaltyCtx, order: EarnOrder, now = new Date()): Promise<number> {
+  const rules = await getLoyaltyRulesTx(tx);
+  if (!rules?.pointsEnabled) return 0;
+  const spent = await orderLoyaltyTx(tx, order.id);
+  if (spent.pointsEarned > 0) return 0;
+  const base = toMinor(order.total) - toMinor(order.deliveryFee) - spent.creditSpentMinor - spent.pointsValueSpentMinor;
+  const points = earnPoints(base, rules);
+  if (points <= 0) return 0;
+  let phone: string | null = order.customerPhone;
+  if (order.customerId) {
+    const [c] = await tx.select({ phone: customers.phone, phoneVerifiedAt: customers.phoneVerifiedAt })
+      .from(customers).where(eq(customers.id, order.customerId)).limit(1);
+    if (c?.phone && c.phoneVerifiedAt) phone = c.phone;
+  }
+  const wallet = await lockWallet(tx, ctx.tenantId, phone, { create: true });
+  if (!wallet) return 0;
+  // Re-checked under the lock: two completions of one order cannot both earn.
+  if ((await orderLoyaltyTx(tx, order.id)).pointsEarned > 0) return 0;
+  const expiresAt = lotExpiry(now, rules);
+  await appendEntries(tx, ctx, wallet.id, [{ currency: "points", entryType: "earn", amount: points, orderId: order.id, expiresAt }]);
+  await recordAuditEvent(auditCtx(ctx), {
+    action: "loyalty.earned", entityType: "order", entityId: order.id,
+    summary: `Order #${order.orderNumber} earned ${points} points`,
+    metadata: { walletId: wallet.id, points, earnBase: minorToMoney(base), expiresAt: expiresAt.toISOString() },
+    actorType: ctx.actorType,
+  }, tx);
+  return points;
+}
+
+/**
+ * The daily sweep (spec §1, §6): writes `expire` entries for lots that passed
+ * their date in the last 35 days. A spend settles expiry itself under the
+ * wallet lock, and balances leave expired points out before they are written,
+ * so the sweep only keeps the ledger (and the liability report) current.
+ */
+export async function sweepLoyaltyExpiry(now = new Date()): Promise<{ tenants: number; wallets: number; points: number }> {
+  const all = await db.select({ id: tenants.id }).from(tenants);
+  let tenantCount = 0;
+  let walletCount = 0;
+  let pointCount = 0;
+  for (const t of all) {
+    const result = await withTenant(t.id, async (tx) => {
+      const [program] = await tx.select({ id: loyaltyPrograms.tenantId }).from(loyaltyPrograms).limit(1);
+      if (!program) return null;
+      const { rows } = await tx.execute<{ wallet_id: string }>(sql`
+        SELECT DISTINCT wallet_id FROM loyalty_ledger
+        WHERE currency = 'points' AND amount > 0 AND expires_at <= ${now}
+          AND expires_at > ${new Date(now.getTime() - 35 * 86_400_000)}`);
+      const ctx: LoyaltyCtx = { tenantId: t.id, actorUserId: null, actorType: "system", fingerprint: emptyFingerprint() };
+      let wallets = 0;
+      let points = 0;
+      for (const r of rows) {
+        await lockWalletById(tx, t.id, r.wallet_id);
+        const n = await settleExpiry(tx, ctx, r.wallet_id, now);
+        if (n > 0) { wallets++; points += n; }
+      }
+      return { wallets, points };
+    });
+    if (result) { tenantCount++; walletCount += result.wallets; pointCount += result.points; }
+  }
+  return { tenants: tenantCount, wallets: walletCount, points: pointCount };
 }
 
 // ---------------------------------------------------------------------------

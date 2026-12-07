@@ -10,7 +10,7 @@ export {
   walletKey, walletBalance, orderLoyaltyTx, type WalletBalance, type LoyaltyCtx, type OrderLoyalty,
 } from "./ledger";
 export {
-  getCustomerLoyalty, getPhoneBalance, redeemForWebOrderTx, releaseOrderLoyaltyTx, settleRefundLoyaltyTx,
+  getCustomerLoyalty, getPhoneBalance, earnForOrderTx, sweepLoyaltyExpiry, type EarnOrder, redeemForWebOrderTx, releaseOrderLoyaltyTx, settleRefundLoyaltyTx,
   previewRefundLoyalty, adjustLoyaltyBalance, listWallets, getWalletLedger, getOrderLoyalty,
   type CustomerLoyalty, type WebLoyaltyRequest, type RefundLoyaltyInput, type AdjustInput, type WalletRow,
 } from "./service";

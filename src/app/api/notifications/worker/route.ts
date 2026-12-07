@@ -5,6 +5,7 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
+import { sweepLoyaltyExpiry } from "@/server/loyalty/service";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -48,5 +49,15 @@ export async function GET(req: NextRequest) {
     console.error("customer security data purge failed", error);
     customerSecurity = { error: "purge_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity });
+  // Same tick, same guard: loyalty points past their expiry are written to
+  // the ledger (G13). Balances already leave them out; this keeps the ledger
+  // and the liability report current.
+  let loyalty: Awaited<ReturnType<typeof sweepLoyaltyExpiry>> | { error: string };
+  try {
+    loyalty = await sweepLoyaltyExpiry();
+  } catch (error) {
+    console.error("loyalty expiry sweep failed", error);
+    loyalty = { error: "sweep_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, loyalty });
 }

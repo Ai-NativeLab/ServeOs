@@ -9,7 +9,7 @@ import { evaluatePromotions, type AppliedPromotion, type PromotionEvaluation, ty
 import { loadPromotionRulesTx, loadClaimedRulesTx, asRungAtTill } from "@/server/promotions/service";
 import { recordPromotionUses, releasePromotionUses } from "@/server/promotions/redeem";
 import { CouponRejectedError, PromotionChangedError } from "@/server/promotions/errors";
-import { redeemForWebOrderTx, releaseOrderLoyaltyTx, type WebLoyaltyRequest } from "@/server/loyalty/service";
+import { earnForOrderTx, redeemForWebOrderTx, releaseOrderLoyaltyTx, type WebLoyaltyRequest } from "@/server/loyalty/service";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -1146,6 +1146,14 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
         tenantId, branchId: updated.branchId, actorUserId: userId, actorType: "user",
         fingerprint: audit?.fingerprint ?? emptyFingerprint(),
       }, { orderId });
+    }
+    // Points are credited when an order COMPLETES, never at placement
+    // (loyalty spec §1). A no-op for a tenant without points switched on.
+    if (to === "completed") {
+      await earnForOrderTx(tx, {
+        tenantId, branchId: updated.branchId, actorUserId: userId, actorType: "user",
+        fingerprint: audit?.fingerprint ?? emptyFingerprint(),
+      }, updated);
     }
     // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
     // chat — enqueued here so the row commits with the transition, sent later

@@ -22,6 +22,10 @@ import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/f
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
 import type { AppliedPromotion } from "@/lib/promotions";
 import { couponNeedsManager } from "@/server/promotions";
+import { getTenantById } from "@/server/tenancy";
+import { isValidCustomerPhone, type CountryCode } from "@/lib/phone";
+import { earnForOrderTx } from "@/server/loyalty/service";
+import { walletKey } from "@/server/loyalty/ledger";
 
 export const REASON_CODES = [
   "staff_meal", "comp_service", "promo", "manager_discretion",
@@ -110,6 +114,12 @@ export type RecordSaleInput = {
    * naming a buyer is asking for a tax invoice, which is what the till asks for.
    */
   buyer?: EtaSubmissionBuyer;
+  /**
+   * Loyalty (G13, #251): the customer's phone, looked up at the till. The
+   * sale is recorded against it and EARNS points when it is recorded paid —
+   * including on replay, which is how an offline sale earns (spec §6).
+   */
+  loyalty?: { phone: string };
 };
 
 export type SaleReceipt = {
@@ -274,6 +284,21 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
   // Validate tenders before touching the DB.
   for (const p of input.payments) validateTender(p);
 
+  // The loyalty customer's phone (G13). Live, a number that is not a valid
+  // mobile for the store's country refuses the sale like any bad input; on
+  // replay it is dropped and flagged — the sale is a fact, the phone is not
+  // worth halting the queue over.
+  let loyaltyPhone: string | null = null;
+  let loyaltyPhoneDropped = false;
+  if (input.loyalty?.phone) {
+    const tenant = await getTenantById(ctx.tenantId);
+    const valid = walletKey(input.loyalty.phone) !== null
+      && isValidCustomerPhone(input.loyalty.phone, (tenant?.country ?? "EG") as CountryCode);
+    if (valid) loyaltyPhone = input.loyalty.phone;
+    else if (isReplay) loyaltyPhoneDropped = true;
+    else throw new PosSaleError("Invalid customer phone");
+  }
+
   // Paid/change math is a pure function of the tenders — no dependency on the
   // placed order — so it can run before placeOrder. Whether that paid amount
   // is WITHIN the amount due needs placed.total, so that guard (and every
@@ -308,7 +333,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     branchId: ctx.branchId,
     fulfillmentType: "pickup",
     customerName: "Walk-in",
-    customerPhone: "000000000",
+    customerPhone: loyaltyPhone ?? "000000000",
     notes: input.notes,
     lines: input.lines,
     channel: "pos",
@@ -376,6 +401,18 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
       const paymentStatus = paymentStatusFor(placed.total);
       await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, placed.orderId));
 
+      // Loyalty (G13): a till sale completes when it is recorded paid — the
+      // goods leave the counter — so that is when it earns (spec §1). On
+      // replay too: that is how an offline sale earns.
+      if (loyaltyPhone && paymentStatus === "paid") {
+        await earnForOrderTx(tx, {
+          tenantId: ctx.tenantId, branchId: ctx.branchId, actorUserId: ctx.cashierUserId, actorType: "user", fingerprint: ctx.fingerprint,
+        }, {
+          id: placed.orderId, orderNumber: placed.orderNumber, total: money(placed.total), deliveryFee: "0",
+          customerId: null, customerPhone: loyaltyPhone,
+        }, input.replay?.occurredAt ?? new Date());
+      }
+
       // Emit the audit chain for this sale on the SAME tx. order.placed was already
       // appended by placeOrder above; discount.* rows come next, and sale.recorded
       // last so it is the tip. Forward emission points (void.line, void.order,
@@ -427,6 +464,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           ...(shiftUnresolvedAtReplay ? { shiftUnresolvedAtReplay: true } : {}),
           ...(overpaidAtReplay > 0 ? { overpaidAtReplay: money(overpaidAtReplay) } : {}),
           ...(couponAuthorizer ? { couponAuthorizedByUserId: couponAuthorizer } : {}),
+          ...(loyaltyPhoneDropped ? { loyaltyPhoneDropped: true } : {}),
         }, actorType: "user",
       }, tx);
 
