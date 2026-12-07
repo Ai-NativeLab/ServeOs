@@ -38,7 +38,7 @@ vi.mock("next/headers", () => ({
 
 import { POST } from "./route";
 import { issueCheckoutToken } from "@/server/missed-orders/checkout-token";
-import { OrderNotAcceptedError, PhoneOrderLimitError, PhoneConfirmationRequiredError } from "@/server/risk/errors";
+import { OrderNotAcceptedError, OrderRetryLaterError, PhoneOrderLimitError, PhoneConfirmationRequiredError } from "@/server/risk/errors";
 
 const req = (body: Record<string, unknown>) =>
   new NextRequest("http://localhost/api/orders", {
@@ -64,12 +64,12 @@ describe("/api/orders order protection (G6)", () => {
   it("an automated submission gets the same neutral refusal, kept as bot_suspected only when it carries this store's token", async () => {
     placeOrderMock.mockImplementationOnce(async () => { throw new OrderNotAcceptedError("bot_suspected"); });
     captureMock.mockClear();
-    const res = await POST(req({ checkoutToken: issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE), website: "x" }));
+    const res = await POST(req({ checkoutToken: issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE), trap: "x" }));
     expect(await res.json()).toMatchObject({ code: "order_not_accepted", error: "We could not place this order. Please contact the store." });
     expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "bot_suspected" });
     placeOrderMock.mockImplementationOnce(async () => { throw new OrderNotAcceptedError("bot_suspected"); });
     captureMock.mockClear();
-    await POST(req({ website: "x" }));
+    await POST(req({ trap: "x" }));
     expect(captureMock).not.toHaveBeenCalled();
   });
 
@@ -92,7 +92,7 @@ describe("/api/orders order protection (G6)", () => {
 
   it("hands placeOrder the storefront context the protection rules need, from the token — never the body", async () => {
     const checkoutToken = issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE)!;
-    await POST(req({ checkoutToken, website: "http://spam", phoneCode: " 123456 ", resendPhoneCode: true, sessionId: "chosen" }));
+    await POST(req({ checkoutToken, trap: "http://spam", phoneCode: " 123456 ", resendPhoneCode: true, sessionId: "chosen" }));
     const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as { storefront?: Record<string, unknown> };
     expect(sent.storefront).toMatchObject({ honeypot: "http://spam", phoneCode: "123456", resendPhoneCode: true });
     expect(sent.storefront?.sessionId).toBe(checkoutToken.split(".")[0]);
@@ -123,5 +123,22 @@ describe("/api/orders order protection (G6)", () => {
     const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as { storefront?: Record<string, unknown> };
     const [, tokenId, startedAt] = checkoutToken.split(".");
     expect(sent.storefront).toMatchObject({ tokenId, tokenIssuedAt: Number(startedAt) });
+  });
+
+  it("a submit the time floor or the hidden field stopped asks the shopper to try again in a moment, and is kept as bot_suspected (review fix)", async () => {
+    placeOrderMock.mockImplementationOnce(async () => { throw new OrderRetryLaterError(); });
+    captureMock.mockClear();
+    const res = await POST(req({ checkoutToken: issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE), trap: "x", whatsappConsent: true }));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ code: "order_retry_later", error: "Please wait a moment, then place your order again." });
+    expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "bot_suspected", reasonDetail: "order_retry_later" });
+  });
+
+  it("reads the hidden field under its new name, not one autofill fills (review fix)", async () => {
+    await POST(req({ checkoutToken: issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE), trap: "filled", website: "https://shop.example" }));
+    const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as { storefront?: Record<string, unknown> };
+    expect(sent.storefront?.honeypot).toBe("filled");
+    await POST(req({ checkoutToken: issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE), website: "https://shop.example" }));
+    expect(((placeOrderMock.mock.lastCall?.[1] ?? {}) as { storefront?: Record<string, unknown> }).storefront?.honeypot).toBeNull();
   });
 });

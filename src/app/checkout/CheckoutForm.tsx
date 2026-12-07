@@ -461,7 +461,7 @@ export function CheckoutForm({
           // Order protection (G6, #236): the code the shopper typed, or a resend.
           phoneCode: codeSentTo !== null && !opts.resendCode && phoneCode.trim() ? phoneCode.trim() : undefined,
           resendPhoneCode: opts.resendCode ? true : undefined,
-          website: honeypotRef.current?.value || undefined,
+          trap: honeypotRef.current?.value || undefined,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
@@ -507,6 +507,12 @@ export function CheckoutForm({
           // Not a refusal: the store sent a code to the phone on WhatsApp.
           setCodeAsk({ phone, sentTo: data.sentTo ?? "" });
           setPhoneCode("");
+        } else if (data.code === "order_retry_later") {
+          // The bot check's time floor or hidden field tripped (review fix):
+          // nothing the shopper typed is lost; they place it again in a moment.
+          // A browser that filled the hidden field gets it cleared for the retry.
+          if (honeypotRef.current) honeypotRef.current.value = "";
+          setError(t("checkout.tryAgainMoment"));
         } else if (data.code === "checkout_session_expired" && checkoutToken !== null) {
           // This page's session is used up or gone (G6 review fix): start a
           // new one, keep everything the shopper typed, and ask them to try
@@ -1055,10 +1061,15 @@ export function CheckoutForm({
         )}
       </div>
 
-      <input
-        ref={honeypotRef} name="website" type="text" tabIndex={-1} autoComplete="off" aria-hidden="true"
-        defaultValue="" className="absolute -start-[9999px] h-px w-px overflow-hidden opacity-0"
-      />
+      {/* The bot check's hidden field (review fix): a meaningless name that no
+          autofill or password manager recognises, autocomplete off, out of
+          the tab order and hidden from assistive technology. */}
+      <div aria-hidden="true" className="absolute -start-[9999px] h-px w-px overflow-hidden opacity-0">
+        <input
+          ref={honeypotRef} name="sv_hp_ref" id="sv_hp_ref" type="text" tabIndex={-1} autoComplete="off"
+          aria-hidden="true" data-1p-ignore="true" data-lpignore="true" data-form-type="other" defaultValue=""
+        />
+      </div>
 
       {codeSentTo !== null && (
         <div className="grid gap-2 rounded-lg border border-border p-3" data-testid="phone-code">

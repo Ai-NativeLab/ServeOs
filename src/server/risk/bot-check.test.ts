@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { placeOrder } from "@/server/ordering/service";
 import { setOrderProtection } from "./settings";
-import { OrderNotAcceptedError, OrderProtectionConfigError, CheckoutSessionExpiredError } from "./errors";
+import { OrderNotAcceptedError, OrderProtectionConfigError, CheckoutSessionExpiredError, OrderRetryLaterError } from "./errors";
 import { MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN, botCheckState } from "./enforce";
 import { blockPhone } from "./blocklist";
 import { seedProtectionStore } from "./test-helpers";
@@ -17,13 +17,15 @@ describe("bot check at checkout", () => {
     await expect(placeOrder(t.id, order({ storefront: ctx({ honeypot: "x", sessionId: null, tokenIssuedAt: null }) }))).resolves.toMatchObject({ orderNumber: 1 });
   });
 
-  it("when on, refuses a filled honeypot with the same neutral refusal as a block, kept as bot_suspected", async () => {
+  it("when on, does not place an order with a filled honeypot: the shopper is asked to try again in a moment, kept as bot_suspected (review fix)", async () => {
     const { t, order, audit } = await seedProtectionStore("bot-honey");
     await setOrderProtection(t.id, { botCheck: true }, audit);
     const err = await placeOrder(t.id, order({ storefront: ctx({ honeypot: "http://spam" }) })).catch((e) => e);
-    expect(err).toBeInstanceOf(OrderNotAcceptedError);
+    expect(err).toBeInstanceOf(OrderRetryLaterError);
     expect(err.missedReason).toBe("bot_suspected");
-    expect(err.code).toBe("order_not_accepted");
+    expect(err.code).toBe("order_retry_later");
+    expect(err.messageFor("en")).toMatch(/moment/);
+    expect(err.messageFor("en")).not.toMatch(/bot|automat|block/i);
   });
 
   it("when on, refuses a submission without a valid checkout token", async () => {
@@ -35,7 +37,8 @@ describe("bot check at checkout", () => {
   it("when on, refuses a submit sooner than the minimum time after the page was served", async () => {
     const { t, order, audit } = await seedProtectionStore("bot-fast");
     await setOrderProtection(t.id, { botCheck: true, minSecondsOnPage: 5 }, audit);
-    await expect(placeOrder(t.id, order({ storefront: ctx({ tokenIssuedAt: Date.now() - 2_000 }) }))).rejects.toBeInstanceOf(OrderNotAcceptedError);
+    // Too fast: not lost — the shopper is asked to try again in a moment (review fix).
+    await expect(placeOrder(t.id, order({ storefront: ctx({ tokenIssuedAt: Date.now() - 2_000 }) }))).rejects.toBeInstanceOf(OrderRetryLaterError);
     await expect(placeOrder(t.id, order({ storefront: ctx({ tokenIssuedAt: Date.now() - 6_000 }) }))).resolves.toMatchObject({ orderNumber: 1 });
   });
 

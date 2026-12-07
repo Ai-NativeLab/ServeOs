@@ -161,7 +161,9 @@ export async function POST(req: NextRequest) {
       tokenId: checkoutSession?.tokenId ?? null,
       // When the session's checkout page was served: the time floor.
       tokenIssuedAt: checkoutSession?.startedAt ?? null,
-      honeypot: typeof body.website === "string" && body.website ? body.website.slice(0, 200) : null,
+      // The hidden field travels as `trap` (review fix): its input has a name
+      // no browser autofill fills.
+      honeypot: typeof body.trap === "string" && body.trap ? body.trap.slice(0, 200) : null,
       phoneCode: typeof body.phoneCode === "string" && body.phoneCode.trim() ? body.phoneCode.trim().slice(0, 12) : null,
       resendPhoneCode: body.resendPhoneCode === true,
       ip: webFingerprint(req).ip,

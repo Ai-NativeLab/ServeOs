@@ -28,6 +28,21 @@ export class OrderNotAcceptedError extends OrderProtectionError {
   }
 }
 
+/**
+ * The bot check's time floor or hidden field tripped (review fix). A real
+ * shopper can trip either (a fast autofill, an over-eager password manager),
+ * so the answer is "try again in a moment", not a refusal: the checkout keeps
+ * what they typed. Kept as a missed order (`bot_suspected`), never followed up.
+ */
+export class OrderRetryLaterError extends OrderProtectionError {
+  readonly code = "order_retry_later";
+  readonly missedReason = "bot_suspected" as const;
+  constructor() {
+    super("Submitted too fast or with the hidden field filled");
+    this.name = "OrderRetryLaterError";
+  }
+}
+
 export class PhoneOrderLimitError extends OrderProtectionError {
   readonly code = "phone_order_limit";
   readonly missedReason = "phone_limit" as const;

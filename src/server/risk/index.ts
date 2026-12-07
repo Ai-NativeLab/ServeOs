@@ -15,7 +15,7 @@ export {
   type StorefrontContext, type BotCheckState,
 } from "./enforce";
 export {
-  OrderProtectionError, OrderNotAcceptedError, PhoneOrderLimitError, PhoneConfirmationRequiredError,
+  OrderProtectionError, OrderNotAcceptedError, OrderRetryLaterError, PhoneOrderLimitError, PhoneConfirmationRequiredError,
   PhoneCodeInvalidError, PhoneCodeLockedError, PhoneCodeRateLimitedError, PhoneCodeSendFailedError,
   CheckoutSessionExpiredError, OrderProtectionConfigError,
 } from "./errors";

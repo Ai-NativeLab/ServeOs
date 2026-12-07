@@ -430,6 +430,7 @@ export const en = {
   "apiError.promotion_changed": "The offers on your order changed — review the updated total and place the order again.",
   // Order protection (G6, #236).
   "apiError.order_not_accepted": "We could not place this order. Please contact the store.",
+  "apiError.order_retry_later": "Please wait a moment, then place your order again.",
   "apiError.phone_order_limit": "You have reached this store's daily order limit for this number. Please contact the store.",
   "apiError.phone_confirmation_required": "We sent a code to your phone on WhatsApp. Enter it to place your order.",
   "apiError.phone_code_invalid": "That code is not right. Check it and try again.",

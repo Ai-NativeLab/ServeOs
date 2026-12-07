@@ -7,7 +7,7 @@ import type { Locale } from "@/lib/i18n";
 import { canIssueCheckoutTokens, checkoutTokenKeySource } from "@/server/missed-orders/checkout-token";
 import { preparePhoneConfirmation, type PhoneCodeGate } from "./phone-confirmation";
 import { getOrderProtection, type OrderProtection } from "./settings";
-import { CheckoutSessionExpiredError, OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
+import { CheckoutSessionExpiredError, OrderNotAcceptedError, OrderRetryLaterError, PhoneOrderLimitError } from "./errors";
 import { RATE_RULES } from "@/server/customers/limits";
 import { isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "@/server/customers/rate-limits";
 
@@ -75,9 +75,14 @@ export async function assertShopperMayOrder(tenantId: string, input: {
   if (storefront?.sessionId && (protection.botCheck || protection.phoneConfirmation)) {
     await claimCheckoutTokenUse(tenantId, { tokenId: storefront.tokenId ?? storefront.sessionId, ip: storefront.ip, now: input.now });
   }
-  if (input.protection.botCheck && input.storefront && looksAutomated(input.storefront, input.protection.minSecondsOnPage, input.now)) {
-    throw new OrderNotAcceptedError("bot_suspected");
-  }
+  const verdict = protection.botCheck && storefront ? botCheckVerdict(storefront, protection.minSecondsOnPage, input.now) : "pass";
+  // No checkout page in this browser at all: the neutral refusal (a script
+  // learns nothing; nothing can be kept without a session).
+  if (verdict === "no_session") throw new OrderNotAcceptedError("bot_suspected");
+  // Too fast, or the hidden field is filled (review fix): a real shopper can
+  // trip these, so the order is not lost — the checkout keeps their input and
+  // asks them to try again in a moment. The attempt is kept as bot_suspected.
+  if (verdict === "retry") throw new OrderRetryLaterError();
   if (input.protection.phoneConfirmation && input.storefront) {
     return preparePhoneConfirmation(tenantId, { phone: input.phone, storefront: input.storefront, locale: input.locale, now: input.now });
   }
@@ -108,16 +113,20 @@ async function claimCheckoutTokenUse(tenantId: string, input: { tokenId: string;
 }
 
 /**
- * The bot check (spec §6): the hidden honeypot field was filled; or the
- * submission carries no valid checkout token although this deployment signs
- * them (a script that never loaded the store's checkout page); or it arrived
- * sooner after the page was served than `minSeconds` — timed by the token's
- * own signed issue time, never a client clock.
+ * The bot check (spec §6): `no_session` when the submission carries no valid
+ * checkout token although this deployment signs them (a script that never
+ * loaded the store's checkout page in this browser); `retry` when the hidden
+ * field is filled or it arrived sooner after the page was served than
+ * `minSeconds` — timed by the token's own signed start time, never a client
+ * clock; else `pass`.
  */
-export function looksAutomated(storefront: StorefrontContext, minSeconds: number, now: Date): boolean {
-  if (storefront.honeypot) return true;
-  if (!storefront.sessionId || storefront.tokenIssuedAt === null) return canIssueCheckoutTokens();
-  return now.getTime() - storefront.tokenIssuedAt < minSeconds * 1000;
+export function botCheckVerdict(storefront: StorefrontContext, minSeconds: number, now: Date): "pass" | "no_session" | "retry" {
+  if (!storefront.sessionId || storefront.tokenIssuedAt === null) {
+    if (canIssueCheckoutTokens()) return "no_session";
+    return storefront.honeypot ? "retry" : "pass";
+  }
+  if (storefront.honeypot) return "retry";
+  return now.getTime() - storefront.tokenIssuedAt < minSeconds * 1000 ? "retry" : "pass";
 }
 
 /**

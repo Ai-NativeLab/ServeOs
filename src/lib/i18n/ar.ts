@@ -461,6 +461,7 @@ export const ar: ArabicMessages = {
   "apiError.promotion_changed": "تغيّرت العروض المطبّقة على طلبك — راجع الإجمالي المحدّث ثم أكّد الطلب.",
   // Order protection (G6, #236).
   "apiError.order_not_accepted": "تعذّر تنفيذ هذا الطلب. يرجى التواصل مع المتجر.",
+  "apiError.order_retry_later": "يرجى الانتظار لحظة، ثم إرسال طلبك مرة أخرى.",
   "apiError.phone_order_limit": "وصلت إلى الحد اليومي للطلبات من هذا الرقم في هذا المتجر. يرجى التواصل مع المتجر.",
   "apiError.phone_confirmation_required": "أرسلنا رمزًا إلى هاتفك عبر واتساب. أدخله لإتمام طلبك.",
   "apiError.phone_code_invalid": "الرمز غير صحيح. تحقّق منه وحاول مرة أخرى.",
