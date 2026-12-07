@@ -15,7 +15,7 @@ One table, `promotions`, holds coupons and automatic offers alike.
 
 | Field | Meaning |
 |---|---|
-| `code` | Null = **automatic offer**. Otherwise a **coupon**: stored trimmed and upper-cased, so codes are case-insensitive; unique per tenant among non-deleted rows (partial unique index). 3–32 chars, `A–Z 0–9 - _`. |
+| `code` | Null = **automatic offer**. Otherwise a **coupon**: stored trimmed and upper-cased, so codes are case-insensitive; unique per tenant among non-deleted rows (partial unique index). `A–Z 0–9 - _`, 6–32 chars for a code issued or changed now (review #6); codes issued under the old 3-char minimum keep working. |
 | `type` | `percentage`, `fixed`, `free_delivery`, `buy_x_get_y`. |
 | `value` | Percent (0 < v ≤ 100) for `percentage`; amount for `fixed`; for `buy_x_get_y` the percent off each reward unit (100 = free). Unused for `free_delivery`. |
 | `buy_quantity`, `get_quantity` | Buy X get Y. |
@@ -28,6 +28,7 @@ One table, `promotions`, holds coupons and automatic offers alike.
 | `schedule` | Optional weekly windows `{days: 0–6 (Sun=0), start "HH:MM", end "HH:MM"}` in the **tenant's timezone**. `end <= start` spans midnight and belongs to the start day. This is how a happy hour is expressed. |
 | `usage_limit`, `per_customer_limit` | Optional. |
 | `usage_count` | Uses so far (every order a promotion applied to). |
+| `cashier_may_apply` | Coupons only. Off by default: applying the coupon at the till needs `pos:discount` (or a manager's grant), like a manual discount (review #3). |
 | `status` | `active` / `paused`. Deleting is a soft delete (`deleted_at`) so past orders and reports keep their reference and the code becomes reusable. |
 
 The three offer shapes the issue names map onto it:
@@ -78,7 +79,8 @@ Steps, each working on what the previous steps left on each line:
    existing order-level slot, now computed on the post-promotion subtotal. With no
    promotions this is exactly today's behaviour.
 
-Within a step, rules run in id order (deterministic everywhere).
+Within a step, rules run in id order (deterministic everywhere) — except buy X get Y,
+see §4.
 
 Stacking decisions:
 
@@ -102,6 +104,14 @@ Units are expanded one per quantity, each valued at its line's unit price.
 - **Different items**: rewards are the cheapest units of the reward set; the number
   of rewards `k` is the largest value with `k ≤ Y × floor(buyUnits / X)`, where
   `buyUnits` counts buy-set units *not* used as rewards (a unit is never both).
+
+**One offer per unit (review #4).** A unit one buy-X-get-Y offer rewarded or counted
+as a qualifying purchase is spent for every other buy-X-get-Y offer, the coupon's
+included. Automatic buy-X-get-Y offers apply **best for the customer first**: each round
+applies the offer that would take the most off the units still free (ties: lower id),
+then the rest are judged again. B1G1 plus B2G1 on 3 × 100 therefore gives 100 off, not
+200. Within one offer, the rewarded units are the cheapest and the qualifying units the
+next cheapest.
 
 The cheapest units are rewarded because that is the merchant-favourable industry norm
 and it is deterministic (ties: lower line index first). Each reward unit's discount
@@ -173,37 +183,70 @@ written. Two shoppers racing for the last use are serialised by the advisory loc
 and, independently, by the row lock this update takes; exactly one wins. The lock
 order (tenant advisory → promotion row) is the same on every path, so no deadlock.
 
-Per-customer limit: earlier uses (all `order_promotions` rows, whatever the order's status) whose
-`customer_id` is the signed-in account **or** whose `customer_phone` is the order's
-normalised phone. POS walk-in sales have no customer and count only toward the
-overall limit.
+A use is left only while `usage_count` **plus the uses tills are holding** (unredeemed,
+unexpired `promotion_claims`, §9) stays under the limit.
 
-A use is counted when the order is placed and is **not released** when an order is
-cancelled or rejected (a merchant who wants it back raises the limit). Refunds do not
-release uses either.
+Per-customer limit: earlier unreleased uses (`order_promotions` rows) whose
+`customer_id` is the signed-in account **or** whose phone has the same `phoneKey()`
+(`customer_phone_key`, migration 0059) as the order's — `01012345678`, `+201012345678`
+and `00201012345678` are one customer (review #2). POS walk-in sales have no customer
+and count only toward the overall limit.
 
-## 9. POS offline (till wins)
+**Released on cancel or reject (review #5).** When an order is cancelled or rejected —
+always before fulfilment, `completed` is terminal — each of its `order_promotions` rows
+gets `released_at` and `usage_count` goes down by one (`promotion.use_released`). A POS
+sale is voided the same way. A released row no longer counts toward a per-customer
+limit. Refunds never release a use: the goods were handed over.
 
-- The catalog pull (`/api/pos/v1/catalog`) also returns the POS-channel rules for the
-  device's branch (automatic and coupons, with `usageLimit` and `usageCount` as of the
-  pull) and the tenant timezone. The till caches them with the menu.
-- The cashier enters a code; the till validates it against the cached rules
-  (including "no uses left as of the last sync") and computes totals with the shared
-  function. The applied promotions and their per-line amounts ride the `sale.recorded`
-  event.
-- Replay uses **the till's** applied promotions, never the live rules: the customer
-  paid what the till charged. The server re-evaluates as of the sale's `occurredAt` and,
-  if its answer differs, records `promotion.replay_drift` (flag, never veto).
-- If a limit was reached meanwhile, the sale is accepted, `usage_count` still
-  increments past the limit, the row is marked `over_limit`, and
-  `promotion.limit_overrun` is audited. A promotion deleted since the sale is recorded
-  by code and name with a null promotion id.
+## 9. POS — online claim, offline cache (review #1, #3)
+
+Every till sale is appended to the device's event log and replayed to the server, and
+a replay is never refused. A usage limit can therefore only hold if it is checked
+**before** the sale.
+
+- **Catalog pull.** `/api/pos/v1/catalog` returns the automatic POS offers for the
+  device's branch (`promotions`) and the coupons live for the POS at that branch
+  (`coupons`), each coupon with `codeHash` = sha256(`<tenantId>:<CODE>`) **in place of
+  its code**, plus use counts as of the pull and the tenant timezone. The till matches a
+  typed code by hash; its cache is not a list of codes.
+- **Online (the till has a cashier session).** Applying a code calls
+  `POST /api/pos/v1/promotions/claim`: the server checks the code (POS channel, branch,
+  window, status) and that a use is left counting held claims, under the promotion's
+  row lock, then holds one use for this device for 15 minutes (`promotion_claims`,
+  `promotion.claimed`). A refusal (409 `coupon_*`) is final at the till. The sale event
+  carries `couponClaimId`; its replay redeems the claim (once, only by the device that
+  holds it) and counts the use without re-checking. An expired claim is still honoured
+  and flagged `over_limit` if the use went elsewhere meanwhile.
+- **Offline (the claim call cannot reach the server).** The code is matched in the
+  cache and applied only while its cached remaining uses allow. The till adds to the
+  pulled counts every sale it has rung since the pull could have counted them (all
+  `sale.recorded` events from the first seq the server had not accepted when the pull
+  started), so each offline sale spends a cached use. After each synced promoted sale
+  the till pulls again to refresh the counts.
+- **Authorisation.** Applying a coupon needs `pos:discount` or a manager's grant
+  unless the coupon is `cashier_may_apply`. Live sales refuse without it; a replayed
+  sale is never refused — it is recorded and `promotion.coupon_unauthorized` audited.
+- **Replay recomputes.** The till's `appliedPromotions` say *which* promotions applied
+  (availability is the till's call — it may have been offline); the server computes
+  *how much* each took from the real rule and the sale's lines (dates, schedule,
+  channel and limits lifted; type, value, scope and minimum kept). A claim for a
+  promotion that does not exist, or for a different amount, is recorded at the
+  server's figure and `promotion.replay_drift` holds both. A promotion deleted since
+  the sale is treated as ended, not missing. A claim id that is not a UUID is dropped,
+  never a queue-halting error.
+- **Offline overrun.** A sale with no claim (the till was offline) whose use ran out
+  meanwhile is accepted, `usage_count` still increments past the limit, the row is
+  marked `over_limit`, and `promotion.limit_overrun` is audited.
 
 ## 10. Channels
 
-- **Storefront**: a code field at checkout. `checkCouponAction` looks the code up
-  (unknown, paused, expired, not yet valid, exhausted, wrong channel or branch) and
-  returns the rule; the browser computes with it. The order POST carries `couponCode`
+- **Storefront**: a code field at checkout. `checkCouponAction` →
+  `checkStorefrontCoupon` counts every try in the customer rate ledger first — 10 per
+  client address per 15 minutes (50 a day) and 500 per store per hour from everywhere
+  (`coupon_too_many_attempts`) — then looks the code up. A code that does not exist, is
+  paused, or is not for this store's online channel, branch or hour all answer
+  `coupon_invalid`, so a miss never reveals that a code exists; only a code usable here
+  learns it is expired, not yet started or used up. It returns the rule; the browser computes with it. The order POST carries `couponCode`
   and `expectedPromotionIds` (the promotions the page showed as applied); if the server's
   set differs the order is refused as `promotion_changed` (nothing written) and the page
   re-reads the live offers — e.g. a happy hour that ended while the shopper typed. The
@@ -264,6 +307,8 @@ and fiscal suites passing unchanged.
   nav entry. Adding the entry is a one-line change plus those tests' expected lists.
 - **The till evaluates without its branch id**: the catalog pull already narrows rules to
   the device's branch and sends them with `branchIds: null`.
+- **Dates are converted with the timezone database at the date itself** (review #7): a
+  July start entered in December gets Cairo's summer offset.
 - **Fiscal and refunds needed no code change**: storing promotion amounts on the lines is
   what the ETA builder and `refund-vat` already read; tests pin it.
 - **WhatsApp**: a tenant with no offers keeps the runner's original pricing path.
@@ -272,8 +317,8 @@ and fiscal suites passing unchanged.
 
 Maximum-discount caps on percentage coupons; an "exclude sale items" switch; more than
 one coupon per order; customer segments; bulk unique single-use codes; releasing uses
-on cancellation or refund; WhatsApp code entry (§10); buy X get Y across modifier
+on refund (§8); WhatsApp code entry (§10); buy X get Y across modifier
 selections (units are counted per product; variants of one product count as that
-product); rate limiting of the storefront's coupon lookup (a code can be guessed by
-repeated tries — worth adding with the customer rate-limit ledger before codes carry
-large values); coupon state on a parked POS ticket (a recalled ticket re-enters the code).
+product); coupon state on a parked POS ticket (a recalled ticket re-enters the code);
+releasing a till's claim when the cashier removes the code (it lapses after 15 minutes);
+purging redeemed or expired `promotion_claims` rows.
