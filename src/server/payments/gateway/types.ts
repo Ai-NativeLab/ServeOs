@@ -89,6 +89,33 @@ export type SettlementBatch = {
   lines: { processorTxnId: string; grossMinor: number; feeMinor: number; netMinor: number }[];
 };
 
+/**
+ * A transaction as the gateway's own inquiry API reports it (#49 review). The
+ * webhook marks an order paid from THESE facts, never from the callback's:
+ * `is_live` is outside Paymob's signed string, and a callback can be rebuilt
+ * from the browser redirect's query.
+ */
+export type InquiredTransaction = {
+  processorTxnId: string;
+  gatewayOrderId: string | null;
+  amountMinor: number;
+  currency: string;
+  success: boolean;
+  pending: boolean;
+  isLive: boolean;
+  isAuth: boolean;
+  isRefunded: boolean;
+  isVoided: boolean;
+  refundedAmountMinor: number;
+};
+
+export type TransactionInquiryResult =
+  | { outcome: "found"; txn: InquiredTransaction }
+  /** The gateway answered that no such transaction exists for this account. */
+  | { outcome: "not_found" }
+  /** No usable answer (timeout, 5xx, auth failure, unexpected shape): try again later. */
+  | { outcome: "unreachable"; reason: string };
+
 export type ConnectionTestResult =
   | { ok: true; merchantAccountId: string }
   | { ok: false; reason: "unauthorized" | "unreachable" | "unexpected_response" };
@@ -101,6 +128,8 @@ export interface PaymentGateway {
   void(input: { processorTxnId: string }): Promise<GatewayActionResult>;
   /** Pure: verifies the signature with this connection's secret and normalizes. Throws `WebhookSignatureError` / `WebhookPayloadError`. */
   parseWebhook(raw: RawWebhook): ParsedWebhook;
+  /** Asks the gateway itself what happened to one transaction. Read-only. */
+  inquireTransaction(input: { processorTxnId: string }): Promise<TransactionInquiryResult>;
   fetchSettlement(range: { from: Date; to: Date }): Promise<SettlementBatch[]>;
   testConnection(): Promise<ConnectionTestResult>;
 }

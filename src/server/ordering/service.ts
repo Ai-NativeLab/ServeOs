@@ -27,7 +27,7 @@ import { canTransition } from "./state-machine";
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
-import { paymentAttempts } from "@/server/payments/gateway/schema";
+import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway/schema";
 import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
 import { attemptInFlight } from "@/server/payments/gateway/timing";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
@@ -806,6 +806,11 @@ export async function expireUnpaidOnlineOrder(tenantId: string, orderId: string,
     const open = await tx.select({ status: paymentAttempts.status, expiresAt: paymentAttempts.expiresAt })
       .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, orderId), eq(paymentAttempts.status, "created")));
     if (open.some((a) => attemptInFlight(a, current.paymentDueAt, now))) return null;
+    // Nor while a success callback for it waits to be confirmed with the
+    // gateway (the payments worker keeps asking; it gives up after 72 hours).
+    const [unverified] = await tx.select({ id: paymentGatewayEvents.id }).from(paymentGatewayEvents)
+      .where(and(eq(paymentGatewayEvents.orderId, orderId), eq(paymentGatewayEvents.outcome, "unverified"))).limit(1);
+    if (unverified) return null;
     const [updated] = await tx.update(orders)
       .set({ status: "cancelled", cancelReason: "payment_expired", updatedAt: now })
       .where(and(

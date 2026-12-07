@@ -3,7 +3,7 @@ import { TransportError, type GatewayTransport, type TransportResponse } from ".
 import { GatewayPaymentStartError, GatewaySettlementUnsupportedError, WebhookPayloadError, WebhookSignatureError } from "./errors";
 import type {
   ConnectionTestResult, CreatePaymentInput, CreatedPayment, GatewayActionResult, GatewayMethod,
-  ParsedWebhook, PaymentGateway, RawWebhook, SettlementBatch,
+  ParsedWebhook, PaymentGateway, RawWebhook, SettlementBatch, TransactionInquiryResult,
 } from "./types";
 
 /**
@@ -209,8 +209,69 @@ export class PaymobGateway implements PaymentGateway {
     throw new GatewaySettlementUnsupportedError("paymob");
   }
 
+  /** `POST /api/auth/tokens` with the API key → a token (`authentication-request-generate-auth-token-1.md`). Null when no usable token came back. */
+  private async authToken(): Promise<string | null> {
+    let res: TransportResponse;
+    try {
+      res = await this.opts.transport.send({
+        method: "POST", url: `${PAYMOB_API_BASE}/api/auth/tokens`, headers: { "Content-Type": "application/json" },
+        timeoutMs: TIMEOUT_MS, body: { api_key: this.opts.credentials.apiKey },
+      });
+    } catch {
+      return null;
+    }
+    if (res.status < 200 || res.status >= 300 || !isObj(res.body) || typeof res.body.token !== "string" || !res.body.token) return null;
+    return res.body.token;
+  }
+
+  /**
+   * `GET /api/acceptance/transactions/{transaction_id}` with the auth token as
+   * a Bearer token (`transaction-inquiry-apis/transaction-inquiry/by-transaction-id.md`,
+   * addendum §A2). Every field read here is in that page's response sample;
+   * an answer for a different transaction, or of an unexpected shape, is
+   * `unreachable` (try again), never "found".
+   */
+  async inquireTransaction(input: { processorTxnId: string }): Promise<TransactionInquiryResult> {
+    if (!/^\d{1,20}$/.test(input.processorTxnId)) return { outcome: "not_found" };
+    const token = await this.authToken();
+    if (!token) return { outcome: "unreachable", reason: "auth" };
+    let res: TransportResponse;
+    try {
+      res = await this.opts.transport.send({
+        method: "GET", url: `${PAYMOB_API_BASE}/api/acceptance/transactions/${input.processorTxnId}`,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, timeoutMs: TIMEOUT_MS,
+      });
+    } catch (e) {
+      return { outcome: "unreachable", reason: e instanceof TransportError ? e.kind : "transport" };
+    }
+    if (res.status === 404) return { outcome: "not_found" };
+    if (res.status < 200 || res.status >= 300) return { outcome: "unreachable", reason: `http_${res.status}` };
+    const b = res.body;
+    if (!isObj(b) || idString(b.id) !== input.processorTxnId) return { outcome: "unreachable", reason: "unexpected_response" };
+    const amountMinor = b.amount_cents;
+    const refunded = b.refunded_amount_cents ?? 0;
+    const bool = (v: unknown) => v === true;
+    if (typeof amountMinor !== "number" || !Number.isSafeInteger(amountMinor) || amountMinor < 0) return { outcome: "unreachable", reason: "unexpected_response" };
+    if (typeof refunded !== "number" || !Number.isSafeInteger(refunded) || refunded < 0) return { outcome: "unreachable", reason: "unexpected_response" };
+    if (typeof b.currency !== "string" || !/^[A-Z]{3}$/.test(b.currency)) return { outcome: "unreachable", reason: "unexpected_response" };
+    if (typeof b.success !== "boolean" || typeof b.pending !== "boolean") return { outcome: "unreachable", reason: "unexpected_response" };
+    const order = isObj(b.order) ? b.order : null;
+    return {
+      outcome: "found",
+      txn: {
+        processorTxnId: input.processorTxnId,
+        gatewayOrderId: order ? idString(order.id) : null,
+        amountMinor, currency: b.currency, success: b.success, pending: b.pending,
+        // UNVERIFIED §A9.12 applies here too: absence is read as not-live.
+        isLive: bool(b.is_live), isAuth: bool(b.is_auth), isRefunded: bool(b.is_refunded), isVoided: bool(b.is_voided),
+        refundedAmountMinor: refunded,
+      },
+    };
+  }
+
   async testConnection(): Promise<ConnectionTestResult> {
     let res: TransportResponse;
+    // Not `authToken()`: this one needs the status to tell "wrong key" from "down".
     try {
       res = await this.opts.transport.send({
         method: "POST", url: `${PAYMOB_API_BASE}/api/auth/tokens`, headers: { "Content-Type": "application/json" },

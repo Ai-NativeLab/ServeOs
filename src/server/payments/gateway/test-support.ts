@@ -28,6 +28,13 @@ export const TEST_KEYS = {
 export const ALL_SECRET_VALUES = [TEST_KEYS.secretKey, TEST_KEYS.apiKey, TEST_KEYS.hmacSecret];
 
 /**
+ * What "Paymob" knows about each transaction a test callback was made for —
+ * the inquiry API's answer. `paymobCallback` writes it; a successful refund or
+ * void through `ScriptedPaymob` updates it, as Paymob's own record would.
+ */
+const PAYMOB_LEDGER = new Map<string, Record<string, unknown>>();
+
+/**
  * A programmable Paymob: answers by URL, records every request. Installed as
  * the registry's transport, so the code under test runs the REAL PaymobGateway.
  */
@@ -37,7 +44,12 @@ export class ScriptedPaymob implements GatewayTransport {
   private orderSeq = 500000;
   private txnSeq = 800000;
   intention: "ok" | "declined" | "timeout" = "ok";
-  action: "ok" | "declined" | "timeout" = "ok";
+  /** `timeout_after_success`: Paymob refunds, then the answer is lost (the "unknown" case). */
+  action: "ok" | "declined" | "timeout" | "timeout_after_success" = "ok";
+  /** What the transaction inquiry answers. */
+  inquiry: "ok" | "timeout" | "not_found" = "ok";
+  /** Fields the inquiry reports differently from the callback that was signed. */
+  inquiryOverride: Record<string, unknown> = {};
   auth: "ok" | "unauthorized" | "timeout" = "ok";
 
   async send(req: TransportRequest): Promise<TransportResponse> {
@@ -54,9 +66,24 @@ export class ScriptedPaymob implements GatewayTransport {
       const orderId = ++this.orderSeq;
       return { status: 201, body: { id: `pi_test_${orderId}`, client_secret: `egy_csk_test_${orderId}`, intention_order_id: orderId, status: "intended" } };
     }
+    const inquiry = /^\/api\/acceptance\/transactions\/(\d+)$/.exec(path);
+    if (inquiry && req.method === "GET") {
+      if (req.headers.Authorization !== "Bearer auth-token") return { status: 401, body: { detail: "Authentication credentials were not provided." } };
+      if (this.inquiry === "timeout") throw new TransportError("timeout");
+      const known = PAYMOB_LEDGER.get(inquiry[1]);
+      if (this.inquiry === "not_found" || !known) return { status: 404, body: { detail: "Not found." } };
+      return { status: 200, body: { refunded_amount_cents: 0, ...known, ...this.inquiryOverride } };
+    }
     if (path.startsWith("/api/acceptance/")) {
       if (this.action === "timeout") throw new TransportError("timeout");
       if (this.action === "declined") return { status: 400, body: { message: "declined" } };
+      const original = PAYMOB_LEDGER.get(String((req.body as { transaction_id: number }).transaction_id));
+      if (original && path.endsWith("/refund")) {
+        const amount = (req.body as { amount_cents: number }).amount_cents;
+        PAYMOB_LEDGER.set(String(original.id), { ...original, is_refunded: true, refunded_amount_cents: Number(original.refunded_amount_cents ?? 0) + amount });
+      }
+      if (original && path.endsWith("/void")) PAYMOB_LEDGER.set(String(original.id), { ...original, is_voided: true });
+      if (this.action === "timeout_after_success") throw new TransportError("timeout");
       return { status: 201, body: { id: ++this.txnSeq, success: true, pending: false } };
     }
     return { status: 404, body: null };
@@ -116,5 +143,6 @@ export function paymobCallback(input: {
     source_data: input.sourceType === "wallet" ? { pan: "01010101010", type: "wallet", sub_type: "wallet" } : { pan: "2346", type: "card", sub_type: "MasterCard" },
   };
   const hmac = signPaymobObj(obj, input.hmacSecret ?? TEST_KEYS.hmacSecret);
+  PAYMOB_LEDGER.set(String(txnId), { ...obj, refunded_amount_cents: 0 });
   return { body: JSON.stringify({ type: "TRANSACTION", obj }), query: new URLSearchParams({ hmac }), txnId };
 }

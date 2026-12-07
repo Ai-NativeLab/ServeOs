@@ -13,7 +13,7 @@ import { loadTenantGateway, resolveGatewayTenant } from "./config";
 import { peekWebhookAccount } from "./registry";
 import { toMinorUnits } from "./minor-units";
 import { WebhookPayloadError, WebhookSignatureError } from "./errors";
-import type { GatewayProvider, ParsedWebhook, RawWebhook } from "./types";
+import type { GatewayProvider, ParsedWebhook, PaymentGateway, RawWebhook } from "./types";
 
 /**
  * The ONLY path that marks an online order paid (addendum §A6). In order:
@@ -35,10 +35,36 @@ export const INVALID_EVENTS_PER_HOUR = 50;
 
 export type FlagCode =
   | "amount_mismatch" | "paid_after_cancel" | "duplicate_payment" | "test_payment_on_live"
-  | "authorized_not_captured" | "unknown_order";
+  | "authorized_not_captured" | "unknown_order" | "verification_failed";
+
+/**
+ * What the gateway's own transaction inquiry said about a callback that would
+ * mark an order paid (#49 review). `verified` carries the callback with the
+ * INQUIRY's amount, currency, live flag and status in place of the callback's.
+ */
+export type Verification =
+  | { outcome: "verified"; facts: ParsedWebhook }
+  | { outcome: "unreachable" }
+  | { outcome: "mismatch"; reason: "not_found" | "order" | "not_successful" | "reversed" };
+
+export async function verifyWithGateway(gateway: PaymentGateway, p: ParsedWebhook): Promise<Verification> {
+  const r = await gateway.inquireTransaction({ processorTxnId: p.processorTxnId });
+  if (r.outcome === "unreachable") return { outcome: "unreachable" };
+  if (r.outcome === "not_found") return { outcome: "mismatch", reason: "not_found" };
+  const t = r.txn;
+  if (t.gatewayOrderId !== p.gatewayOrderId) return { outcome: "mismatch", reason: "order" };
+  // Not settled at the gateway yet: ask again later rather than decide now.
+  if (t.pending) return { outcome: "unreachable" };
+  if (!t.success) return { outcome: "mismatch", reason: "not_successful" };
+  if (t.isVoided || t.isRefunded) return { outcome: "mismatch", reason: "reversed" };
+  return {
+    outcome: "verified",
+    facts: { ...p, amountMinor: t.amountMinor, currency: t.currency, isLive: t.isLive, status: t.isAuth ? "authorized" : "succeeded" },
+  };
+}
 
 export type WebhookResult =
-  | { http: 200; outcome: "applied" | "duplicate" | "ignored" | "failed_attempt" | `flagged:${FlagCode}`; orderId?: string }
+  | { http: 200; outcome: "applied" | "duplicate" | "ignored" | "failed_attempt" | "unverified" | `flagged:${FlagCode}`; orderId?: string }
   | { http: 400; outcome: "malformed" }
   | { http: 401; outcome: "bad_signature" };
 
@@ -74,7 +100,12 @@ export async function ingestGatewayWebhook(provider: GatewayProvider, raw: RawWe
     throw e;
   }
 
-  const result = await withTenant(tenantId, (tx) => apply(tx, tenantId, conn.config, parsed, raw));
+  // #49 review: a callback that would mark an order paid is confirmed with the
+  // gateway's own inquiry first — outside any transaction (network) — and the
+  // inquiry's facts decide. A failed or pending callback changes no money and
+  // needs none.
+  const verification = parsed.kind === "payment" && parsed.status === "succeeded" ? await verifyWithGateway(conn.gateway, parsed) : null;
+  const result = await withTenant(tenantId, (tx) => apply(tx, tenantId, conn.config, parsed, raw, verification));
   if (result.outcome === "applied" && result.orderId) {
     // Post-commit, like every other order change: the dashboard and the
     // shopper's order page refetch on this.
@@ -109,9 +140,12 @@ const FLAG_TEXT: Record<FlagCode, string> = {
   test_payment_on_live: "A TEST-mode payment arrived while your Paymob connection is set to live. The order was not marked paid.",
   authorized_not_captured: "Paymob reported an authorization (not a captured payment). The order was not marked paid. Your Paymob integration may be set to authorize-only.",
   unknown_order: "Paymob reported a payment ServeOS cannot match to any order. Check it in Paymob.",
+  verification_failed: "A payment callback could not be confirmed with Paymob (Paymob reports the transaction as failed, reversed, for another order, or unknown). The order was NOT marked paid. Check the transaction in your Paymob dashboard.",
 };
 
-async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: ParsedWebhook, raw: RawWebhook): Promise<WebhookResult> {
+type Finish = (outcome: Exclude<WebhookResult, { http: 400 | 401 }>["outcome"], orderId?: string) => Promise<WebhookResult>;
+
+async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: ParsedWebhook, raw: RawWebhook, verification: Verification | null): Promise<WebhookResult> {
   const provider = config.provider;
   // 1. Idempotency: the stored event IS the dedupe. A concurrent duplicate
   //    blocks on the unique index until this transaction ends, then no-ops.
@@ -121,10 +155,26 @@ async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: 
   }).onConflictDoNothing().returning({ id: paymentGatewayEvents.id });
   if (!event) return { http: 200, outcome: "duplicate" };
 
-  const finish = async (outcome: Exclude<WebhookResult, { http: 400 | 401 }>["outcome"], orderId?: string): Promise<WebhookResult> => {
-    await tx.update(paymentGatewayEvents).set({ outcome, orderId: orderId ?? null, processedAt: new Date() }).where(eq(paymentGatewayEvents.id, event.id));
+  return decide(tx, tenantId, config, p, verification, finisher(tx, event.id));
+}
+
+/** Records the decision on the stored event (its `outcome` and order). */
+export function finisher(tx: Tx, eventId: string): Finish {
+  return async (outcome, orderId) => {
+    await tx.update(paymentGatewayEvents).set({ outcome, orderId: orderId ?? null, processedAt: new Date() }).where(eq(paymentGatewayEvents.id, eventId));
     return { http: 200, outcome, ...(orderId ? { orderId } : {}) };
   };
+}
+
+/**
+ * Everything after the event is stored: shared by the webhook and by the
+ * payments worker's retry of an `unverified` event (`./worker`).
+ */
+export async function decide(
+  tx: Tx, tenantId: string, config: PaymentGatewayConfig, callback: ParsedWebhook, verification: Verification | null, finish: Finish,
+): Promise<WebhookResult> {
+  const provider = config.provider;
+  let p = callback;
 
   // 2. Refund/void re-sends and child transactions are evidence only: refunds
   //    are recorded from the refund API's own answer (addendum §A7).
@@ -146,6 +196,14 @@ async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: 
     await tx.update(paymentAttempts).set({ status: "failed", failureReason: "declined", updatedAt: new Date() })
       .where(and(eq(paymentAttempts.id, attempt.id), eq(paymentAttempts.status, "created")));
     return finish("failed_attempt", order.id);
+  }
+  // #49 review: from here on, the gateway's inquiry — not the callback — is
+  // what is believed. No answer: the payment stays pending (attempt still
+  // `created`, order not expired) and the payments worker asks again.
+  if (p.status === "succeeded") {
+    if (!verification || verification.outcome === "unreachable") return finish("unverified", order.id);
+    if (verification.outcome === "mismatch") return flag(tx, tenantId, order, attempt, p, "verification_failed", finish);
+    p = verification.facts;
   }
   if (p.status === "authorized") return flag(tx, tenantId, order, attempt, p, "authorized_not_captured", finish);
 

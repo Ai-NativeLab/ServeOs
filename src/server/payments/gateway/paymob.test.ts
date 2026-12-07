@@ -250,3 +250,54 @@ describe("misc", () => {
     expect(isAllowedCheckoutUrl("javascript:alert(1)")).toBe(false);
   });
 });
+
+/** The documented by-transaction-id inquiry sample's fields (transaction-inquiry-apis/.../by-transaction-id.md), trimmed. */
+const inquirySample = {
+  id: 477136036, pending: false, amount_cents: 10000, success: true, is_auth: false, is_capture: false, is_standalone_payment: true,
+  is_voided: false, is_refunded: false, is_3d_secure: true, integration_id: 4723313, has_parent_transaction: false,
+  order: { id: 544056382, amount_cents: 10000, currency: "EGP", payment_status: "PAID", merchant: { id: 992246 } },
+  created_at: "2026-06-11T15:01:10.019751", currency: "EGP", is_live: false, refunded_amount_cents: 0, owner: 1833910,
+  source_data: { pan: "2346", type: "card", sub_type: "MasterCard" }, data: { message: "Approved" }, parent_transaction: null,
+};
+
+describe("PaymobGateway.inquireTransaction (#49 review)", () => {
+  it("gets an auth token with the API key, then GETs the transaction with it as a Bearer token", async () => {
+    const { transport, sent } = fakeTransport({ status: 201, body: { token: "auth-tok", profile: { id: 1 } } }, { status: 200, body: inquirySample });
+    const r = await gateway(transport).inquireTransaction({ processorTxnId: "477136036" });
+    expect(sent[0]).toMatchObject({ method: "POST", url: "https://accept.paymob.com/api/auth/tokens", body: { api_key: CREDS.apiKey } });
+    expect(sent[1]).toMatchObject({ method: "GET", url: "https://accept.paymob.com/api/acceptance/transactions/477136036" });
+    expect(sent[1].headers.Authorization).toBe("Bearer auth-tok");
+    expect(sent[1].body).toBeUndefined();
+    expect(r).toEqual({
+      outcome: "found",
+      txn: {
+        processorTxnId: "477136036", gatewayOrderId: "544056382", amountMinor: 10000, currency: "EGP", success: true, pending: false,
+        isLive: false, isAuth: false, isRefunded: false, isVoided: false, refundedAmountMinor: 0,
+      },
+    });
+  });
+
+  it("reads 404 as not found and anything uncertain as unreachable, never leaking a key", async () => {
+    const tok = { status: 201, body: { token: "t", profile: { id: 1 } } };
+    const cases: Array<[Array<TransportResponse | TransportError>, string]> = [
+      [[tok, { status: 404, body: { detail: "Not found." } }], "not_found"],
+      [[tok, new TransportError("timeout")], "unreachable"],
+      [[tok, { status: 500, body: null }], "unreachable"],
+      [[tok, { status: 200, body: { ...inquirySample, id: 1 } }], "unreachable"], // answered for a different transaction
+      [[tok, { status: 200, body: { ...inquirySample, amount_cents: "100" } }], "unreachable"],
+      [[{ status: 401, body: {} }], "unreachable"],
+      [[new TransportError("network")], "unreachable"],
+    ];
+    for (const [answers, outcome] of cases) {
+      const r = await gateway(fakeTransport(...answers).transport).inquireTransaction({ processorTxnId: "477136036" });
+      expect(r.outcome).toBe(outcome);
+      for (const s of SECRETS) expect(JSON.stringify(r)).not.toContain(s);
+    }
+  });
+
+  it("refuses a non-numeric transaction id without calling Paymob", async () => {
+    const { transport, sent } = fakeTransport();
+    expect((await gateway(transport).inquireTransaction({ processorTxnId: "../x" })).outcome).toBe("not_found");
+    expect(sent).toHaveLength(0);
+  });
+});

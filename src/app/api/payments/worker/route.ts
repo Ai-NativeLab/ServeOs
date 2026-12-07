@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { sweepExpiredOnlinePayments } from "@/server/payments/gateway/expiry";
+import { runPaymentsWorker } from "@/server/payments/gateway/worker";
 
 export const maxDuration = 300;
 
@@ -15,5 +15,5 @@ export async function GET(req: NextRequest) {
   if (!secret || req.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
-  return NextResponse.json({ payments: await sweepExpiredOnlinePayments() });
+  return NextResponse.json({ payments: await runPaymentsWorker() });
 }

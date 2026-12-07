@@ -2,8 +2,8 @@ import { signPaymobObj } from "./paymob-hmac";
 import { PaymobGateway } from "./paymob";
 import { GatewayPaymentStartError, GatewaySettlementUnsupportedError } from "./errors";
 import type {
-  ConnectionTestResult, CreatePaymentInput, CreatedPayment, GatewayActionResult, ParsedWebhook,
-  PaymentGateway, RawWebhook, SettlementBatch,
+  ConnectionTestResult, CreatePaymentInput, CreatedPayment, GatewayActionResult, InquiredTransaction, ParsedWebhook,
+  PaymentGateway, RawWebhook, SettlementBatch, TransactionInquiryResult,
 } from "./types";
 
 /**
@@ -24,7 +24,21 @@ export type FakeGatewayOptions = {
   action?: "succeeded" | "declined" | "unknown";
   connection?: ConnectionTestResult;
   checkoutBase?: string;
+  /** What `inquireTransaction` does: answer from the fake's ledger (default), or not. */
+  inquiry?: "ok" | "unreachable" | "not_found";
 };
+
+/**
+ * Every transaction a fake callback was made for, keyed by its id — what the
+ * fake's "Paymob" knows, answered by `inquireTransaction`. On `globalThis` so
+ * the local stand-in checkout page and the webhook route share it even when a
+ * dev server loads this module more than once.
+ */
+const FAKE_LEDGER_KEY = Symbol.for("serveos.fakeGatewayLedger");
+function fakeLedger(): Map<string, InquiredTransaction> {
+  const g = globalThis as unknown as Record<symbol, Map<string, InquiredTransaction> | undefined>;
+  return (g[FAKE_LEDGER_KEY] ??= new Map());
+}
 
 export type FakeCallbackInput = {
   gatewayOrderId: string;
@@ -76,7 +90,13 @@ export class FakeGateway implements PaymentGateway {
   private act(op: string, input: unknown): GatewayActionResult {
     this.calls.push({ op, input });
     const outcome = this.opts.action ?? "succeeded";
-    if (outcome === "succeeded") return { outcome, processorTxnId: String(++seq) };
+    if (outcome === "succeeded") {
+      const i = input as { processorTxnId: string; amountMinor?: number };
+      const t = fakeLedger().get(i.processorTxnId);
+      if (t && op === "refund") fakeLedger().set(t.processorTxnId, { ...t, isRefunded: true, refundedAmountMinor: t.refundedAmountMinor + (i.amountMinor ?? 0) });
+      if (t && op === "void") fakeLedger().set(t.processorTxnId, { ...t, isVoided: true });
+      return { outcome, processorTxnId: String(++seq) };
+    }
     return { outcome, reason: outcome === "declined" ? "declined" : "timeout" };
   }
 
@@ -96,6 +116,13 @@ export class FakeGateway implements PaymentGateway {
   async fetchSettlement(_range: { from: Date; to: Date }): Promise<SettlementBatch[]> {
     void _range;
     throw new GatewaySettlementUnsupportedError("fake");
+  }
+
+  async inquireTransaction(input: { processorTxnId: string }): Promise<TransactionInquiryResult> {
+    this.calls.push({ op: "inquireTransaction", input });
+    if (this.opts.inquiry === "unreachable") return { outcome: "unreachable", reason: "timeout" };
+    const txn = this.opts.inquiry === "not_found" ? undefined : fakeLedger().get(input.processorTxnId);
+    return txn ? { outcome: "found", txn: { ...txn } } : { outcome: "not_found" };
   }
 
   async testConnection(): Promise<ConnectionTestResult> {
@@ -132,6 +159,11 @@ export class FakeGateway implements PaymentGateway {
         : { pan: "2346", type: "card", sub_type: "MasterCard" },
     };
     const hmac = signPaymobObj(obj, this.hmacSecret);
+    fakeLedger().set(processorTxnId, {
+      processorTxnId, gatewayOrderId: input.gatewayOrderId, amountMinor: input.amountMinor, currency: input.currency ?? "EGP",
+      success: input.success ?? true, pending: input.pending ?? false, isLive: input.isLive ?? false, isAuth: input.isAuth ?? false,
+      isRefunded: input.isRefunded ?? false, isVoided: input.isVoided ?? false, refundedAmountMinor: 0,
+    });
     return { body: JSON.stringify({ type: "TRANSACTION", obj }), query: new URLSearchParams({ hmac }), processorTxnId };
   }
 }
