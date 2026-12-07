@@ -64,6 +64,7 @@ const order: Order = {
   customerEmail: null,
   notes: null,
   locale: null,
+  checkoutAnswers: null,
   cashierUserId: null,
   rxReviewStatus: "not_required",
   customerId: null,

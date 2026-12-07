@@ -37,6 +37,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
+import type { CheckoutAnswer } from "@/lib/checkout-fields";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -101,6 +102,9 @@ export type PlaceOrderInput = {
    */
   customerEmail?: string;
   notes?: string;
+  /** Answers to the store's extra checkout fields (G4, #226), already
+   *  validated by the caller against the registry; stored as given. */
+  checkoutAnswers?: CheckoutAnswer[];
   /** The storefront language the order was placed in; recorded on the order. */
   locale?: "en" | "ar";
   areaId?: string;
@@ -702,6 +706,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // bidi marks and Arabic-Indic digits are presentation, not the number.
       customerPhone: normalizePhone(input.customerPhone), customerEmail, notes: input.notes?.trim() || null,
       locale: input.locale === "ar" || input.locale === "en" ? input.locale : null,
+      checkoutAnswers: input.checkoutAnswers && input.checkoutAnswers.length > 0 ? input.checkoutAnswers : null,
       deliveryAreaId, deliveryAreaNameSnapshot: deliveryAreaName, deliveryAddressText: deliveryAddress,
       subtotal: money(totals.subtotal),
       vatRateSnapshot: money(totals.vatRate),

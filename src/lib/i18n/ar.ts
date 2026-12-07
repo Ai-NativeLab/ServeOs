@@ -184,6 +184,8 @@ export const ar: ArabicMessages = {
   "checkout.nationalAddressPlaceholder": "مثال: RRRD2929",
   "checkout.fieldNotes": "ملاحظات",
   "checkout.customField": "تفاصيل إضافية",
+  "checkout.fieldRequired": "يرجى إدخال: {field}",
+  "checkout.fieldInvalid": "يرجى التحقق من: {field}",
   "checkout.optional": "اختياري",
   "checkout.subtotal": "المجموع الفرعي",
   "checkout.serviceCharge": "رسوم الخدمة",

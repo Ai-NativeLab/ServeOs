@@ -125,6 +125,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 </span>
               )}
             </div>
+            {order.checkoutAnswers && order.checkoutAnswers.length > 0 && (
+              <dl className="mt-2 grid gap-1 rounded-lg border border-border p-2.5" data-testid="checkout-answers">
+                <dt className="eyebrow text-muted-foreground">Checkout details</dt>
+                {order.checkoutAnswers.map((a) => (
+                  <dd key={a.key} className="flex flex-wrap justify-between gap-x-3">
+                    <span className="text-muted-foreground">{a.labelEn}</span>
+                    <span className="font-medium text-ink" dir="auto">{a.value}</span>
+                  </dd>
+                ))}
+              </dl>
+            )}
             {order.notes && (
               <div className="flex items-start gap-1.5 text-muted-foreground">
                 <StickyNote className="size-4 mt-0.5" strokeWidth={1.5} />{order.notes}

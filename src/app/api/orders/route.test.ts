@@ -33,11 +33,19 @@ vi.mock("@/server/customers/service", () => ({
   validateCustomerSession: vi.fn(async () => null),
 }));
 
+// The store's checkout fields (G4, #226): defaults unless a test sets rows.
+const fieldRows: { current: CheckoutFieldRow[] } = { current: [] };
+vi.mock("@/server/checkout-config", async () => {
+  const { resolveCheckoutFields } = await import("@/lib/checkout-fields");
+  return { getCheckoutFieldsForCountry: vi.fn(async (_t: string, country: string) => resolveCheckoutFields(fieldRows.current, country)) };
+});
+
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => undefined }),
 }));
 
 import { POST } from "./route";
+import type { CheckoutFieldRow } from "@/lib/checkout-fields";
 
 
 const req = (body: Record<string, unknown>) =>
@@ -135,5 +143,46 @@ describe("/api/orders offline payment fields (R4)", () => {
   it("drops a receipt id that is not a UUID rather than passing it on", async () => {
     await POST(req({ paymentMethod: "instapay", paymentReference: "R", paymentProofId: "nope" }));
     expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentProofId).toBeUndefined();
+  });
+});
+
+describe("/api/orders checkout fields (G4, #226)", () => {
+  const phone2 = (over: Partial<CheckoutFieldRow> = {}): CheckoutFieldRow => ({
+    key: "phone2", labelEn: "Other number", labelAr: "رقم آخر", placeholderEn: null, placeholderAr: null,
+    required: true, active: true, position: 3, ...over,
+  });
+
+  it("refuses an order missing a required field, naming it in the request's language", async () => {
+    fieldRows.current = [phone2()];
+    placeOrderMock.mockClear();
+    const res = await POST(req({ locale: "ar" }));
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body.code).toBe("checkout_field_required");
+    expect(body.error).toContain("رقم آخر");
+    expect(placeOrderMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a malformed answer", async () => {
+    fieldRows.current = [phone2()];
+    const res = await POST(req({ checkoutFields: { phone2: "12" } }));
+    expect(res.status).toBe(422);
+    expect((await res.json()).code).toBe("checkout_field_invalid");
+  });
+
+  it("passes the answers to placeOrder with their labels, and drops switched-off fields", async () => {
+    fieldRows.current = [phone2(), { ...phone2({ key: "custom_1", labelEn: "Floor", labelAr: "الدور", required: false }), active: false }];
+    placeOrderMock.mockClear();
+    const res = await POST(req({ checkoutFields: { phone2: "01112345678", custom_1: "3" } }));
+    expect(res.status).toBe(201);
+    const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as Record<string, unknown>;
+    expect(sent.checkoutAnswers).toEqual([{ key: "phone2", labelEn: "Other number", labelAr: "رقم آخر", value: "01112345678" }]);
+  });
+
+  it("drops the notes when the store switched the notes field off", async () => {
+    fieldRows.current = [{ ...phone2({ key: "notes", required: false }), active: false }];
+    await POST(req({ notes: "ring twice" }));
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).notes).toBeUndefined();
+    fieldRows.current = [];
   });
 });

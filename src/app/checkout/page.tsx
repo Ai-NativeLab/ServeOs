@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { loadPromotionRules } from "@/server/promotions";
+import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 
 export default async function CheckoutPage({
   searchParams,
@@ -79,7 +80,11 @@ export default async function CheckoutPage({
 
   // Automatic offers for this branch on the web (#225). Coupons are never
   // served with the page; a code is looked up when the shopper enters it.
-  const promotionRules = await loadPromotionRules(tenant.id, { channel: "web", branchId: branch.id });
+  const [promotionRules, checkoutFields] = await Promise.all([
+    loadPromotionRules(tenant.id, { channel: "web", branchId: branch.id }),
+    // The store's checkout fields (G4, #226) — what the form asks, in order.
+    getCheckoutFieldsForCountry(tenant.id, tenant.country),
+  ]);
 
   const now = new Date();
   const openState = getBranchOpenState(branch, tenant.timezone, now);
@@ -127,6 +132,7 @@ export default async function CheckoutPage({
           rxProductIds={rxProductIds}
           promotionRules={promotionRules}
           timeZone={tenant.timezone}
+          checkoutFields={checkoutFields}
         />
       </div>
     </main>

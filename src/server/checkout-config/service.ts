@@ -23,7 +23,11 @@ async function resolvedTx(tx: Tx, country: string): Promise<ResolvedCheckoutFiel
 
 /** The store's checkout fields, every one (active or not), in render order. */
 export async function getCheckoutFields(tenantId: string): Promise<ResolvedCheckoutField[]> {
-  const country = await countryOf(tenantId);
+  return getCheckoutFieldsForCountry(tenantId, await countryOf(tenantId));
+}
+
+/** The same, for a caller that already holds the tenant (the order route, the checkout page). */
+export async function getCheckoutFieldsForCountry(tenantId: string, country: string): Promise<ResolvedCheckoutField[]> {
   return withTenant(tenantId, (tx) => resolvedTx(tx, country));
 }
 

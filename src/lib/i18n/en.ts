@@ -165,6 +165,8 @@ export const en = {
   "checkout.nationalAddressPlaceholder": "e.g. RRRD2929",
   "checkout.fieldNotes": "Notes",
   "checkout.customField": "Additional detail",
+  "checkout.fieldRequired": "Please fill in: {field}",
+  "checkout.fieldInvalid": "Please check: {field}",
   "checkout.optional": "Optional",
   "checkout.subtotal": "Subtotal",
   "checkout.serviceCharge": "Service charge",
