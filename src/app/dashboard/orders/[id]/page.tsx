@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeft, Bike, Clock, Pencil, ShoppingBag, StickyNote } from "lucide-react";
+import { ArrowLeft, Bike, Clock, Pencil, Printer, ShoppingBag, StickyNote } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
@@ -126,6 +126,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <Link href={`/dashboard/orders/${id}/edit`}><Pencil className="size-4" strokeWidth={1.5} /> Edit order</Link>
               </Button>
             )}
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/dashboard/orders/${id}/print/invoice`}><Printer className="size-4" strokeWidth={1.5} /> Invoice</Link>
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/dashboard/orders/${id}/print/packing-slip`}><Printer className="size-4" strokeWidth={1.5} /> Packing slip</Link>
+            </Button>
             <StatusBadge status={order.status} />
           </div>
         }

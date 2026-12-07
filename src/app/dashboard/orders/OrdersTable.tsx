@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bike, ShoppingBag, StickyNote } from "lucide-react";
+import { Bike, FileText, Package, ShoppingBag, StickyNote } from "lucide-react";
 import type { OrderListRow } from "@/server/ordering/search";
 import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents, RELAXED_POLL_MS } from "@/lib/realtime-client";
@@ -40,6 +40,17 @@ function NoteCount({ count }: { count: number }) {
       <StickyNote className="size-3.5" strokeWidth={1.5} />{count}
       <span className="sr-only"> staff note{count === 1 ? "" : "s"}</span>
     </span>
+  );
+}
+
+function RowAction({ href, label, external, children }: {
+  href: string; label: string; external?: boolean; children: React.ReactNode;
+}) {
+  const cls = "inline-flex size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+  return external ? (
+    <a href={href} target="_blank" rel="noopener noreferrer" aria-label={label} title={label} className={cls}>{children}</a>
+  ) : (
+    <Link href={href} aria-label={label} title={label} className={cls}>{children}</Link>
   );
 }
 
@@ -179,6 +190,7 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
               <TableHead className="eyebrow">Payment</TableHead>
               <TableHead className="eyebrow">Status</TableHead>
               <TableHead className="eyebrow">Assigned</TableHead>
+              <TableHead className="eyebrow"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -223,6 +235,17 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
                 <TableCell><PaymentBadge status={r.paymentStatus} /></TableCell>
                 <TableCell><StatusBadge status={r.status} /></TableCell>
                 <TableCell className="text-sm text-muted-foreground">{r.assigneeName ?? "—"}</TableCell>
+                {/* Row actions: done from the list, without opening the order. */}
+                <TableCell onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center gap-1">
+                    <RowAction href={`/dashboard/orders/${r.id}/print/invoice`} label={`Print invoice for order ${r.orderNumber}`}>
+                      <FileText className="size-4" strokeWidth={1.5} />
+                    </RowAction>
+                    <RowAction href={`/dashboard/orders/${r.id}/print/packing-slip`} label={`Print packing slip for order ${r.orderNumber}`}>
+                      <Package className="size-4" strokeWidth={1.5} />
+                    </RowAction>
+                  </div>
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>
