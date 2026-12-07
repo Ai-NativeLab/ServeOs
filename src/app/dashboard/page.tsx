@@ -7,6 +7,7 @@ import { listBranches } from "@/server/branches/service";
 import { listProducts } from "@/server/catalog/service";
 import { listOrders } from "@/server/ordering/service";
 import { getTenantById } from "@/server/tenancy";
+import { missedOrderFunnel } from "@/server/missed-orders";
 import { buildTenantUrl } from "@/lib/urls";
 import { onboardingSteps } from "@/lib/onboarding";
 import { orderStatusMeta } from "@/lib/order-status";
@@ -24,11 +25,15 @@ export default async function DashboardHome() {
     redirect("/dashboard/orders");
   }
 
-  const [branches, products, orders, tenant] = await Promise.all([
+  // Missed orders (G5, #228) are prospective customers' data: the funnel card
+  // is shown to the people who can open the list (customers:manage).
+  const canSeeMissed = can(roleKeys, "customers:manage");
+  const [branches, products, orders, tenant, funnel] = await Promise.all([
     listBranches(tenantId),
     listProducts(tenantId),
     listOrders(tenantId, { limit: 100 }),
     getTenantById(tenantId),
+    canSeeMissed ? missedOrderFunnel(tenantId) : Promise.resolve(null),
   ]);
 
   const steps = onboardingSteps({
@@ -168,6 +173,29 @@ export default async function DashboardHome() {
           </Card>
         ))}
       </div>
+
+      {funnel && (
+        <Card className="mt-6 p-5" data-testid="missed-funnel">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="eyebrow text-primary">Online checkout conversion · last {funnel.days} days</span>
+            <Link href="/dashboard/missed-orders" className="text-sm text-primary hover:underline">Missed orders</Link>
+          </div>
+          <div className="mt-3 grid gap-4 sm:grid-cols-3">
+            <div>
+              <div className="font-display text-3xl font-bold tabular-nums text-ink">{funnel.withoutRecovery === null ? "—" : `${funnel.withoutRecovery}%`}</div>
+              <div className="text-xs text-muted-foreground">Without recovered missed orders</div>
+            </div>
+            <div>
+              <div className="font-display text-3xl font-bold tabular-nums text-ink">{funnel.withRecovery === null ? "—" : `${funnel.withRecovery}%`}</div>
+              <div className="text-xs text-muted-foreground">With recovered missed orders</div>
+            </div>
+            <div className="text-xs text-muted-foreground">
+              {funnel.organic} placed by shoppers · {funnel.captured} missed · {funnel.recovered} recovered.
+              Attempts are orders placed plus missed checkouts.
+            </div>
+          </div>
+        </Card>
+      )}
 
       {storefrontShare && (
         <p className="text-xs text-muted-foreground mt-6">

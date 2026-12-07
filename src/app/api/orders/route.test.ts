@@ -40,12 +40,21 @@ vi.mock("@/server/checkout-config", async () => {
   return { getCheckoutFieldsForCountry: vi.fn(async (_t: string, country: string) => resolveCheckoutFields(fieldRows.current, country)) };
 });
 
+// Missed orders (G5, #228): the captures this route makes.
+const captureMock = vi.fn(async (_t: string, _i: Record<string, unknown>) => ({ status: "captured", id: "m-1" }));
+const onPlacedMock = vi.fn((_t: string, _i: Record<string, unknown>) => async () => {});
+vi.mock("@/server/missed-orders", () => ({
+  captureMissedOrder: (t: string, i: Record<string, unknown>) => captureMock(t, i),
+  missedOrderOnPlaced: (t: string, i: Record<string, unknown>) => onPlacedMock(t, i),
+}));
+
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => undefined }),
 }));
 
 import { POST } from "./route";
 import type { CheckoutFieldRow } from "@/lib/checkout-fields";
+import { issueCheckoutToken, verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
 
 
 const req = (body: Record<string, unknown>) =>
@@ -195,5 +204,50 @@ describe("/api/orders checkout fields (G4, #226)", () => {
     await POST(req({ notes: "ring twice" }));
     expect((placeOrderMock.mock.lastCall?.[1] ?? {}).notes).toBeUndefined();
     fieldRows.current = [];
+  });
+});
+
+describe("/api/orders missed orders (G5, #228)", () => {
+  it("keeps a refused attempt with the shopper's phone, cart and reason, under the checkout token's session", async () => {
+    const { OutOfStockError } = await import("@/server/ordering/errors");
+    placeOrderMock.mockImplementationOnce(async () => { throw new OutOfStockError("Pie", "فطيرة"); });
+    captureMock.mockClear();
+    const checkoutToken = issueCheckoutToken("t-1")!;
+    const res = await POST(req({ checkoutToken, sessionId: "chosen-by-client", whatsappConsent: true }));
+    expect(res.status).toBe(422);
+    expect(captureMock).toHaveBeenCalledTimes(1);
+    expect(captureMock.mock.lastCall?.[1]).toMatchObject({
+      phone: "01012345678", reason: "refused", reasonDetail: "out_of_stock", whatsappConsent: true,
+      sessionId: verifyCheckoutToken("t-1", checkoutToken)!.sessionId,
+    });
+  });
+
+  it("keeps nothing for a refusal without this store's checkout token", async () => {
+    const { OutOfStockError } = await import("@/server/ordering/errors");
+    placeOrderMock.mockImplementationOnce(async () => { throw new OutOfStockError("Pie", "فطيرة"); });
+    captureMock.mockClear();
+    expect((await POST(req({ sessionId: "victim", checkoutToken: issueCheckoutToken("another-store") }))).status).toBe(422);
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps an attempt the field registry refused", async () => {
+    fieldRows.current = [{ key: "phone2", labelEn: "P2", labelAr: "ه", placeholderEn: null, placeholderAr: null, required: true, active: true, position: 3 }];
+    captureMock.mockClear();
+    await POST(req({ checkoutToken: issueCheckoutToken("t-1") }));
+    expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "validation_failed", reasonDetail: "checkout_field_required" });
+    fieldRows.current = [];
+  });
+
+  it("a placed order captures nothing, and closes the shopper's missed orders on the order's transaction", async () => {
+    captureMock.mockClear();
+    onPlacedMock.mockClear();
+    const checkoutToken = issueCheckoutToken("t-1")!;
+    const res = await POST(req({ checkoutToken, restoreToken: "link-token" }));
+    expect(res.status).toBe(201);
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(onPlacedMock).toHaveBeenCalledWith("t-1", {
+      phone: "01012345678", timeZone: "Africa/Cairo", sessionId: verifyCheckoutToken("t-1", checkoutToken)!.sessionId, restoreToken: "link-token",
+    });
+    expect(typeof (placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).onPlaced).toBe("function");
   });
 });

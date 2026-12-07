@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import { requireFulfillmentPermission } from "../fulfillment-permission";
 import { saveCheckoutField, moveCheckoutField, CheckoutFieldConfigError } from "@/server/checkout-config";
 import { actionAudit } from "@/server/audit/action-context";
+import { setMissedOrderFollowUpMinutes } from "@/server/tenancy/settings";
 
 const PATH = "/dashboard/settings/checkout";
 
@@ -34,5 +35,14 @@ export async function moveCheckoutFieldAction(key: string, direction: "up" | "do
     if (e instanceof CheckoutFieldConfigError) return { error: e.message };
     throw e;
   }
+  revalidatePath(PATH);
+}
+
+/** G5 (#228): minutes after a missed checkout before the WhatsApp follow-up. */
+export async function setFollowUpDelayAction(formData: FormData): Promise<void | { error: string }> {
+  const ctx = await requireFulfillmentPermission();
+  const minutes = Number(formData.get("minutes"));
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) return { error: "Enter a whole number of minutes from 0 to 1440" };
+  await setMissedOrderFollowUpMinutes(ctx.tenantId, minutes, await actionAudit(ctx));
   revalidatePath(PATH);
 }

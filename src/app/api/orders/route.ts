@@ -11,6 +11,8 @@ import { paymentMethodEnum } from "@/server/ordering/schema";
 import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 import { CheckoutFieldError } from "@/server/checkout-config/errors";
 import { validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail } from "@/lib/checkout-fields";
+import { captureMissedOrder, missedOrderOnPlaced, type CaptureMissedOrderInput } from "@/server/missed-orders";
+import { verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -44,6 +46,32 @@ export async function POST(req: NextRequest) {
   // The store's checkout fields (G4, #226), judged with the same rules the
   // form ran. Name, phone and notes travel in their own body fields; every
   // other answer in `checkoutFields`. A switched-off field's value is dropped.
+  // Missed orders (G5, #228): a refused attempt with a valid phone is kept.
+  // Awaited (a serverless function may stop once it answers) but never allowed
+  // to change the answer: a failed capture is logged and forgotten.
+  // The checkout session comes from the token the store's checkout page was
+  // served with (review fix) — never from the body. No valid token, no capture.
+  const sessionId = verifyCheckoutToken(tenant.id, body.checkoutToken)?.sessionId ?? null;
+  const customerSessionCookie = (await cookies()).get(CUSTOMER_COOKIE)?.value;
+  const keepMissed = async (reason: CaptureMissedOrderInput["reason"], detail: string) => {
+    if (!sessionId) return;
+    try {
+      const signedIn = customerSessionCookie ? await validateCustomerSession(tenant.id, customerSessionCookie) : null;
+      await captureMissedOrder(tenant.id, {
+        branchId: typeof body.branchId === "string" ? body.branchId : null,
+        customerName: typeof body.customerName === "string" ? body.customerName : null,
+        phone: typeof body.customerPhone === "string" ? body.customerPhone : "",
+        cart: body.lines, formValues: body.missedFormValues, reason, reasonDetail: detail,
+        source: { locale, path: "/checkout" }, sessionId,
+        customerId: signedIn?.customer.id ?? null,
+        whatsappConsent: body.whatsappConsent === true,
+        ip: webFingerprint(req).ip,
+      });
+    } catch (e) {
+      console.error("missed order capture failed", { tenantId: tenant.id, error: e });
+    }
+  };
+
   const fields = await getCheckoutFieldsForCountry(tenant.id, tenant.country);
   const rawAnswers = typeof body.checkoutFields === "object" && body.checkoutFields !== null && !Array.isArray(body.checkoutFields)
     ? (body.checkoutFields as Record<string, unknown>) : {};
@@ -53,6 +81,7 @@ export async function POST(req: NextRequest) {
   if (!checked.ok) {
     const field = fields.find((f) => f.key === checked.key)!;
     const err = new CheckoutFieldError(checked.key, checked.reason, { en: checkoutFieldLabel(field, "en"), ar: checkoutFieldLabel(field, "ar") });
+    await keepMissed("validation_failed", err.code);
     return NextResponse.json({ error: err.messageFor(locale), code: err.code, field: checked.key }, { status: 422 });
   }
 
@@ -120,6 +149,13 @@ export async function POST(req: NextRequest) {
     // Storefront placement — the actor stays a `customer`; capture the request
     // fingerprint (IP/UA) for the audit trail.
     audit: { fingerprint: webFingerprint(req) },
+    // On the order's own transaction, in a savepoint (a failure there never
+    // costs the order): the shopper's open missed orders for the day are
+    // closed, and a cart link's record becomes converted.
+    onPlaced: missedOrderOnPlaced(tenant.id, {
+      phone: String(body.customerPhone ?? ""), timeZone: tenant.timezone ?? "Africa/Cairo", sessionId,
+      restoreToken: typeof body.restoreToken === "string" ? body.restoreToken.slice(0, 128) : null,
+    }),
   };
 
   try {
@@ -127,6 +163,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result, { status: 201 });
   } catch (e) {
     if (e instanceof DomainError) {
+      await keepMissed("refused", e.code);
       return NextResponse.json({ error: e.messageFor(locale), code: e.code }, { status: 422 });
     }
     console.error("placeOrder failed", { tenantId: tenant.id, error: e });

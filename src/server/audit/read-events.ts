@@ -84,6 +84,38 @@ export async function recordCustomerDirectoryView(
 }
 
 /**
+ * A staff member opened a page of the missed-orders list (G5 review): names,
+ * phones and carts of people who are not yet customers. Like the customer
+ * directory: which page, how many rows, WHETHER a search ran — never its text.
+ */
+export async function recordMissedOrdersListView(
+  tenantId: string,
+  view: { page: number; searched: boolean; shown: number },
+  actor: AuditActorInput,
+): Promise<void> {
+  await withTenant(tenantId, (tx) => recordAuditEvent(
+    { tenantId, actorUserId: actor.actorUserId ?? null, fingerprint: actor.fingerprint },
+    { action: "missed_order.list_viewed", entityType: "missed_order", entityId: "list",
+      summary: view.searched ? "Missed orders searched" : "Missed orders viewed",
+      metadata: { page: view.page, searched: view.searched, shown: view.shown, fields: ["name", "phone", "cart"], roleKey: actor.roleKey ?? null },
+      actorType: actor.actorType ?? "user" },
+    tx,
+  ));
+}
+
+/** A staff member opened one missed order: the shopper's details, answers and cart. Fields, never values. */
+export async function recordMissedOrderView(tenantId: string, missedOrderId: string, actor: AuditActorInput): Promise<void> {
+  await withTenant(tenantId, (tx) => recordAuditEvent(
+    { tenantId, actorUserId: actor.actorUserId ?? null, fingerprint: actor.fingerprint },
+    { action: "missed_order.viewed", entityType: "missed_order", entityId: missedOrderId,
+      summary: "Missed order details viewed",
+      metadata: { fields: ["name", "phone", "address", "answers", "cart"], roleKey: actor.roleKey ?? null },
+      actorType: actor.actorType ?? "user" },
+    tx,
+  ));
+}
+
+/**
  * A signed-in cashier pulled the branch's POS auth roster: scrypt hashes for
  * every POS-capable user, managers/owners included (accepted risk — see the
  * offline-sync design spec's threat model: any paired device with a signed-in

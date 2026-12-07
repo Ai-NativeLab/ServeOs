@@ -2,7 +2,9 @@ import { ArrowDown, ArrowUp, Lock } from "lucide-react";
 import { requireFulfillmentPermission } from "../fulfillment-permission";
 import { getCheckoutFields } from "@/server/checkout-config";
 import { checkoutFieldLabel } from "@/lib/checkout-fields";
-import { saveCheckoutFieldAction, moveCheckoutFieldAction } from "./actions";
+import { saveCheckoutFieldAction, moveCheckoutFieldAction, setFollowUpDelayAction } from "./actions";
+import { getTenantSettings } from "@/server/tenancy/settings";
+import { DEFAULT_FOLLOW_UP_MINUTES } from "@/server/missed-orders";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
@@ -13,7 +15,7 @@ import { Label } from "@/components/ui/label";
 /** Settings → Checkout (G4, #226): which fields the storefront checkout asks for, and in what order. */
 export default async function CheckoutSettingsPage() {
   const ctx = await requireFulfillmentPermission();
-  const fields = await getCheckoutFields(ctx.tenantId);
+  const [fields, settings] = await Promise.all([getCheckoutFields(ctx.tenantId), getTenantSettings(ctx.tenantId)]);
 
   return (
     <>
@@ -22,6 +24,20 @@ export default async function CheckoutSettingsPage() {
         title="Checkout fields"
         description="Choose what your checkout asks for, label it in both languages, and set the order. Name and phone are always asked. Changes apply to your storefront immediately."
       />
+      <Card className="p-4 mb-4 max-w-3xl">
+        <h2 className="eyebrow text-primary mb-1">Missed-order follow-up</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          When a shopper who ticked the WhatsApp box leaves without ordering, one message with a link back to their cart is sent after this delay.
+          It needs WhatsApp connect, which is not on this version yet: until then nothing is sent.
+        </p>
+        <ToastForm action={setFollowUpDelayAction} successMessage="Delay saved" className="flex items-end gap-2">
+          <div className="grid gap-1.5">
+            <Label htmlFor="follow-up-minutes">Delay (minutes)</Label>
+            <Input id="follow-up-minutes" name="minutes" type="number" min={0} max={1440} defaultValue={settings.missedOrderFollowUpMinutes ?? DEFAULT_FOLLOW_UP_MINUTES} className="w-28" />
+          </div>
+          <SubmitButton variant="outline" size="sm">Save</SubmitButton>
+        </ToastForm>
+      </Card>
       <div className="grid gap-3 max-w-3xl">
         {fields.map((f, i) => (
           <Card key={f.key} className="p-4" data-testid={`checkout-field-${f.key}`}>

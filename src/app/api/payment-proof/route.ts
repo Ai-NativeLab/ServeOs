@@ -6,6 +6,7 @@ import { PROOF_MAX_BYTES } from "@/server/payments/offline/proof-limits";
 import { webFingerprint } from "@/server/audit/fingerprint";
 import { createI18n, type MessageKey } from "@/lib/i18n";
 import { isUuid } from "@/lib/uuid";
+import { isSameSite, readCapped } from "../_lib/storefront-request";
 
 /**
  * Customer-facing receipt upload for offline payments (R4).
@@ -36,46 +37,6 @@ const MESSAGES: Record<ProofUploadFailure, MessageKey> = {
 
 /** Multipart framing around the largest file we accept; beyond this it is not a receipt. */
 const MAX_BODY_BYTES = PROOF_MAX_BYTES + 64 * 1024;
-
-/** True when `origin` is this very storefront: same host (and port) as the request. */
-function isSameSite(origin: string | null, host: string | null): boolean {
-  if (!origin || !host) return false;
-  try {
-    return new URL(origin).host.toLowerCase() === host.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Reads a request body up to `limit` bytes; null once it would exceed it.
- * Content-Length is advisory (and absent on a chunked upload), so the cap is
- * enforced on the bytes that actually arrive, and the stream is cancelled the
- * moment it is passed.
- */
-async function readCapped(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array | null> {
-  if (!body) return new Uint8Array();
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel().catch(() => {});
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return out;
-}
 
 export async function POST(req: NextRequest) {
   const h = await headers();

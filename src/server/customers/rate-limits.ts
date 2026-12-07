@@ -26,7 +26,8 @@ import { customerRateEvents } from "./schema";
  * keyed by its target.
  */
 
-export type RateKind = "registration" | "email_verification" | "password_reset" | "phone_code" | "login_failed" | "coupon_check";
+export type RateKind = "registration" | "email_verification" | "password_reset" | "phone_code" | "login_failed" | "coupon_check"
+  | "missed_order_capture" | "missed_order_store";
 
 export type RateRule = {
   by: "target" | "ip" | "customer";

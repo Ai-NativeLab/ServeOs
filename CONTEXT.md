@@ -93,6 +93,7 @@
 - **Delivery Area**: A geographic zone served by a branch — with delivery fee, minimum order amount, and estimated delivery time.
 - **Governorate**: The level above delivery areas (an Egyptian governorate, a Saudi region). A shopper picks a governorate, then an area in it. Areas made before governorates existed sit under "Other areas".
 - **Checkout Field**: One of the questions the storefront checkout asks (name, phone, second phone, email, notes, Saudi national address, or a merchant-defined field), with its labels in both languages, whether it is shown and required, and its position. Name and phone are always asked.
+- **Missed Order**: A storefront checkout that did not become an order after the shopper entered a valid phone number — refused, stopped by the form, or left. Kept for 30 days unless converted into an order; one open missed order per shopper per day. **Recovered** means converted from the dashboard or ordered through its cart link.
 
 ## Audit & Security
 

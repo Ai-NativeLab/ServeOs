@@ -238,3 +238,32 @@ export function validateCheckoutAnswers(
   }
   return { ok: true, values, answers };
 }
+
+/**
+ * A missed order's captured answers, judged against the store's CURRENT
+ * fields (missed-orders review) — at capture and again at conversion. Kept:
+ * answers to non-column fields switched on now, the first per key, that pass
+ * that field's rules (length, shape, normalisation), relabelled with today's
+ * labels. Notes only while the notes field is on. Nothing is ever refused —
+ * a bad answer is just dropped; required-ness is not judged here.
+ */
+export function sanitizeCapturedAnswers(
+  fields: ResolvedCheckoutField[], captured: { answers?: unknown; notes?: unknown }, country: CountryCode,
+): { answers: CheckoutAnswer[]; notes: string | null } {
+  const optional = (f: ResolvedCheckoutField) => ({ ...f, required: false });
+  const seen = new Set<string>();
+  const answers: CheckoutAnswer[] = [];
+  for (const a of Array.isArray(captured.answers) ? captured.answers.slice(0, CHECKOUT_FIELD_KEYS.length * 2) : []) {
+    if (typeof a !== "object" || a === null) continue;
+    const { key, value } = a as Record<string, unknown>;
+    if (!isCheckoutFieldKey(key) || COLUMN_FIELDS.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    const field = fields.find((f) => f.key === key && f.active);
+    if (!field) continue;
+    const r = validateCheckoutAnswers([optional(field)], { [key]: value }, country);
+    if (r.ok) answers.push(...r.answers);
+  }
+  const notesField = fields.find((f) => f.key === "notes" && f.active);
+  const n = notesField ? validateCheckoutAnswers([optional(notesField)], { notes: captured.notes }, country) : null;
+  return { answers, notes: n?.ok ? (n.values.notes ?? null) : null };
+}

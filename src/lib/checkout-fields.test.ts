@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  resolveCheckoutFields, validateCheckoutAnswers, normalizeFieldConfig, checkoutFieldLabel, taxReceiptEmail,
+  resolveCheckoutFields, validateCheckoutAnswers, normalizeFieldConfig, checkoutFieldLabel, taxReceiptEmail, sanitizeCapturedAnswers,
   CHECKOUT_FIELD_LIMITS, type CheckoutFieldRow,
 } from "./checkout-fields";
 
@@ -147,5 +147,33 @@ describe("validateCheckoutAnswers", () => {
     expect(ok.ok && ok.answers[0].value).toBe("RRRD2929");
     expect(validateCheckoutAnswers(sa, { name: "A", phone: "0512345678", national_address: "12" }, "SA"))
       .toMatchObject({ ok: false, key: "national_address", reason: "invalid" });
+  });
+});
+
+describe("sanitizeCapturedAnswers (missed orders)", () => {
+  const fields = resolveCheckoutFields([
+    row({ key: "phone2", active: true, labelEn: "Other number", labelAr: "رقم آخر", position: 3 }),
+    row({ key: "custom_1", active: true, labelEn: "Floor", labelAr: "الدور", position: 4 }),
+    row({ key: "notes", active: false }),
+  ], "EG");
+
+  it("keeps only answers to fields switched on now, once each, valid and within length, with today's labels", () => {
+    const out = sanitizeCapturedAnswers(fields, {
+      answers: [
+        { key: "phone2", labelEn: "Shopper-sent label", labelAr: "x", value: "011 1234 5678" },
+        { key: "phone2", labelEn: "dup", labelAr: "dup", value: "01212345678" },
+        { key: "custom_1", labelEn: "Floor", labelAr: "الدور", value: "x".repeat(CHECKOUT_FIELD_LIMITS.text + 1) },
+        { key: "email", labelEn: "Email", labelAr: "e", value: "a@b.co" },
+        { key: "name", labelEn: "Name", labelAr: "n", value: "Smuggled" },
+      ],
+      notes: "ring twice",
+    }, "EG");
+    expect(out).toEqual({ answers: [{ key: "phone2", labelEn: "Other number", labelAr: "رقم آخر", value: "01112345678" }], notes: null });
+  });
+
+  it("keeps the notes only while the notes field is on, and within its length", () => {
+    const on = resolveCheckoutFields([], "EG");
+    expect(sanitizeCapturedAnswers(on, { answers: [], notes: " ring twice " }, "EG").notes).toBe("ring twice");
+    expect(sanitizeCapturedAnswers(on, { answers: [], notes: "x".repeat(CHECKOUT_FIELD_LIMITS.notes + 1) }, "EG").notes).toBeNull();
   });
 });
