@@ -1,0 +1,254 @@
+# Coupons and promotions — design (G3, issue #225)
+
+**Status:** decided. **Date:** 2026-12-07. **Plan:** `docs/moai/plans/2026-12-07-coupons-promotions.md`.
+
+Today the only discounts are manual POS line and order discounts (manager-authorised,
+`pos_adjustment_events`) and the timber trade-account percentage (folded into
+`orders.discount_amount`). Online stores need codes and automatic offers. This
+document fixes every rule a reviewer could otherwise ask about. Where a choice
+existed, one was made; the alternatives are listed under "Out of scope" only when
+they are real follow-ups.
+
+## 1. The model
+
+One table, `promotions`, holds coupons and automatic offers alike.
+
+| Field | Meaning |
+|---|---|
+| `code` | Null = **automatic offer**. Otherwise a **coupon**: stored trimmed and upper-cased, so codes are case-insensitive; unique per tenant among non-deleted rows (partial unique index). 3–32 chars, `A–Z 0–9 - _`. |
+| `type` | `percentage`, `fixed`, `free_delivery`, `buy_x_get_y`. |
+| `value` | Percent (0 < v ≤ 100) for `percentage`; amount for `fixed`; for `buy_x_get_y` the percent off each reward unit (100 = free). Unused for `free_delivery`. |
+| `buy_quantity`, `get_quantity` | Buy X get Y. |
+| `product_ids`, `category_ids` | Scope. Both empty = the whole cart. Otherwise a line is eligible when its product is listed or its product's category is listed. For buy X get Y this is the **buy** set. |
+| `get_product_ids`, `get_category_ids` | Buy X get Y reward set. Both empty = "the same items" (the buy set). |
+| `branch_ids` | Empty = every branch. |
+| `channels` | Any of `web`, `whatsapp`, `pos`. |
+| `min_subtotal` | Order-level threshold (see §3). |
+| `starts_at`, `ends_at` | Optional window, `[starts_at, ends_at)`. |
+| `schedule` | Optional weekly windows `{days: 0–6 (Sun=0), start "HH:MM", end "HH:MM"}` in the **tenant's timezone**. `end <= start` spans midnight and belongs to the start day. This is how a happy hour is expressed. |
+| `usage_limit`, `per_customer_limit` | Optional. |
+| `usage_count` | Uses so far (every order a promotion applied to). |
+| `status` | `active` / `paused`. Deleting is a soft delete (`deleted_at`) so past orders and reports keep their reference and the code becomes reusable. |
+
+The three offer shapes the issue names map onto it:
+
+- **Buy X get Y**: `type = buy_x_get_y`, usually automatic.
+- **Happy hour**: automatic `percentage` (or `fixed`) with a `schedule`.
+- **Order-level threshold**: automatic `percentage`, `fixed` or `free_delivery` with `min_subtotal`. The automatic free-delivery offer with the lowest threshold drives the cart's progress bar.
+
+Categories are **resolved to product ids when rules are loaded** (`loadPromotionRules`),
+so every evaluator — server, browser, till — sees the same flat `productIds`
+set and none of them needs the catalog tree.
+
+## 2. One calculation
+
+`src/lib/promotions.ts` is pure and client-safe (no server imports — the POS reaches
+it through `@shared/*`). `src/lib/order-totals.ts` gains
+`computeCheckoutTotals`, which calls it and then `computeOrderTotals` exactly once.
+The storefront, the WhatsApp runner, the till and `placeOrder` call the same
+function with the same rule objects, so the browser's or the till's total equals
+the server's recomputation by construction. `computeOrderTotals` and
+`computeCartTotals` are unchanged.
+
+## 3. Evaluation order and stacking (decided)
+
+All arithmetic is in **integer piastres**: every input amount is converted once with
+`Math.round(x * 100)`, every split is integer, the result is converted back once.
+No float accumulates.
+
+For each line the starting amount is `computeLineTotal(line)`: the line's unit price
+× quantity, less its manual POS line discount. The unit price is whatever the line
+resolves to — with PR #209 merged that is the item's sale price plus modifiers.
+
+The **merchandise subtotal** `M` = Σ those starting amounts. Every threshold —
+a coupon's `min_subtotal`, a threshold offer, the free-delivery bar, and the
+existing delivery-area minimum order — is measured against `M`, the whole cart,
+before any promotion. A shopper who reaches "spend 500" keeps the offer even after
+a coupon reduces the bill.
+
+Steps, each working on what the previous steps left on each line:
+
+1. Manual POS line discounts (already in the starting amount).
+2. Automatic **buy X get Y** offers.
+3. Automatic **percentage** offers (happy hour and thresholds).
+4. Automatic **fixed** offers.
+5. Automatic **free delivery**.
+6. The **coupon** (at most one per order) — any of the four types.
+7. The manual POS **order** discount and the **trade-account** discount — the
+   existing order-level slot, now computed on the post-promotion subtotal. With no
+   promotions this is exactly today's behaviour.
+
+Within a step, rules run in id order (deterministic everywhere).
+
+Stacking decisions:
+
+- **Promotions with each other**: every eligible automatic offer applies; at most one
+  coupon; the coupon applies after the automatic offers. Because each step only
+  takes from what is left, the order can never go below zero.
+- **With manual POS discounts**: both apply; line discounts first, the order
+  discount last (it is an override a manager authorises on the final ticket).
+- **With trade-account discounts**: both apply; the trade percentage is taken off the
+  post-promotion subtotal, so it never discounts money already given away.
+- **With item sale prices (PR #209)**: promotions apply on top of the sale price. A
+  merchant who does not want both uses scope (exclude the product) — a per-coupon
+  "exclude sale items" switch is out of scope.
+
+## 4. Buy X get Y — the cheapest-item rule
+
+Units are expanded one per quantity, each valued at its line's unit price.
+
+- **Same items** (no reward set): from the `N` eligible units,
+  `free = floor(N / (X + Y)) × Y`, and the **cheapest** `free` units are the rewards.
+- **Different items**: rewards are the cheapest units of the reward set; the number
+  of rewards `k` is the largest value with `k ≤ Y × floor(buyUnits / X)`, where
+  `buyUnits` counts buy-set units *not* used as rewards (a unit is never both).
+
+The cheapest units are rewarded because that is the merchant-favourable industry norm
+and it is deterministic (ties: lower line index first). Each reward unit's discount
+is `round_half_up(unitPrice × value%)`, summed per line and capped at what the line
+has left.
+
+## 5. Rounding and allocation
+
+- `percentage`: one rounding per promotion — `round_half_up(eligibleRemaining × v%)` —
+  then **allocated** across the eligible lines by largest remainder, weighted by each
+  line's remaining amount (ties: lower line index). Σ allocations equals the rounded
+  discount exactly.
+- `fixed`: `min(value, eligibleRemaining)`, allocated the same way.
+- `free_delivery`: the whole delivery fee; it is never allocated to lines.
+
+Every line-level promotion amount is stored **on the line** it came off:
+`order_items.discount_amount` is the manual line discount plus the line's promotion
+amounts, `order_items.line_total` is net of both, and `order_item_promotions` keeps
+the split per promotion. This one decision is what makes the downstream consumers
+correct without changing them:
+
+- **Refunds** prefill and cap from `line_total` (already net), and `refund-vat`
+  weights VAT by `line_total`, so returning a discounted item returns its
+  discounted amount and its discounted VAT.
+- **Fiscal (ETA)**: the document builder already reports `order_items.discount_amount`
+  as the line's commercial discount (and restates it tax-exclusive for VAT-inclusive
+  tenants). Promotions therefore appear as **line discounts**, never as
+  `extraReceiptDiscountData`, which ETA would subtract after tax.
+- **Recipe costing**: consumption follows quantities (unchanged); revenue per line is
+  the net `line_total`.
+
+## 6. VAT and service charge base
+
+Unchanged rule, now stated for promotions: discounts reduce the **taxable base**.
+`computeOrderTotals` is called once with the post-promotion, post-order-discount
+subtotal; the service charge is a percentage of that; VAT is charged on
+`subtotal + service charge` (or extracted from it when prices include VAT). The
+delivery fee is outside the VAT base, so free delivery changes no VAT.
+`orders.delivery_fee` stores the fee **charged** (0 when waived); the waived amount
+is recorded on `order_promotions.delivery_discount`, so every fiscal identity
+(`total = taxable + VAT + delivery`) holds unchanged.
+
+## 7. Records
+
+- `orders.promotion_discount_amount` — Σ promotion money on the order (lines + delivery).
+- `order_promotions` — one row per order × promotion: the promotion id (nullable, see §9),
+  code and names as applied, type, line amount, delivery discount, customer id/phone
+  the use was counted against, and an `over_limit` flag.
+- `order_item_promotions` — amount per line per promotion.
+- `orders.discount_amount` keeps its meaning (manual order discount + trade), so the
+  existing discount report is untouched; a new promotions report sits beside it.
+
+## 8. Usage limits — atomic
+
+Uses are claimed inside `placeOrder`'s transaction, **after** the per-tenant advisory
+lock that already serialises order numbering, with a conditional update:
+
+```sql
+UPDATE promotions SET usage_count = usage_count + 1
+WHERE id = $1 AND (usage_limit IS NULL OR usage_count < usage_limit)
+RETURNING usage_count
+```
+
+No row back = exhausted → the order is refused (`coupon_exhausted`) and nothing is
+written. Two shoppers racing for the last use are serialised by the advisory lock
+and, independently, by the row lock this update takes; exactly one wins. The lock
+order (tenant advisory → promotion row) is the same on every path, so no deadlock.
+
+Per-customer limit: earlier uses (all `order_promotions` rows, whatever the order's status) whose
+`customer_id` is the signed-in account **or** whose `customer_phone` is the order's
+normalised phone. POS walk-in sales have no customer and count only toward the
+overall limit.
+
+A use is counted when the order is placed and is **not released** when an order is
+cancelled or rejected (a merchant who wants it back raises the limit). Refunds do not
+release uses either.
+
+## 9. POS offline (till wins)
+
+- The catalog pull (`/api/pos/v1/catalog`) also returns the POS-channel rules for the
+  device's branch (automatic and coupons, with `usageLimit` and `usageCount` as of the
+  pull) and the tenant timezone. The till caches them with the menu.
+- The cashier enters a code; the till validates it against the cached rules
+  (including "no uses left as of the last sync") and computes totals with the shared
+  function. The applied promotions and their per-line amounts ride the `sale.recorded`
+  event.
+- Replay uses **the till's** applied promotions, never the live rules: the customer
+  paid what the till charged. The server re-evaluates as of the sale's `occurredAt` and,
+  if its answer differs, records `promotion.replay_drift` (flag, never veto).
+- If a limit was reached meanwhile, the sale is accepted, `usage_count` still
+  increments past the limit, the row is marked `over_limit`, and
+  `promotion.limit_overrun` is audited. A promotion deleted since the sale is recorded
+  by code and name with a null promotion id.
+
+## 10. Channels
+
+- **Storefront**: a code field at checkout. `checkCouponAction` looks the code up
+  (unknown, paused, expired, not yet valid, exhausted, wrong channel or branch) and
+  returns the rule; the browser computes with it. The order POST carries `couponCode`
+  and `expectedPromotionDiscount`; a mismatch with the server's figure refuses the
+  order as `promotion_changed` (nothing written) so a shopper is never charged a
+  discount they did not see — e.g. a happy hour that ended while they typed.
+  Automatic offers are served with the page and shown per line and in total; the cart
+  drawer shows the free-delivery progress bar.
+- **WhatsApp**: automatic offers apply (the runner computes the same totals and passes
+  `expectedTotal`). **Codes are not accepted in the chat.** The bot's design (WhatsApp
+  spec D5) is taps-only; the confirm step is a button message, and the one free-text
+  field is the name. A shopper with a code finishes on the storefront (the delivery
+  handoff already goes there).
+- **POS**: §9.
+
+## 11. Error messages (shopper-facing, English and Arabic)
+
+`coupon_invalid` (unknown or paused), `coupon_expired`, `coupon_not_started`,
+`coupon_exhausted` (overall or this customer's limit), `coupon_not_applicable`
+(nothing in the cart qualifies, wrong channel or branch), `coupon_minimum_not_met`
+(with the amount), `promotion_changed`.
+
+## 12. Dashboard
+
+`/dashboard/promotions`: list (with usage counts and remaining), create, edit, pause/
+resume, delete. Permission `promotions:manage` (owner and manager). Every mutation emits
+an audit event (`promotion.created|updated|paused|resumed|deleted`). Reports
+(`/dashboard/analytics/financial`): a promotions table — uses, line discount, delivery
+waived, per promotion over the period — beside the existing "Discounts given".
+
+## 13. Existing behaviour
+
+For a tenant with no promotions: the rule load returns nothing, every amount is the
+same as before, no new rows are written. Proven by the existing ordering, POS, refund
+and fiscal suites passing unchanged.
+
+## 14. Combining with PR #209 (item sale prices)
+
+- PR #209 decides a line's **unit price** (`computeEffectivePrice` in
+  `catalog/pricing.ts`); this package starts from whatever unit price the line ends up
+  with. Nothing here reads sale-price fields.
+- Its `price_changed` refusal runs during line resolution, before promotions; the
+  `promotion_changed` check runs after. A stale cart therefore reprices first, then
+  re-shows the discount.
+- Merge notes: both touch `placeOrder`'s line loop and the checkout POST body; the
+  second to merge regenerates its migration number (`fix-drizzle-migrations`).
+
+## 15. Out of scope
+
+Maximum-discount caps on percentage coupons; an "exclude sale items" switch; more than
+one coupon per order; customer segments; bulk unique single-use codes; releasing uses
+on cancellation or refund; WhatsApp code entry (§10); buy X get Y across modifier
+selections (units are counted per product; variants of one product count as that
+product).
