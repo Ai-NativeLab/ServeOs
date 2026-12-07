@@ -8,7 +8,6 @@ const MEDIA = "https://abc.supabase.co/storage/v1/object/public/media/11111111-1
 const home = { kind: "home" as const, mediaBase: MEDIA };
 const page = { kind: "policy" as const, mediaBase: MEDIA };
 const titled = { titleEn: "Returns" };
-const catalog = { id: "cata99", type: "catalog", hidden: false, settings: {} };
 
 function doc(sections: unknown[], extra: Record<string, unknown> = {}) {
   return { v: 1, titleEn: "", titleAr: "", sections, ...extra };
