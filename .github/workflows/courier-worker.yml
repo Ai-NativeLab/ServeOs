@@ -1,0 +1,41 @@
+name: courier-worker
+
+# S6 polling fallback for courier shipments whose webhooks have not arrived.
+# Calls /api/couriers/worker (CRON_SECRET-gated) every 30 minutes, like
+# fiscal-worker.yml. Skips with a warning until the repo variable
+# COURIER_WORKER_URL and the secret CRON_SECRET are set.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: courier-worker
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the courier worker
+        env:
+          COURIER_WORKER_URL: ${{ vars.COURIER_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${COURIER_WORKER_URL:-}" ]; then
+            echo "::warning::repo variable COURIER_WORKER_URL is not set; skipping the courier poll"
+            exit 0
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::warning::repo secret CRON_SECRET is not set; skipping the courier poll"
+            exit 0
+          fi
+          curl --silent --show-error --fail-with-body --max-time 280 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$COURIER_WORKER_URL"
+          echo
