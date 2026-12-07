@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { isTenantServable } from "@/server/tenancy";
@@ -23,12 +24,24 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import { resolveStorefrontTheme } from "@/server/themes/storefront";
 import { storefrontThemeStyle } from "@/server/themes/render";
 import { dashboardOrigins } from "@/lib/urls";
-import { ThemePreviewBridge } from "./_components/storefront/ThemePreviewBridge";
+import { ThemePreviewBridge, ThemePreviewExpired } from "./_components/storefront/ThemePreviewBridge";
+import { StorefrontThemeFonts } from "./_components/storefront/StorefrontThemeFonts";
+
+/**
+ * The customizer's preview link is a secret: its page is never indexed and
+ * never sends the link on as a referrer (as account/verify and reset do; the
+ * proxy also sets the matching response headers).
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const h = await headers();
+  if (h.get("x-surface") !== "storefront" || !h.get("x-theme-preview")) return {};
+  return { referrer: "no-referrer", robots: { index: false, follow: false } };
+}
 
 export default async function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ branch?: string; handoff?: string; themePreview?: string }>;
+  searchParams: Promise<{ branch?: string; handoff?: string }>;
 }) {
   const h = await headers();
   const surface = h.get("x-surface");
@@ -54,7 +67,17 @@ export default async function Home({
       );
     }
 
-    const { branch: branchId, handoff, themePreview } = await searchParams;
+    // The published theme, or — for the customizer's preview iframe, with one
+    // of this store's live preview tokens (declared by the proxy) — the draft.
+    // The same cached read the root layout made for <body>.
+    const theme = await resolveStorefrontTheme(tenant.id, h.get("x-theme-preview"));
+    if (theme.status === "expired") {
+      // Never pass the live look off as the draft: the customizer is told and
+      // offers a refresh.
+      return <ThemePreviewExpired dashboardOrigins={dashboardOrigins()} label={t("theme.previewExpired")} />;
+    }
+
+    const { branch: branchId, handoff } = await searchParams;
 
     // A WhatsApp cart handed to the storefront. Redeemed server-side,
     // single-use, and scoped by RLS to THIS host's tenant — a token minted for
@@ -62,16 +85,13 @@ export default async function Home({
     // our brand. The tenant comes from the host header, never from the token.
     const handoffToken = handoff ? await redeemHandoff(tenant.id, handoff) : null;
 
-    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet, theme] = await Promise.all([
+    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet] = await Promise.all([
       getActiveBanners(tenant.id),
       getPublishedMenu(tenant.id, branchId),
       listBranches(tenant.id),
       hasFeature(tenant.id, "online_ordering"),
       getWhatsappNumber(tenant.id),
       getPopularProductIds(tenant.id),
-      // The published theme, or — for the customizer's preview iframe, with
-      // this store's live preview token — the unpublished draft.
-      resolveStorefrontTheme(tenant.id, typeof themePreview === "string" ? themePreview : undefined),
     ]);
 
     const activeBranch =
@@ -131,7 +151,8 @@ export default async function Home({
 
     return (
       <>
-        {theme.preview && (
+        <StorefrontThemeFonts />
+        {theme.status === "preview" && (
           <ThemePreviewBridge dashboardOrigins={dashboardOrigins()} label={t("theme.previewBanner")} />
         )}
         {handoffLines.length > 0 && (

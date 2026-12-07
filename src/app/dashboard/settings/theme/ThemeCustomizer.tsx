@@ -12,14 +12,15 @@ import { lookChanges, type LookChange, type RenderedLook } from "@/server/themes
 import { compileTheme } from "@/server/themes/compile";
 import { customizedTokens, FREE_TOKENS } from "@/server/themes/gating";
 import type { VerticalId } from "@/server/verticals";
-import { PREVIEW_MESSAGE, PREVIEW_READY } from "@/server/themes/render";
+import { PREVIEW_EXPIRED, PREVIEW_MESSAGE, PREVIEW_READY } from "@/server/themes/render";
+import { renewalDelay } from "./preview-session";
 import {
   BUTTON_STYLES, COLOR_TOKENS, DENSITIES, FONT_PAIRINGS, RADII, normalizeHex,
   type ColorToken, type PresetId, type ThemeTokens,
 } from "@/server/themes/tokens";
 import {
   saveThemeDraftAction, publishThemeAction, discardThemeDraftAction, revertThemeAction, issueThemePreviewLinkAction,
-  restoreOriginalLookAction, type ThemeActionResult,
+  restoreOriginalLookAction, renewThemePreviewLinkAction, type ThemeActionResult,
 } from "./actions";
 import {
   BUTTON_LABELS, COLOR_LABELS, DENSITY_LABELS, FONT_LABELS, RADIUS_LABELS, correctionNote, isDirty, lookChangeNote,
@@ -54,9 +55,13 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
   const [theme, setTheme] = useState<EditorTheme>(initial);
   const [saved, setSaved] = useState<EditorTheme>(initial);
   const [pending, startTransition] = useTransition();
-  const [preview, setPreview] = useState<{ url: string; origin: string } | null>(null);
+  const [preview, setPreview] = useState<{ url: string; origin: string; token: string; expiresAt: string } | null>(null);
+  // The iframe was given an expired or unknown link: say so, never let it
+  // pass the live look off as the draft.
+  const [previewExpired, setPreviewExpired] = useState(false);
+  // Bumped by "Refresh preview" to open a new preview session.
+  const [previewSession, setPreviewSession] = useState(0);
   const [device, setDevice] = useState<"mobile" | "desktop">("mobile");
-  const [reloads, setReloads] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
   const [confirming, setConfirming] = useState<Pending | null>(null);
 
@@ -82,17 +87,45 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
   const locked = (key: keyof ThemeTokens) => !canCustomize && !FREE_TOKENS.includes(key);
   const blocked = !canCustomize && customizedTokens({ v: 1, ...theme }, vertical).length > 0;
 
-  // One preview link per visit: the iframe shows the saved draft on the
-  // store's own host, and unsaved edits are posted into it below.
+  // One preview link per customizer session (other tabs and colleagues keep
+  // theirs): the iframe shows the saved draft on the store's own host, and
+  // unsaved edits are posted into it below.
   useEffect(() => {
     let live = true;
     issueThemePreviewLinkAction()
-      .then((link) => live && setPreview(link))
+      .then((link) => {
+        if (!live) return;
+        setPreview({ ...link, token: new URL(link.url).searchParams.get("themePreview") ?? "" });
+        setPreviewExpired(false);
+      })
       .catch(() => toast.error("Could not open the storefront preview."));
     return () => {
       live = false;
     };
-  }, []);
+  }, [previewSession]);
+
+  // While the customizer stays open, the link is renewed before it expires —
+  // same URL, so the iframe is not reloaded. A link that can no longer be
+  // renewed (expired while the laptop slept, say) shows the expired state.
+  useEffect(() => {
+    if (!preview || previewExpired) return;
+    const { token } = preview;
+    const timer = setTimeout(() => {
+      renewThemePreviewLinkAction(token)
+        .catch(() => ({ expired: true as const }))
+        .then((res) => {
+          if ("expiresAt" in res) setPreview((p) => (p && p.token === token ? { ...p, expiresAt: res.expiresAt } : p));
+          else setPreviewExpired(true);
+        });
+    }, renewalDelay(preview.expiresAt));
+    return () => clearTimeout(timer);
+  }, [preview, previewExpired]);
+
+  const refreshPreview = () => {
+    setPreview(null);
+    setPreviewExpired(false);
+    setPreviewSession((n) => n + 1);
+  };
 
   // Every edit is posted into the preview (only to the storefront's origin);
   // a freshly loaded preview asks for the current tokens with PREVIEW_READY.
@@ -103,7 +136,9 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
     send();
     const onMessage = (e: MessageEvent) => {
       if (e.origin !== preview.origin || e.source !== frame.current?.contentWindow) return;
-      if ((e.data as { type?: unknown } | null)?.type === PREVIEW_READY) send();
+      const type = (e.data as { type?: unknown } | null)?.type;
+      if (type === PREVIEW_READY) send();
+      if (type === PREVIEW_EXPIRED) setPreviewExpired(true);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -127,8 +162,8 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
       }
       toast.success(success);
       after?.();
-      // Remount the iframe: it re-renders the saved draft from the server.
-      setReloads((r) => r + 1);
+      // The preview is NOT reloaded: it already shows the editor's tokens,
+      // which the new server state re-posts into it.
     });
 
   const input = { preset: theme.preset, tokens: theme.tokens };
@@ -279,9 +314,17 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
           </div>
         </div>
         <div className="grid justify-items-center rounded-xl border bg-muted p-3">
-          {preview ? (
+          {previewExpired ? (
+            <div role="alert" data-testid="preview-expired" className="grid max-w-sm justify-items-center gap-3 p-10 text-center text-sm">
+              <p className="font-medium">Preview expired</p>
+              <p className="text-muted-foreground">
+                This preview link is no longer valid, so the preview cannot show your draft. Your edits are still here.
+              </p>
+              <Button type="button" size="sm" onClick={refreshPreview}>Refresh preview</Button>
+            </div>
+          ) : preview ? (
             <iframe
-              key={reloads}
+              key={preview.url}
               ref={frame}
               src={preview.url}
               title="Storefront preview"

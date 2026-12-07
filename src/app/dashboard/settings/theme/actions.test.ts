@@ -28,7 +28,7 @@ vi.mock("@/server/auth/dashboard-context", async (importOriginal) => ({
 
 import {
   saveThemeDraftAction, publishThemeAction, discardThemeDraftAction, revertThemeAction, issueThemePreviewLinkAction,
-  restoreOriginalLookAction,
+  restoreOriginalLookAction, renewThemePreviewLinkAction,
 } from "./actions";
 
 let n = 0;
@@ -117,11 +117,24 @@ describe("theme customizer actions", () => {
     expect((await getThemeForPreview(tenantId, token))?.preset).toBe("dark_luxe");
   });
 
+  it("renews this session's preview link without reloading it, and says when it has expired; neither is audited", async () => {
+    const { tenantId } = await seed("owner");
+    const res = await issueThemePreviewLinkAction();
+    const token = new URL(res.url).searchParams.get("themePreview")!;
+    expect(new Date(res.expiresAt).getTime()).toBeGreaterThan(Date.now());
+    const renewed = await renewThemePreviewLinkAction(token);
+    expect("expiresAt" in renewed && new Date(renewed.expiresAt).getTime()).toBeGreaterThan(Date.now());
+    expect(await renewThemePreviewLinkAction("unknown-token")).toEqual({ expired: true });
+    const trail = await withTenant(tenantId, (tx) => tx.select().from(auditEvents));
+    expect(trail.filter((a) => a.action.startsWith("theme.preview"))).toEqual([]);
+  });
+
   it("is refused to staff, and changes nothing", async () => {
     const { tenantId } = await seed("staff");
     await expect(saveThemeDraftAction(luxe)).rejects.toThrow(/NEXT_REDIRECT/);
     await expect(publishThemeAction(luxe)).rejects.toThrow(/NEXT_REDIRECT/);
     await expect(issueThemePreviewLinkAction()).rejects.toThrow(/NEXT_REDIRECT/);
+    await expect(renewThemePreviewLinkAction("x")).rejects.toThrow(/NEXT_REDIRECT/);
     expect(redirectMock).toHaveBeenCalledWith(expect.stringContaining("/dashboard/denied?permission=storefront%3Adesign"));
     expect((await getThemeState(tenantId)).draftSaved).toBe(false);
   });

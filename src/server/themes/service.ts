@@ -1,12 +1,12 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { createHash, randomBytes } from "node:crypto";
+import { and, desc, eq, gt, inArray, lte } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { tenants } from "@/server/tenancy/schema";
 import { getVerticalDescriptor, type VerticalId } from "@/server/verticals";
-import { storefrontThemes, type StorefrontThemeRow } from "./schema";
+import { storefrontThemes, storefrontThemePreviewTokens, type StorefrontThemeRow } from "./schema";
 import { isPresetId, parseStoredTheme, parseThemeTokens, type StoredTheme } from "./tokens";
 import { themeFromLegacy } from "./presets";
 import { AlreadyOriginalLookError, InvalidThemeError, NoThemeDraftError, NothingToRevertError } from "./errors";
@@ -275,36 +275,73 @@ function hashToken(token: string): string {
 }
 
 /**
- * A fresh link secret for the customizer's preview iframe. Only its sha-256 is
- * stored; issuing one replaces the previous one.
+ * How many preview links one store may have live at once (open customizer
+ * tabs and sessions). Issuing past it drops the oldest — a store cannot grow
+ * the table without bound by reloading the customizer.
  */
-export async function issueThemePreviewToken(
-  tenantId: string,
-  audit?: AuditActorInput,
-): Promise<{ token: string; expiresAt: Date }> {
+export const MAX_LIVE_PREVIEW_TOKENS = 10;
+
+/**
+ * A fresh link secret for one customizer session's preview iframe. Only its
+ * sha-256 is stored; other sessions' links stay valid. Not an audit event:
+ * a preview link changes nothing a shopper sees (publish, discard, revert
+ * and restore are audited). Issuing also clears the store's expired links.
+ */
+export async function issueThemePreviewToken(tenantId: string): Promise<{ token: string; expiresAt: Date }> {
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + PREVIEW_TTL_MS);
   await withTenant(tenantId, async (tx) => {
-    await writeThemeRow(tx, tenantId, { previewTokenHash: hashToken(token), previewExpiresAt: expiresAt });
-    await recordAuditEvent(auditCtx(tenantId, audit), {
-      action: "theme.preview_link_issued", entityType: "theme", entityId: "storefront",
-      summary: "Theme preview link issued",
-      metadata: { expiresAt: expiresAt.toISOString(), roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
-    }, tx);
+    await tx.delete(storefrontThemePreviewTokens).where(and(
+      eq(storefrontThemePreviewTokens.tenantId, tenantId),
+      lte(storefrontThemePreviewTokens.expiresAt, new Date()),
+    ));
+    await tx.insert(storefrontThemePreviewTokens).values({ tenantId, tokenHash: hashToken(token), expiresAt });
+    const live = await tx.select({ tokenHash: storefrontThemePreviewTokens.tokenHash })
+      .from(storefrontThemePreviewTokens)
+      .where(eq(storefrontThemePreviewTokens.tenantId, tenantId))
+      .orderBy(desc(storefrontThemePreviewTokens.createdAt), desc(storefrontThemePreviewTokens.expiresAt))
+      .offset(MAX_LIVE_PREVIEW_TOKENS);
+    if (live.length > 0) {
+      await tx.delete(storefrontThemePreviewTokens).where(inArray(storefrontThemePreviewTokens.tokenHash, live.map((r) => r.tokenHash)));
+    }
   });
   return { token, expiresAt };
 }
 
 /**
+ * Extends a live preview link by another full period, keeping its URL (so
+ * the iframe is not reloaded). Null when the link is unknown or has already
+ * expired — the customizer then shows "preview expired" and issues a new one.
+ */
+export async function renewThemePreviewToken(tenantId: string, token: string): Promise<{ expiresAt: Date } | null> {
+  if (!token || token.length > 200) return null;
+  const expiresAt = new Date(Date.now() + PREVIEW_TTL_MS);
+  const renewed = await withTenant(tenantId, (tx) =>
+    tx.update(storefrontThemePreviewTokens).set({ expiresAt }).where(and(
+      eq(storefrontThemePreviewTokens.tenantId, tenantId),
+      eq(storefrontThemePreviewTokens.tokenHash, hashToken(token)),
+      gt(storefrontThemePreviewTokens.expiresAt, new Date()),
+    )).returning({ tokenHash: storefrontThemePreviewTokens.tokenHash }));
+  return renewed.length > 0 ? { expiresAt } : null;
+}
+
+/**
  * The draft to render for a preview request, or null when the token is not
- * this store's live preview token. Read-only.
+ * one of this store's live preview tokens. Read-only. The lookup is by the
+ * token's sha-256, so the comparison never touches the secret itself.
  */
 export async function getThemeForPreview(tenantId: string, token: string | null | undefined): Promise<StoredTheme | null> {
   if (!token || token.length > 200) return null;
-  const row = await withTenant(tenantId, (tx) => readRow(tx, tenantId));
-  if (!row?.previewTokenHash || !row.previewExpiresAt || row.previewExpiresAt.getTime() <= Date.now()) return null;
-  const expected = Buffer.from(row.previewTokenHash, "hex");
-  const actual = Buffer.from(hashToken(token), "hex");
-  if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
-  return parseStoredTheme(row.draft) ?? parseStoredTheme(row.published) ?? (await legacyThemeFor(tenantId));
+  const { live, row } = await withTenant(tenantId, async (tx) => {
+    const [link] = await tx.select({ tokenHash: storefrontThemePreviewTokens.tokenHash })
+      .from(storefrontThemePreviewTokens)
+      .where(and(
+        eq(storefrontThemePreviewTokens.tenantId, tenantId),
+        eq(storefrontThemePreviewTokens.tokenHash, hashToken(token)),
+        gt(storefrontThemePreviewTokens.expiresAt, new Date()),
+      )).limit(1);
+    return { live: Boolean(link), row: link ? await readRow(tx, tenantId) : null };
+  });
+  if (!live) return null;
+  return parseStoredTheme(row?.draft) ?? parseStoredTheme(row?.published) ?? (await legacyThemeFor(tenantId));
 }

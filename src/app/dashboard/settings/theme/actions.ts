@@ -3,7 +3,7 @@ import { revalidatePath } from "next/cache";
 import { requireStorefrontDesignPermission } from "../theme-permission";
 import { actionAudit } from "@/server/audit/action-context";
 import {
-  saveThemeDraft, publishTheme, discardThemeDraft, revertPublishedTheme, restoreOriginalLook, issueThemePreviewToken,
+  saveThemeDraft, publishTheme, discardThemeDraft, revertPublishedTheme, restoreOriginalLook, issueThemePreviewToken, renewThemePreviewToken,
   type ThemeDraftInput,
 } from "@/server/themes";
 import { buildTenantUrl } from "@/lib/urls";
@@ -56,12 +56,21 @@ export async function restoreOriginalLookAction(): Promise<ThemeActionResult> {
 }
 
 /**
- * A fresh preview link to the store's own storefront host. The iframe loads
- * it; the token opens the saved draft there for an hour.
+ * A fresh preview link for this customizer session, to the store's own
+ * storefront host. The iframe loads it; the token opens the saved draft there
+ * until `expiresAt`, and the customizer renews it while it stays open. Other
+ * sessions' links are unaffected. Not audited (nothing a shopper sees changes).
  */
-export async function issueThemePreviewLinkAction(): Promise<{ url: string; origin: string }> {
+export async function issueThemePreviewLinkAction(): Promise<{ url: string; origin: string; expiresAt: string }> {
   const ctx = await requireStorefrontDesignPermission();
-  const { token } = await issueThemePreviewToken(ctx.tenantId, await actionAudit(ctx));
+  const { token, expiresAt } = await issueThemePreviewToken(ctx.tenantId);
   const url = buildTenantUrl(ctx.tenant.slug, `/?themePreview=${encodeURIComponent(token)}`);
-  return { url, origin: new URL(url).origin };
+  return { url, origin: new URL(url).origin, expiresAt: expiresAt.toISOString() };
+}
+
+/** Keeps this session's preview link alive (same URL, no reload), or says it has expired. */
+export async function renewThemePreviewLinkAction(token: string): Promise<{ expiresAt: string } | { expired: true }> {
+  const ctx = await requireStorefrontDesignPermission();
+  const renewed = await renewThemePreviewToken(ctx.tenantId, typeof token === "string" ? token : "");
+  return renewed ? { expiresAt: renewed.expiresAt.toISOString() } : { expired: true };
 }

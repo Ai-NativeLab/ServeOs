@@ -30,6 +30,8 @@ export function storefrontBodyStyle(
 /** postMessage types between the customizer (parent) and the preview iframe. */
 export const PREVIEW_MESSAGE = "serveos:theme-preview:tokens";
 export const PREVIEW_READY = "serveos:theme-preview:ready";
+/** The iframe was opened with an expired or unknown preview token. */
+export const PREVIEW_EXPIRED = "serveos:theme-preview:expired";
 
 /**
  * The style for an unsaved edit posted into the preview iframe, or null when

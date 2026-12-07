@@ -1,4 +1,4 @@
-import { pgTable, uuid, jsonb, text, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, uuid, jsonb, text, timestamp, index } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { users } from "@/server/auth/schema";
 
@@ -21,10 +21,23 @@ export const storefrontThemes = pgTable("storefront_themes", {
   previous: jsonb("previous"),
   publishedAt: timestamp("published_at", { withTimezone: true }),
   publishedBy: uuid("published_by").references(() => users.id, { onDelete: "set null" }),
-  /** sha-256 (hex) of the live preview token; the token itself is never stored. */
-  previewTokenHash: text("preview_token_hash"),
-  previewExpiresAt: timestamp("preview_expires_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export type StorefrontThemeRow = typeof storefrontThemes.$inferSelect;
+
+/**
+ * Live customizer preview links — one per customizer session, each with its
+ * own expiry (renewed while that customizer stays open), so a second tab or
+ * a colleague opening the customizer no longer kills the first one's
+ * preview. Only the sha-256 (hex) of a token is stored. Bounded per store by
+ * the service. FORCE RLS, like storefront_themes.
+ */
+export const storefrontThemePreviewTokens = pgTable("storefront_theme_preview_tokens", {
+  tokenHash: text("token_hash").primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("storefront_theme_preview_tokens_tenant_idx").on(t.tenantId, t.expiresAt)]);
+
+export type StorefrontThemePreviewTokenRow = typeof storefrontThemePreviewTokens.$inferSelect;

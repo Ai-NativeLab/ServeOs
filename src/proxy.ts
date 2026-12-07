@@ -70,6 +70,14 @@ export async function proxy(req: NextRequest) {
   // Same reasoning: only this function may declare the locale.
   requestHeaders.delete("x-locale");
 
+  // The customizer's preview link (#196). Declared here because the root
+  // layout cannot read the query string, and it themes <body> — where
+  // pop-ups render — with the draft from the first byte. Only ever taken from
+  // the URL on a storefront host; the token is still verified downstream.
+  requestHeaders.delete("x-theme-preview");
+  const themePreview = cls.surface === "storefront" ? req.nextUrl.searchParams.get("themePreview") : null;
+  if (themePreview) requestHeaders.set("x-theme-preview", themePreview);
+
   // The storefront's language: the shopper's cookie when it names a supported
   // locale; otherwise, for a page navigation, the store's `defaultLocale` —
   // which is then written back as that cookie, so each shopper costs ONE
@@ -118,6 +126,11 @@ export async function proxy(req: NextRequest) {
   }
 
   const res = NextResponse.next({ request: { headers: requestHeaders } });
+  if (themePreview) {
+    // A preview link is a secret: never indexed, never sent on as a referrer.
+    res.headers.set("X-Robots-Tag", "noindex, nofollow");
+    res.headers.set("Referrer-Policy", "no-referrer");
+  }
   if (rememberLocale) {
     res.cookies.set(STOREFRONT_LOCALE_COOKIE, rememberLocale, {
       path: "/",

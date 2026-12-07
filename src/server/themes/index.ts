@@ -3,11 +3,11 @@
  * presets — have no database import and may be used by client components
  * directly (`@/server/themes/compile`, …). This barrel is server-only.
  */
-export { storefrontThemes, type StorefrontThemeRow } from "./schema";
+export { storefrontThemes, storefrontThemePreviewTokens, type StorefrontThemeRow } from "./schema";
 export {
   getThemeState, getPublishedTheme, saveThemeDraft, discardThemeDraft, publishTheme,
-  revertPublishedTheme, restoreOriginalLook, issueThemePreviewToken, getThemeForPreview, validateThemeDraft,
-  PREVIEW_TTL_MS, type ThemeState, type ThemeDraftInput,
+  revertPublishedTheme, restoreOriginalLook, issueThemePreviewToken, renewThemePreviewToken, getThemeForPreview, validateThemeDraft,
+  PREVIEW_TTL_MS, MAX_LIVE_PREVIEW_TOKENS, type ThemeState, type ThemeDraftInput,
 } from "./service";
 export { InvalidThemeError, NoThemeDraftError, NothingToRevertError, AlreadyOriginalLookError } from "./errors";
 export { originalLook, themeLook, lookChanges, LOOK_AREAS, type RenderedLook, type LookChange, type LookAreaId } from "./look";

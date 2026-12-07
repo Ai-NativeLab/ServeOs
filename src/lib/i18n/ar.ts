@@ -51,6 +51,7 @@ export const ar: ArabicMessages = {
   "store.closedOpens": "مغلق · يفتح {time}",
   "store.minOrder": "الحد الأدنى {amount}",
   "theme.previewBanner": "معاينة المظهر — لن يراه المتسوقون حتى تنشره.",
+  "theme.previewExpired": "انتهت صلاحية رابط المعاينة هذا. حدّث المعاينة من لوحة التحكم.",
   "store.notTakingOrders": "لا نستقبل طلبات حالياً.",
   "store.closedPreorderAt": "مغلق · اطلب مسبقاً لموعد الفتح {time}",
   "store.closedPreorder": "مغلق · الطلبات المسبقة متاحة",

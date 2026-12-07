@@ -465,6 +465,11 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
    * entry is worded so nobody reads it as a clean bill of health.
    */
   "service.writeThemeRow": "private upsert helper of src/server/themes/service.ts; only ever runs on a caller's transaction beside that caller's theme.* event (draft_saved / published)",
+  // Customizer preview links are short-lived credentials for an iframe, not
+  // domain state: issuing or renewing one changes nothing a shopper sees.
+  // Publish, discard, revert and restore are what the theme trail records.
+  "service.issueThemePreviewToken": "preview-link credential (sha-256 only, ≤ 1 h, bounded per store); changes no storefront state — theme.* events cover publish, discard, revert and restore",
+  "service.renewThemePreviewToken": "extends an existing preview-link credential; changes no storefront state",
   "service.lockRow": "private helper of src/server/themes/service.ts: creates an EMPTY theme row (no draft, nothing published) only so publish can lock it; runs on publishTheme's transaction beside theme.published",
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",
   // Forward references — land with later specs; the guardrail enforces they emit then.

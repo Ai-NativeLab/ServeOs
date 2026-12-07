@@ -11,13 +11,18 @@ import { verifyChain } from "@/server/audit/verifier";
 import type { AuditActorInput } from "@/server/audit/service";
 import { FeatureNotAvailableError } from "@/server/entitlements";
 import { plans, subscriptions } from "@/server/subscription/schema";
-import { storefrontThemes } from "./schema";
+import { storefrontThemes, storefrontThemePreviewTokens } from "./schema";
 import { presetTokens, themeFromLegacy } from "./presets";
 import {
   getThemeState, getPublishedTheme, saveThemeDraft, discardThemeDraft, publishTheme,
   revertPublishedTheme, issueThemePreviewToken, getThemeForPreview, InvalidThemeError, NoThemeDraftError,
-  restoreOriginalLook, AlreadyOriginalLookError,
+  restoreOriginalLook, AlreadyOriginalLookError, renewThemePreviewToken, PREVIEW_TTL_MS, MAX_LIVE_PREVIEW_TOKENS,
 } from "./index";
+
+/** Every preview token of the store, expired a second ago. */
+async function expire(tenantId: string) {
+  await withTenant(tenantId, (tx) => tx.update(storefrontThemePreviewTokens).set({ expiresAt: new Date(Date.now() - 1000) }));
+}
 
 let n = 0;
 async function setup(opts: { primaryColor?: string; vertical?: "restaurant" | "retail" } = {}) {
@@ -214,14 +219,16 @@ describe("restoreOriginalLook (Reset to Default, #197)", () => {
 });
 
 describe("preview tokens", () => {
-  it("open the saved draft for this store only, until they expire", async () => {
+  it("open the saved draft for this store only, until they expire — and issuing one is not an audit event", async () => {
     const a = await setup();
     const b = await setup();
     await saveThemeDraft(a.tenantId, { preset: "classic", tokens: dark }, a.audit);
-    const { token, expiresAt } = await issueThemePreviewToken(a.tenantId, a.audit);
+    const { token, expiresAt } = await issueThemePreviewToken(a.tenantId);
     expect(token).toMatch(/^[A-Za-z0-9_-]{40,}$/);
     expect(expiresAt.getTime()).toBeGreaterThan(Date.now());
-    expect(await events(a.tenantId, "theme.preview_link_issued")).toHaveLength(1);
+    // A preview link changes nothing a shopper sees: publish, discard, revert
+    // and settings changes are audited; issuing a link is not.
+    expect(await events(a.tenantId, "theme.preview_link_issued")).toHaveLength(0);
 
     expect((await getThemeForPreview(a.tenantId, token))?.tokens.background).toBe("#121212");
     expect(await getThemeForPreview(a.tenantId, `${token}x`)).toBeNull();
@@ -229,17 +236,64 @@ describe("preview tokens", () => {
     expect(await getThemeForPreview(b.tenantId, token)).toBeNull();
 
     // The hash, never the token, is stored.
-    const [row] = await withTenant(a.tenantId, (tx) => tx.select().from(storefrontThemes));
-    expect(row.previewTokenHash).not.toContain(token);
+    const rows = await withTenant(a.tenantId, (tx) => tx.select().from(storefrontThemePreviewTokens));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].tokenHash).not.toContain(token);
 
-    await withTenant(a.tenantId, (tx) => tx.update(storefrontThemes).set({ previewExpiresAt: new Date(Date.now() - 1000) }));
+    await expire(a.tenantId);
     expect(await getThemeForPreview(a.tenantId, token)).toBeNull();
   });
 
+  it("several customizer sessions each keep their own live token", async () => {
+    const { tenantId, audit } = await setup();
+    await saveThemeDraft(tenantId, { preset: "classic", tokens: dark }, audit);
+    const first = await issueThemePreviewToken(tenantId);
+    const second = await issueThemePreviewToken(tenantId);
+    expect(first.token).not.toBe(second.token);
+    expect(await getThemeForPreview(tenantId, first.token)).not.toBeNull();
+    expect(await getThemeForPreview(tenantId, second.token)).not.toBeNull();
+  });
+
+  it("a live token is renewed for another full period; an expired or unknown one is not", async () => {
+    const { tenantId } = await setup();
+    const { token } = await issueThemePreviewToken(tenantId);
+    await withTenant(tenantId, (tx) => tx.update(storefrontThemePreviewTokens).set({ expiresAt: new Date(Date.now() + 60_000) }));
+    const renewed = await renewThemePreviewToken(tenantId, token);
+    expect(renewed?.expiresAt.getTime()).toBeGreaterThan(Date.now() + PREVIEW_TTL_MS - 60_000);
+    expect(await getThemeForPreview(tenantId, token)).not.toBeNull();
+
+    expect(await renewThemePreviewToken(tenantId, "not-a-token")).toBeNull();
+    await expire(tenantId);
+    expect(await renewThemePreviewToken(tenantId, token)).toBeNull();
+    expect(await getThemeForPreview(tenantId, token)).toBeNull();
+    expect(await events(tenantId, "theme.preview_link_renewed")).toHaveLength(0);
+  });
+
+  it("issuing drops the store's expired tokens and keeps at most a bounded number live", async () => {
+    const { tenantId } = await setup();
+    await issueThemePreviewToken(tenantId);
+    await expire(tenantId);
+    const tokens = [];
+    for (let i = 0; i < MAX_LIVE_PREVIEW_TOKENS + 2; i++) tokens.push((await issueThemePreviewToken(tenantId)).token);
+    const rows = await withTenant(tenantId, (tx) => tx.select().from(storefrontThemePreviewTokens));
+    expect(rows).toHaveLength(MAX_LIVE_PREVIEW_TOKENS);
+    // The newest survive; the oldest live ones made room.
+    expect(await getThemeForPreview(tenantId, tokens[tokens.length - 1])).not.toBeNull();
+    expect(await getThemeForPreview(tenantId, tokens[0])).toBeNull();
+  });
+
   it("previews the legacy-derived draft when nothing was saved yet", async () => {
-    const { tenantId, audit } = await setup({ primaryColor: "#1E3A8A" });
-    const { token } = await issueThemePreviewToken(tenantId, audit);
+    const { tenantId } = await setup({ primaryColor: "#1E3A8A" });
+    const { token } = await issueThemePreviewToken(tenantId);
     expect(await getThemeForPreview(tenantId, token)).toEqual(themeFromLegacy("#1E3A8A", "restaurant"));
+  });
+
+  it("isolates preview tokens per tenant and fails closed outside withTenant", async () => {
+    const a = await setup();
+    const b = await setup();
+    await issueThemePreviewToken(a.tenantId);
+    expect(await withTenant(b.tenantId, (tx) => tx.select().from(storefrontThemePreviewTokens))).toHaveLength(0);
+    expect(await db.select().from(storefrontThemePreviewTokens)).toHaveLength(0);
   });
 });
 

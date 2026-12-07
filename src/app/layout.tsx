@@ -2,11 +2,11 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { getStorefrontMetadata, PLATFORM_ICONS } from "@/server/tenancy/storefront-metadata";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
-import { getRequestPublishedTheme } from "@/server/themes/storefront";
+import { resolveStorefrontTheme } from "@/server/themes/storefront";
 import { storefrontBodyStyle } from "@/server/themes/render";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { ServiceWorkerRegister } from "./sw-register";
-import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic, THEME_FONT_VARIABLES } from "./fonts";
+import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
 import "./globals.css";
 
 const PLATFORM_METADATA: Metadata = {
@@ -33,19 +33,22 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const locale = h.get("x-locale") === "ar" ? "ar" : "en";
   // The store's published theme — or, without one, its merchant colour — is
   // set on <body> so it also reaches the storefront pages outside the template
-  // shell (checkout, order status, account). With neither this is empty and
-  // those pages look exactly as before.
+  // shell (checkout, order status, account) and the pop-ups rendered into
+  // <body>. With neither this is empty and those pages look exactly as before.
+  // On the customizer's preview link (the proxy's x-theme-preview, verified
+  // here) it is the DRAFT from the first byte — the same cached read the page
+  // makes, so the page's shell and <body> always agree.
   const slug = h.get("x-tenant-slug");
   const tenant = isStorefront && slug ? await getRequestTenantBySlug(slug) : null;
-  const published = tenant ? await getRequestPublishedTheme(tenant.id) : null;
-  const bodyStyle = tenant ? storefrontBodyStyle(tenant.primaryColor, published) : undefined;
+  const theme = tenant ? (await resolveStorefrontTheme(tenant.id, h.get("x-theme-preview"))).theme : null;
+  const bodyStyle = tenant ? storefrontBodyStyle(tenant.primaryColor, theme) : undefined;
   return (
     <html
       lang={locale}
       dir={locale === "ar" ? "rtl" : "ltr"}
-      // Theme font variables only on the storefront: no other surface can
-      // reference (and so download) a theme family.
-      className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}${isStorefront ? ` ${THEME_FONT_VARIABLES}` : ""}`}
+      // The storefront theme families are not loaded here: their CSS ships
+      // only with the storefront's own routes (<StorefrontThemeFonts>).
+      className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}`}
     >
       <head>{isStorefront && <link rel="manifest" href="/manifest.webmanifest" />}</head>
       <body data-surface={surface ?? undefined} style={bodyStyle as React.CSSProperties | undefined}>
