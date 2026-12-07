@@ -75,6 +75,18 @@ describe("stock counts API", () => {
     expect(await listCountSummaries(k.tenantId)).toHaveLength(1);
   });
 
+  it("audits figures sent with the request that opens a count, like any other save to the sheet", async () => {
+    const k = await seedKitchen();
+
+    const res = await openRoute(post({ branchId: k.branchId, locationId: k.kitchen, lines: [{ itemId: k.flour, countedQty: 8 }] }));
+
+    expect(res.status).toBe(201);
+    const countId = (await res.json()).id as string;
+    const [event] = await withTenant(k.tenantId, (tx) => tx.select().from(auditEvents)
+      .where(and(eq(auditEvents.action, "inventory.count.saved"), eq(auditEvents.entityId, countId))));
+    expect(event).toMatchObject({ actorUserId: k.userId, metadata: { recorded: 1, recordedItemIds: [k.flour] } });
+  });
+
   it("answers a malformed request with a 400, not a crash, and stores nothing", async () => {
     const k = await seedKitchen();
     const countId = await openCount(k);

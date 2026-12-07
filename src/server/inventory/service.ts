@@ -795,6 +795,8 @@ export async function openCount(
     tenantId: string; branchId: string; locationId: string;
     startedByUserId?: string | null; lines?: CountEntry[];
   },
+  /** Audits figures sent with the opening request, as any other save to the sheet is. */
+  audit?: AuditActorInput,
 ): Promise<StockCount & { resumed: boolean }> {
   const [loc] = await tx.select().from(storageLocations)
     .where(eq(storageLocations.id, a.locationId)).limit(1);
@@ -814,11 +816,11 @@ export async function openCount(
     const [open] = await tx.select().from(stockCounts)
       .where(and(eq(stockCounts.locationId, a.locationId), eq(stockCounts.status, "open"))).limit(1);
     if (!open) throw new InventoryConfigError("could not resolve the open count for this location");
-    await addCountLines(tx, a.tenantId, open.id, a.lines ?? []);
+    await addCountLines(tx, a.tenantId, open.id, a.lines ?? [], audit);
     return { ...open, resumed: true };
   }
   await snapshotLines(tx, created, "active");
-  await addCountLines(tx, a.tenantId, created.id, a.lines ?? []);
+  await addCountLines(tx, a.tenantId, created.id, a.lines ?? [], audit);
   return { ...created, resumed: false };
 }
 

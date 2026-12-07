@@ -124,7 +124,7 @@ screen and applies to `adjustStock` as well.
 
 | Action | When |
 |---|---|
-| `inventory.count.saved` | lines were recorded, cleared, recounted or acknowledged (not for a save that changed nothing) |
+| `inventory.count.saved` | lines were recorded, cleared, recounted or acknowledged, including figures sent with `POST /api/inventory/counts` itself (not for a save that changed nothing) |
 | `inventory.count.items_added` | new items were added to an open count |
 | `inventory.count.commit` | the count was completed |
 | `inventory.count.cancelled` | the count was cancelled |

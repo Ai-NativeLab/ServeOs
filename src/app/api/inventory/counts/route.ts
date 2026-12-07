@@ -4,6 +4,7 @@ import { withTenant } from "@/db/with-tenant";
 import { isUuid } from "@/lib/uuid";
 import { listCounts } from "@/server/inventory/read";
 import { openCount } from "@/server/inventory/service";
+import { webFingerprint } from "@/server/audit/fingerprint";
 import type { StockCount } from "@/server/inventory/schema";
 import { badRequest, countErrorResponse, parseCountLines, readBody } from "./http";
 
@@ -41,7 +42,7 @@ export async function POST(req: NextRequest) {
   try {
     const count = await withTenant(ctx.tenantId, (tx) => openCount(tx, {
       tenantId: ctx.tenantId, branchId, locationId, startedByUserId: ctx.user.id, lines,
-    }));
+    }, { actorUserId: ctx.user.id, fingerprint: webFingerprint(req) }));
     return NextResponse.json(count, { status: count.resumed ? 200 : 201 });
   } catch (e) {
     return countErrorResponse(e);
