@@ -293,6 +293,12 @@ export const ar: ArabicMessages = {
   "status.delivered": "تم التوصيل",
   "status.returning": "جارٍ الإرجاع",
   "status.returned": "تم الإرجاع",
+  "order.courier": "شركة الشحن",
+  "order.trackingNumber": "رقم التتبع",
+  "order.trackParcel": "تتبّع شحنتك",
+  "courier.bosta": "بوسطة",
+  "courier.jnt": "جي آند تي إكسبريس",
+  "courier.fake": "شركة شحن تجريبية",
 
   "paymentMethod.cash": "نقداً",
   "paymentMethod.instapay": "إنستاباي",

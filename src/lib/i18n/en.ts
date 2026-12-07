@@ -266,6 +266,12 @@ export const en = {
   "status.delivered": "Delivered",
   "status.returning": "Being returned",
   "status.returned": "Returned",
+  "order.courier": "Courier",
+  "order.trackingNumber": "Tracking number",
+  "order.trackParcel": "Track your parcel",
+  "courier.bosta": "Bosta",
+  "courier.jnt": "J&T Express",
+  "courier.fake": "Test courier",
 
   "paymentMethod.cash": "Cash",
   "paymentMethod.instapay": "InstaPay",
