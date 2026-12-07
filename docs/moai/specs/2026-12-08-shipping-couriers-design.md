@@ -298,6 +298,9 @@ documentation only.
 | U11 | J&T `scanType` English strings beyond the sample | only five appear in the Egypt sample | unknown strings stay raw |
 | U12 | J&T tracking link `https://www.jtexpress-eg.com/trajectoryQuery?waybillNo=` | read from the site's JS bundle, not a documented page | used; marked unverified in code |
 | U13 | Rate limits (both couriers) | not documented | bulk send is sequential, capped at 50; poll capped per run |
+| U14 | Bosta connection test on `GET /pickup-locations` with the raw API key | api.yaml's global security names a Bearer scheme; the how-to pages send the raw key | 401/403 read as refused credentials |
+| U15 | J&T connection test | the docs have no "ping"; a trace query for an impossible waybill exercises the signature | a documented signature error (145003031/145003030) is refused credentials |
+| U16 | J&T times (`scanTime`, `time`) are Cairo wall-clock | the docs give no zone | parsed as Africa/Cairo |
 
 ## Out of scope
 

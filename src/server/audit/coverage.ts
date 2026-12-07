@@ -111,6 +111,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/branches/service.ts",
   // S1 shipping zones: create/update/delete each emit shipping.zone.*.
   "src/server/shipping/service.ts",
+  // S6 couriers: courier.connected|tested|disconnected, shipment.*.
+  "src/server/shipping/couriers/accounts.ts",
   "src/server/tenancy/settings.ts",
   "src/server/tenancy/service.ts",
   "src/server/auth/staff.ts",
@@ -464,6 +466,9 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
    * allowlist entries only. Ticketed in the round-2 plan's future list. The
    * entry is worded so nobody reads it as a clean bill of health.
    */
+  // S6 couriers. The webhook routing row is written beside (connect) or right
+  // after (disconnect) the account change that is itself audited.
+  "accounts.deleteWebhookRoute": "routing row for a courier webhook endpoint; disconnectCourier emits courier.disconnected for the same account",
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",
   // Forward references — land with later specs; the guardrail enforces they emit then.
   "forward:refund.*": "Spec 3 refunds must emit refund.* via recordAuditEvent",

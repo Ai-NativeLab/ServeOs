@@ -27,7 +27,7 @@ export type ShippingZonePatch = Partial<ShippingZoneInput>;
 /** The longest estimate a zone may promise. Past two months it is not an estimate. */
 export const MAX_ETA_DAYS = 60;
 
-async function shippingEnabled(tenantId: string): Promise<boolean> {
+export async function shippingEnabled(tenantId: string): Promise<boolean> {
   const tenant = await getTenantById(tenantId);
   return Boolean(tenant) && getCapabilities(selectStorefrontTemplate(tenant!.vertical as VerticalId)).shipping;
 }
