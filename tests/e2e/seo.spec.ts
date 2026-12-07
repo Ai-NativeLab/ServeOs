@@ -67,7 +67,8 @@ test("a product URL previews with its image and price", async ({ page }) => {
   expect(await meta(page, "name", "twitter:card")).toBe("summary_large_image");
   expect(await page.locator('link[rel="canonical"]').getAttribute("href")).toBe(`${STORE}/p/shish-tawook?lang=en`);
   expect(await page.locator('link[rel="alternate"][hreflang="ar"]').getAttribute("href")).toBe(`${STORE}/p/shish-tawook?lang=ar`);
-  expect(await page.locator('link[rel="alternate"][hreflang="x-default"]').getAttribute("href")).toBe(`${STORE}/p/shish-tawook`);
+  // x-default is the store language's (English here) canonical URL, never the bare entry URL.
+  expect(await page.locator('link[rel="alternate"][hreflang="x-default"]').getAttribute("href")).toBe(`${STORE}/p/shish-tawook?lang=en`);
 
   const ld = await page.locator('script[type="application/ld+json"]').allTextContents();
   const product = ld.map((t) => JSON.parse(t)).find((d) => d["@type"] === "Product");
@@ -89,16 +90,21 @@ test("the Arabic variant is reachable without a cookie and canonicalises to itse
   await context.close();
 });
 
-test("the sitemap lists every published product, and only published ones", async ({ page }) => {
+test("the sitemap lists every published product, and only published ones, as canonical URLs", async ({ page }) => {
   const res = await page.goto(`${STORE}/sitemap.xml`);
   const xml = (await res?.text()) ?? "";
-  expect(xml).toContain(`<loc>${STORE}/p/shish-tawook</loc>`);
-  expect(xml).toContain(`<loc>${STORE}/p/kfta</loc>`);
-  expect(xml).toContain(`<loc>${STORE}/c/grills</loc>`);
+  // Exactly the canonical URLs: each page once per language.
+  for (const lang of ["ar", "en"]) {
+    expect(xml).toContain(`<loc>${STORE}/p/shish-tawook?lang=${lang}</loc>`);
+    expect(xml).toContain(`<loc>${STORE}/p/kfta?lang=${lang}</loc>`);
+    expect(xml).toContain(`<loc>${STORE}/c/grills?lang=${lang}</loc>`);
+  }
+  expect(xml).not.toContain(`<loc>${STORE}/p/shish-tawook</loc>`);
   expect(xml).not.toContain("draft-dish");
   expect(xml).toContain(`hreflang="ar" href="${STORE}/p/shish-tawook?lang=ar"`);
-  const published = (await listProducts(tenantId)).filter((p) => p.isPublished);
-  expect((xml.match(/<loc>[^<]*\/p\//g) ?? []).length).toBe(published.length);
+  expect(xml).toContain(`hreflang="x-default" href="${STORE}/p/shish-tawook?lang=en"`);
+  const published = (await listProducts(tenantId)).filter((p) => p.isPublished && !p.requiresPrescription);
+  expect((xml.match(/<loc>[^<]*\/p\//g) ?? []).length).toBe(published.length * 2);
 
   const robots = await (await page.goto(`${STORE}/robots.txt`))?.text();
   expect(robots).toContain("Disallow: /checkout");
@@ -107,14 +113,20 @@ test("the sitemap lists every published product, and only published ones", async
 
 test("old links land on the product's current URL", async ({ page }) => {
   const [tawook] = (await listProducts(tenantId)).filter((p) => p.nameEn === "Shish Tawook");
-  const legacy = await page.goto(`${STORE}/?product=${tawook.id}`);
-  expect(page.url()).toBe(`${STORE}/p/shish-tawook`);
-  expect(legacy?.request().redirectedFrom()?.url()).toBe(`${STORE}/?product=${tawook.id}`);
+  const legacy = await page.goto(`${STORE}/?product=${tawook.id}&lang=ar&utm_source=wa&junk=1`);
+  // The language and campaign parameters survive; anything else is dropped.
+  expect(page.url()).toBe(`${STORE}/p/shish-tawook?lang=ar&utm_source=wa`);
+  expect(legacy?.request().redirectedFrom()?.url()).toBe(`${STORE}/?product=${tawook.id}&lang=ar&utm_source=wa&junk=1`);
+
+  // An unpublished product's id does not reveal its slug.
+  const [draft] = (await listProducts(tenantId)).filter((p) => p.nameEn === "Draft Dish");
+  await page.goto(`${STORE}/?product=${draft.id}`);
+  expect(page.url()).toBe(`${STORE}/?product=${draft.id}`);
 
   await setCatalogSlug(tenantId, "product", tawook.id, "chicken-tawook");
   try {
-    await page.goto(`${STORE}/p/shish-tawook`);
-    expect(page.url()).toBe(`${STORE}/p/chicken-tawook`);
+    await page.goto(`${STORE}/p/shish-tawook?lang=en`);
+    expect(page.url()).toBe(`${STORE}/p/chicken-tawook?lang=en`);
   } finally {
     await setCatalogSlug(tenantId, "product", tawook.id, "shish-tawook");
   }

@@ -3,11 +3,11 @@ import { notFound, permanentRedirect } from "next/navigation";
 import { buildItemMetadata } from "@/server/seo/metadata";
 import { breadcrumbJsonLd } from "@/lib/seo/json-ld";
 import { loadCategoryPage } from "@/server/seo/pages";
-import { categoryPath } from "@/lib/seo/urls";
+import { categoryPath, redirectSearch } from "@/lib/seo/urls";
 import { renderStorefront } from "@/app/_components/storefront/render-storefront";
 import { storefrontRequest } from "@/app/_components/storefront/storefront-request";
 
-type Props = { params: Promise<{ slug: string }>; searchParams: Promise<{ branch?: string }> };
+type Props = { params: Promise<{ slug: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const req = await storefrontRequest();
@@ -16,7 +16,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   if (page.status !== "ok") return {};
   const { category: c, products } = page.item;
   return buildItemMetadata({
-    kind: "category", locale: req.locale, origin: req.origin, path: categoryPath(c.slug),
+    kind: "category", locale: req.locale, defaultLocale: req.defaultLocale, origin: req.origin, path: categoryPath(c.slug),
     storeName: req.tenant.name, storeLogo: req.tenant.logoUrl,
     name: { en: c.nameEn, ar: c.nameAr }, description: { en: c.descriptionEn, ar: c.descriptionAr },
     seoTitle: { en: c.seoTitleEn, ar: c.seoTitleAr }, seoDescription: { en: c.seoDescriptionEn, ar: c.seoDescriptionAr },
@@ -29,10 +29,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function CategoryPage({ params, searchParams }: Props) {
   const req = await storefrontRequest();
   if (!req) notFound();
-  const [{ slug }, { branch }] = await Promise.all([params, searchParams]);
+  const [{ slug }, query] = await Promise.all([params, searchParams]);
+  const branch = typeof query.branch === "string" ? query.branch : undefined;
   const page = await loadCategoryPage(req.tenant.id, slug);
   if (page.status === "redirect") {
-    permanentRedirect(`${categoryPath(page.slug)}${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`);
+    // The language, branch and campaign parameters survive the move.
+    permanentRedirect(`${categoryPath(page.slug)}${redirectSearch(query)}`);
   }
   if (page.status === "missing") notFound();
   const { category } = page.item;

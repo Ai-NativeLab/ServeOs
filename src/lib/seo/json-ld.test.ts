@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { serializeJsonLd, productJsonLd, businessJsonLd, breadcrumbJsonLd } from "./json-ld";
+import { serializeJsonLd, productJsonLd, productOfferData, businessJsonLd, breadcrumbJsonLd } from "./json-ld";
 
 describe("serializeJsonLd", () => {
   it("cannot be broken out of by tenant text", () => {
@@ -57,5 +57,18 @@ describe("breadcrumbJsonLd", () => {
         { "@type": "ListItem", position: 2, name: "Pizza", item: "https://s/c/pizza" },
       ],
     });
+  });
+});
+
+describe("productOfferData", () => {
+  const p = {
+    name: "Amoxicillin", description: null, url: "https://s.x/p/amox", image: null,
+    price: 60, currency: "EGP", inStock: true, brand: null, sku: null, storeName: "Pharma",
+  };
+  it("gives an ordinary product its Product / Offer data", () => {
+    expect(productOfferData({ ...p, requiresPrescription: false })).toEqual(productJsonLd(p));
+  });
+  it("gives a prescription-only medicine none", () => {
+    expect(productOfferData({ ...p, requiresPrescription: true })).toBeNull();
   });
 });

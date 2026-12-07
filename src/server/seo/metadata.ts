@@ -35,6 +35,8 @@ export function socialImage(candidates: (string | null | undefined)[], storageUr
 export type ItemSeoInput = {
   kind: "product" | "category";
   locale: Locale;
+  /** The store's default language: `x-default` points at its canonical URL. */
+  defaultLocale: Locale;
   origin: string;
   path: string;
   storeName: string;
@@ -58,7 +60,7 @@ export function buildItemMetadata(i: ItemSeoInput): Metadata {
     SEO_DESCRIPTION_MAX,
   );
   const image = socialImage([i.image, i.storeLogo], i.storageUrl ?? process.env.SUPABASE_URL);
-  const { canonical, languages } = languageAlternates(i.origin, i.path, i.locale);
+  const { canonical, languages } = languageAlternates(i.origin, i.path, i.locale, i.defaultLocale);
   return {
     title,
     description,
@@ -82,6 +84,6 @@ export function buildItemMetadata(i: ItemSeoInput): Metadata {
 }
 
 /** The store home: the layout's metadata plus its canonical and language alternates. */
-export function buildHomeAlternates(origin: string, locale: Locale): Metadata {
-  return { alternates: languageAlternates(origin, "/", locale) };
+export function buildHomeAlternates(origin: string, locale: Locale, defaultLocale: Locale): Metadata {
+  return { alternates: languageAlternates(origin, "/", locale, defaultLocale) };
 }

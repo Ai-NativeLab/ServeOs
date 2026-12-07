@@ -50,6 +50,18 @@ export function productJsonLd(p: {
   };
 }
 
+/**
+ * A product page's Product / Offer data, or none for a prescription-only
+ * medicine: those are not advertised (no rich result, no offer, no price in
+ * link previews), and they are left out of the sitemap as well (S11).
+ */
+export function productOfferData(p: Parameters<typeof productJsonLd>[0] & { requiresPrescription: boolean }): JsonLd | null {
+  if (p.requiresPrescription) return null;
+  const { requiresPrescription: _rx, ...rest } = p;
+  void _rx;
+  return productJsonLd(rest);
+}
+
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 export function businessJsonLd(b: {

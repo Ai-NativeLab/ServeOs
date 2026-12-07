@@ -4,6 +4,9 @@ import { tenants } from "@/server/tenancy/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
 import { createCategory, createProduct, updateProduct, updateCategory } from "@/server/catalog/service";
+import { eq } from "drizzle-orm";
+import { withTenant } from "@/db/with-tenant";
+import { products } from "@/server/catalog/schema";
 import { buildStoreSitemap, robotsFor } from "./sitemap";
 
 async function store(slug: string) {
@@ -28,9 +31,28 @@ describe("store sitemap", () => {
     await updateCategory(t, hidden.id, { isActive: false });
     void empty;
 
-    const map = await buildStoreSitemap(t, O);
-    expect(map.map((e) => e.url)).toEqual([`${O}/`, `${O}/c/mains`, `${O}/p/pizza`, `${O}/p/pasta`]);
-    expect(map[2].alternates).toEqual({ languages: { ar: `${O}/p/pizza?lang=ar`, en: `${O}/p/pizza?lang=en` } });
+    const map = await buildStoreSitemap(t, O, "ar");
+    // Exactly the canonical URLs: each page in both languages.
+    expect(map.map((e) => e.url)).toEqual([
+      `${O}/?lang=ar`, `${O}/?lang=en`, `${O}/c/mains?lang=ar`, `${O}/c/mains?lang=en`,
+      `${O}/p/pizza?lang=ar`, `${O}/p/pizza?lang=en`, `${O}/p/pasta?lang=ar`, `${O}/p/pasta?lang=en`,
+    ]);
+    const languages = { ar: `${O}/p/pizza?lang=ar`, en: `${O}/p/pizza?lang=en`, "x-default": `${O}/p/pizza?lang=ar` };
+    expect(map[4].alternates).toEqual({ languages });
+    expect(map[5].alternates).toEqual({ languages });
+  });
+
+  it("leaves prescription-only medicines out", async () => {
+    const t = await store("sm-rx");
+    const meds = await createCategory(t, { nameEn: "Medicines", nameAr: "أدوية" });
+    const otc = await createProduct(t, { nameEn: "Paracetamol", nameAr: "باراسيتامول", basePrice: "20", categoryId: meds.id });
+    const rx = await createProduct(t, { nameEn: "Amoxicillin", nameAr: "أموكسيسيلين", basePrice: "60", categoryId: meds.id });
+    await updateProduct(t, otc.id, { isPublished: true });
+    await updateProduct(t, rx.id, { isPublished: true });
+    await withTenant(t, (tx) => tx.update(products).set({ requiresPrescription: true }).where(eq(products.id, rx.id)));
+    const urls = (await buildStoreSitemap(t, O, "en")).map((e) => e.url);
+    expect(urls).toContain(`${O}/p/paracetamol?lang=en`);
+    expect(urls.some((u) => u.includes("amoxicillin"))).toBe(false);
   });
 
   it("never lists another store's products", async () => {
@@ -39,7 +61,7 @@ describe("store sitemap", () => {
     const cat = await createCategory(a, { nameEn: "Mains", nameAr: "رئيسي" });
     const p = await createProduct(a, { nameEn: "Pizza", nameAr: "بيتزا", basePrice: "50", categoryId: cat.id });
     await updateProduct(a, p.id, { isPublished: true });
-    expect((await buildStoreSitemap(b, O)).map((e) => e.url)).toEqual([`${O}/`]);
+    expect((await buildStoreSitemap(b, O, "ar")).map((e) => e.url)).toEqual([`${O}/?lang=ar`, `${O}/?lang=en`]);
   });
 
   it("stops at the URL limit", async () => {
@@ -49,7 +71,9 @@ describe("store sitemap", () => {
       const p = await createProduct(t, { nameEn: n, nameAr: n, basePrice: "1", categoryId: cat.id });
       await updateProduct(t, p.id, { isPublished: true });
     }
-    expect(await buildStoreSitemap(t, O, 4)).toHaveLength(4);
+    // Home (2) + category (2) + two of the three products (4) = 8 URLs.
+    const capped = await buildStoreSitemap(t, O, "ar", 9);
+    expect(capped).toHaveLength(8);
   });
 });
 

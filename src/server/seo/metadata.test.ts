@@ -1,11 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { buildItemMetadata, socialImage, type ItemSeoInput } from "./metadata";
+import { buildItemMetadata, buildHomeAlternates, socialImage, type ItemSeoInput } from "./metadata";
 
 const STORAGE = "https://abc.supabase.co";
 const IMG = `${STORAGE}/storage/v1/object/public/media/t1/koshary.jpg`;
 const LOGO = `${STORAGE}/storage/v1/object/public/media/t1/logo.png`;
 const base: ItemSeoInput = {
-  kind: "product", locale: "en", origin: "https://abu.serveos.tech", path: "/p/koshary",
+  kind: "product", locale: "en", defaultLocale: "ar", origin: "https://abu.serveos.tech", path: "/p/koshary",
   storeName: "Abu Tarek", storeLogo: LOGO,
   name: { en: "Koshary", ar: "كشري" }, description: { en: "Rice, lentils and pasta", ar: "أرز وعدس ومكرونة" },
   seoTitle: { en: null, ar: null }, seoDescription: { en: null, ar: null },
@@ -21,7 +21,8 @@ describe("buildItemMetadata", () => {
       canonical: "https://abu.serveos.tech/p/koshary?lang=en",
       languages: {
         ar: "https://abu.serveos.tech/p/koshary?lang=ar", en: "https://abu.serveos.tech/p/koshary?lang=en",
-        "x-default": "https://abu.serveos.tech/p/koshary",
+        // x-default is the store language's canonical URL, never the bare entry URL.
+        "x-default": "https://abu.serveos.tech/p/koshary?lang=ar",
       },
     });
     expect(m.openGraph).toMatchObject({ title: "Koshary · Abu Tarek", url: "https://abu.serveos.tech/p/koshary?lang=en", images: [{ url: IMG, alt: "Koshary" }], siteName: "Abu Tarek" });
@@ -51,6 +52,18 @@ describe("buildItemMetadata", () => {
   it("describes a category without a price", () => {
     const m = buildItemMetadata({ ...base, kind: "category", path: "/c/mains", name: { en: "Mains", ar: null }, description: { en: null, ar: null }, price: undefined });
     expect(m.description).toBe("Mains at Abu Tarek");
+  });
+});
+
+describe("buildHomeAlternates", () => {
+  it("canonicalises the home page to its rendered language with the same scheme", () => {
+    expect(buildHomeAlternates("https://abu.serveos.tech", "ar", "en").alternates).toEqual({
+      canonical: "https://abu.serveos.tech/?lang=ar",
+      languages: {
+        ar: "https://abu.serveos.tech/?lang=ar", en: "https://abu.serveos.tech/?lang=en",
+        "x-default": "https://abu.serveos.tech/?lang=en",
+      },
+    });
   });
 });
 

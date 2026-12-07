@@ -10,5 +10,5 @@ import { buildStoreSitemap } from "@/server/seo/sitemap";
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const req = await storefrontRequest();
   if (!req) return [];
-  return buildStoreSitemap(req.tenant.id, req.origin);
+  return buildStoreSitemap(req.tenant.id, req.origin, req.defaultLocale);
 }
