@@ -39,11 +39,12 @@ export function ProductGallery({ images, alt }: { images: string[]; alt: string 
 
   function go(next: number) {
     const track = trackRef.current;
-    const slide = track?.children[next] as HTMLElement | undefined;
-    if (!track || !slide) return;
+    if (!track) return;
     setIndex(next);
     // Scroll the track only — scrollIntoView would also scroll the sheet.
-    track.scrollTo({ left: slide.offsetLeft - track.offsetLeft, behavior: "smooth" });
+    // Every slide is one track wide; a right-to-left track scrolls negative.
+    const left = next * track.clientWidth * (dir === "rtl" ? -1 : 1);
+    track.scrollTo({ left, behavior: "smooth" });
   }
 
   function onScroll() {

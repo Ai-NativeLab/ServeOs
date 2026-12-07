@@ -7,6 +7,7 @@ import { auditEvents } from "@/server/audit/schema";
 import { products, productImages } from "./schema";
 import { getProduct, updateProduct, getPublishedMenu, createProduct } from "./service";
 import {
+  normalizeImageUrl,
   listProductImages, addProductImage, removeProductImage, reorderProductImages, setPrimaryProductImage,
   MAX_PRODUCT_IMAGES, ProductImageError,
 } from "./images";
@@ -69,7 +70,15 @@ describe("product images", () => {
     await expect(reorderProductImages(tenantId, p.id, [a.id, a.id])).rejects.toBeInstanceOf(ProductImageError);
   });
 
-  it("caps images per product and accepts http(s) URLs only", async () => {
+  it("accepts http(s) URLs and our own root-relative paths, nothing else", () => {
+    expect(normalizeImageUrl("https://cdn.example.com/a.jpg")).toBe("https://cdn.example.com/a.jpg");
+    expect(normalizeImageUrl("/marketing/demo/chips.jpg")).toBe("/marketing/demo/chips.jpg");
+    for (const bad of ["//evil.example/a.jpg", "/\\evil.example", "javascript:alert(1)", "data:image/png;base64,AA", "relative.jpg", "/a b.jpg"]) {
+      expect(normalizeImageUrl(bad), bad).toBeNull();
+    }
+  });
+
+  it("caps images per product and refuses script and data URLs", async () => {
     const { tenantId, category } = await seedCatalogTenant();
     const p = await seedProduct(tenantId, category.id);
     await expect(addProductImage(tenantId, p.id, "javascript:alert(1)")).rejects.toBeInstanceOf(ProductImageError);

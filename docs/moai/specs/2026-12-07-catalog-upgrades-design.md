@@ -34,8 +34,9 @@ approved review shows on the product.
 - Upload reuses `/api/media-upload` unchanged: type `product`, JPG/PNG/WebP/GIF,
   5 MB, public bucket `media`, path `<tenant>/product/<uuid>.<ext>`. Product
   images are public product media, unlike payment receipts (private bucket,
-  signed reads). The service accepts `http(s)` URLs only (same rule as the
-  existing single-image field, which also allows a pasted URL).
+  signed reads). The service accepts `http(s)` URLs (the existing field also
+  allows a pasted URL) and root-relative paths on our own site (the demo seed's
+  committed photos); `javascript:`, `data:` and `//host` are refused.
 - Service (`src/server/catalog/images.ts`): `listProductImages`,
   `addProductImage`, `removeProductImage`, `reorderProductImages` (full
   ordered id list, must be a permutation), `setPrimaryProductImage`. Each
@@ -175,8 +176,8 @@ approved review shows on the product.
   whitespace collapsed before storing; React escapes on render.
 - **Rate-limited** through the customer rate ledger (kind `review`): 20 per
   client address per hour, 30 per order per day.
-- **Moderation:** every review starts `pending`. `/dashboard/reviews`
-  (menu:manage) lists by status; approve, hide, reply. Each action audited
+- **Moderation:** every review starts `pending`. `/dashboard/menu/reviews`
+  (menu:manage, linked from the catalog tools row) lists by status; approve, hide, reply. Each action audited
   (`review.approved`, `review.hidden`, `review.replied`; submission is
   `review.submitted` with actor `customer`).
 - **Average and count:** computed from approved reviews only;
@@ -235,9 +236,14 @@ or `docs/references/environments.md` on the base branch. We still follow the
 safe shape: the only change to an existing table is one nullable column with
 no default on `products` (catalogue-only lock, no rewrite); no index is built
 on an existing table; the image backfill is an `INSERT … SELECT` into a new
-table. RLS blocks are hand-appended per `drizzle/0019_*`.
+table. New tables' foreign keys to `orders`, `order_items` and `products` take
+a brief SHARE ROW EXCLUSIVE lock on the referenced table while the (empty) new
+table is validated — momentary, no scan of the large table. RLS blocks are
+hand-appended per `drizzle/0019_*`.
 
 ## Out of scope
+Retention of closed back-in-stock requests (they hold the shopper's address;
+a purge beside `purgeCustomerSecurityData` is a follow-up);
 
 Storage clean-up of removed images; image upload in bulk; variant-level stock
 alerts; review photos; review voting; editing a submitted review; exporting

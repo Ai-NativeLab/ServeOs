@@ -19,6 +19,17 @@ import { ProductNotFoundError } from "./errors";
 
 export const MAX_PRODUCT_IMAGES = 8;
 
+/**
+ * An http(s) URL, or a root-relative path on our own site (the demo seed's
+ * committed photos live at `/marketing/demo/…`). Anything else — javascript:,
+ * data:, protocol-relative `//host`, backslash tricks — is refused.
+ */
+export function normalizeImageUrl(raw: string): string | null {
+  const v = raw.trim();
+  if (/^\/(?![\/\\])[^\s\\]*$/.test(v)) return v;
+  return sanitizeHttpUrl(v);
+}
+
 export class ProductImageError extends DomainError {
   readonly code = "product_image_invalid";
   constructor(readonly reason: "bad_url" | "too_many" | "not_found" | "bad_order") {
@@ -71,7 +82,7 @@ export async function listProductImages(tenantId: string, productId: string): Pr
 
 /** Appends an image; the first image a product gets becomes its primary. */
 export async function addProductImage(tenantId: string, productId: string, rawUrl: string, audit?: AuditActorInput): Promise<ProductImage> {
-  const url = sanitizeHttpUrl(rawUrl);
+  const url = normalizeImageUrl(rawUrl);
   if (!url) throw new ProductImageError("bad_url");
   return withTenant(tenantId, async (tx) => {
     await requireProduct(tx, tenantId, productId);
@@ -146,7 +157,7 @@ export async function applyPrimaryImageUrl(tx: Tx, tenantId: string, productId: 
     await writeOrder(tx, productId, current.slice(1));
     return;
   }
-  const url = sanitizeHttpUrl(rawUrl);
+  const url = normalizeImageUrl(rawUrl);
   if (!url) throw new ProductImageError("bad_url");
   const existing = current.find((i) => i.url === url);
   if (existing) {

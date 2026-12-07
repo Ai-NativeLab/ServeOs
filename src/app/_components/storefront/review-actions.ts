@@ -1,5 +1,4 @@
 "use server";
-import { revalidatePath } from "next/cache";
 import { getI18n } from "@/lib/i18n/server";
 import type { MessageKey } from "@/lib/i18n";
 import { listApprovedReviews, submitReview, type StorefrontReview } from "@/server/reviews/service";
@@ -38,6 +37,7 @@ export async function submitReviewAction(
     body: String(formData.get("body") ?? ""),
   }, await storefrontOrigin());
   if (!res.ok) return { error: t(ERRORS[res.code]) };
-  revalidatePath(`/order/${token}`);
+  // No revalidatePath: re-rendering the page would swap this form for the
+  // "you rated this" line before the buyer reads the thank-you. A reload shows it.
   return { ok: true };
 }
