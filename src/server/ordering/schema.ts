@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum, index } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
@@ -150,7 +150,10 @@ export const orderStatusEvents = pgTable("order_status_events", {
   changedByUserId: uuid("changed_by_user_id"),
   reason: text("reason"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  // An order's events, for the number's history at this store (G6 review fix).
+  index("order_status_events_order").on(t.orderId),
+]);
 
 export type Order = typeof orders.$inferSelect;
 export type NewOrder = typeof orders.$inferInsert;

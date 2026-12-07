@@ -1,6 +1,6 @@
-import { and, ne, sql, type SQL } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
-import { phoneKey } from "@/lib/phone";
+import { and, inArray, ne, sql, type SQL } from "drizzle-orm";
+import { withTenant, type Tx } from "@/db/with-tenant";
+import { phoneKey, phoneKeySpellings } from "@/lib/phone";
 import { orders, type OrderStatus } from "@/server/ordering/schema";
 
 /**
@@ -66,17 +66,17 @@ export function historyBand(completed: number, refused: number): HistoryBand {
   return "poor";
 }
 
-export async function customerHistory(
-  tenantId: string, phone: string, opts: { excludeOrderId?: string } = {},
-): Promise<CustomerHistory> {
-  const key = phoneKey(phone);
-  const counts = { placed: 0, completed: 0, refused: 0, cancelled: 0, open: 0 };
-  if (!key) return { ...counts, band: "new" };
-  const rows = await withTenant(tenantId, (tx) => tx.select({
+/**
+ * The history rows, as a query (so its plan can be checked): orders served by
+ * `orders_tenant_phone_placed` through the number's spellings (with
+ * `customer_phone_key() = key` as the exact check), the refusal subquery by
+ * `order_status_events_order` (review fix).
+ */
+export function customerHistoryQuery(tx: Tx, key: string, excludeOrderId?: string) {
+  return tx.select({
     status: orders.status,
     // Qualified by hand: inside a one-table select Drizzle renders a column
     // unqualified, which the subquery would resolve to its own `e.id`.
-    // Served by order_status_events_order (review fix).
     refusedByShopper: sql<boolean>`(exists (
       select 1 from order_status_events e
       where e.order_id = "orders"."id" and e.to_status = 'cancelled'
@@ -84,10 +84,20 @@ export async function customerHistory(
         and e.reason in (${sql.join(SHOPPER_REFUSAL_REASONS.map((r) => sql`${r}`), sql`, `)})
     ) or ${courierReturnedSql(sql`"orders"."id"`)})`,
   }).from(orders).where(and(
+    inArray(orders.customerPhone, phoneKeySpellings(key)),
     sql`customer_phone_key(${orders.customerPhone}) = ${key}`,
     ne(orders.channel, "pos"),
-    opts.excludeOrderId ? ne(orders.id, opts.excludeOrderId) : undefined,
-  )));
+    excludeOrderId ? ne(orders.id, excludeOrderId) : undefined,
+  ));
+}
+
+export async function customerHistory(
+  tenantId: string, phone: string, opts: { excludeOrderId?: string } = {},
+): Promise<CustomerHistory> {
+  const key = phoneKey(phone);
+  const counts = { placed: 0, completed: 0, refused: 0, cancelled: 0, open: 0 };
+  if (!key) return { ...counts, band: "new" };
+  const rows = await withTenant(tenantId, (tx) => customerHistoryQuery(tx, key, opts.excludeOrderId));
   for (const r of rows) {
     counts.placed++;
     const outcome = classifyOrderOutcome(r);

@@ -103,6 +103,23 @@ export function phoneKey(raw: string | null | undefined): string {
 }
 
 /**
+ * Every way an order can store a number whose key is `key` (`normalizePhone`
+ * output: digits with an optional "+"): nationally with its trunk zero, with
+ * its country code as "+…", "00…" or a bare WhatsApp id. For an Egyptian or a
+ * Saudi mobile the country code is known; any other key already carries its
+ * own. Lets a query find a number's orders with plain text equality on the
+ * stored column, which an index can serve where `customer_phone_key()` cannot
+ * (under row-level security a non-LEAKPROOF function never becomes an index
+ * condition). Callers keep `customer_phone_key() = key` as the exact check.
+ */
+export function phoneKeySpellings(key: string): string[] {
+  if (!key) return [];
+  const cc = /^1[0125]\d{8}$/.test(key) ? "20" : /^5\d{8}$/.test(key) ? "966" : "";
+  const international = cc ? `${cc}${key}` : key;
+  return [...new Set([`0${key}`, key, `+${international}`, `00${international}`, international])];
+}
+
+/**
  * The number as WhatsApp addresses it: country code + national number, digits
  * only ("201012345678"). The country is the store's, used when the number was
  * typed nationally. Empty when there is no usable number.

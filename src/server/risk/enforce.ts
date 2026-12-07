@@ -1,6 +1,6 @@
-import { and, count, gt, notInArray, sql } from "drizzle-orm";
+import { and, count, gt, inArray, notInArray, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
-import { phoneKey } from "@/lib/phone";
+import { phoneKey, phoneKeySpellings } from "@/lib/phone";
 import { localDateKey } from "@/server/branches/slots";
 import { orders } from "@/server/ordering/schema";
 import type { Locale } from "@/lib/i18n";
@@ -130,6 +130,27 @@ export function botCheckVerdict(storefront: StorefrontContext, minSeconds: numbe
 }
 
 /**
+ * The daily limit's count, as a query (so its plan can be checked): served by
+ * `orders_tenant_phone_placed` on (tenant, customer_phone, placed_at) — the
+ * tenant from the row-level policy, the number by its spellings, the two-day
+ * prefilter as a range (review fix). `customer_phone_key() = key` stays as the
+ * exact check; it cannot be the index condition itself under row-level
+ * security (the function is not LEAKPROOF).
+ */
+export function dailyLimitCountQuery(tx: Tx, input: { key: string; timeZone: string; now: Date }) {
+  const day = localDateKey(input.now, input.timeZone);
+  return tx.select({ n: count() }).from(orders).where(and(
+    // Index-friendly prefilter: no store-local day spans more than this.
+    gt(orders.placedAt, new Date(input.now.getTime() - 2 * 24 * 60 * 60 * 1000)),
+    sql`(${orders.placedAt} AT TIME ZONE ${input.timeZone})::date = ${day}::date`,
+    inArray(orders.customerPhone, phoneKeySpellings(input.key)),
+    sql`customer_phone_key(${orders.customerPhone}) = ${input.key}`,
+    notInArray(orders.status, ["cancelled", "rejected"]),
+    notInArray(orders.channel, ["pos"]),
+  ));
+}
+
+/**
  * The per-phone daily limit (spec §4). Runs on `placeOrder`'s transaction
  * AFTER its per-tenant advisory lock, which already serialises every order
  * insert of the store — so the count and the insert are one atomic step and
@@ -144,15 +165,7 @@ export async function assertUnderDailyLimit(
 ): Promise<void> {
   const key = phoneKey(input.phone);
   if (!key) return;
-  const day = localDateKey(input.now, input.timeZone);
-  const [row] = await tx.select({ n: count() }).from(orders).where(and(
-    // Index-friendly prefilter: no store-local day spans more than this.
-    gt(orders.placedAt, new Date(input.now.getTime() - 2 * 24 * 60 * 60 * 1000)),
-    sql`(${orders.placedAt} AT TIME ZONE ${input.timeZone})::date = ${day}::date`,
-    sql`customer_phone_key(${orders.customerPhone}) = ${key}`,
-    notInArray(orders.status, ["cancelled", "rejected"]),
-    notInArray(orders.channel, ["pos"]),
-  ));
+  const [row] = await dailyLimitCountQuery(tx, { key, timeZone: input.timeZone, now: input.now });
   if ((row?.n ?? 0) >= input.limit) throw new PhoneOrderLimitError(input.limit);
 }
 
