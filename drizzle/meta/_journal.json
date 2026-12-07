@@ -470,6 +470,20 @@
       "when": 1796657569729,
       "tag": "0066_hesitant_chat",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796658965443,
+      "tag": "0067_closed_celestials",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796658965956,
+      "tag": "0068_clumsy_colleen_wing",
+      "breakpoints": true
     }
   ]
 }

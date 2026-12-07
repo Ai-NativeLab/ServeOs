@@ -1,3 +1,4 @@
+import { NO_INDEX } from "@/app/_components/no-index";
 import { requireDashboardUser } from "@/server/auth/dashboard-context";
 import { pendingOrderCount } from "@/server/ordering/service";
 import { unreadNotificationCount } from "@/server/notifications/service";
@@ -6,6 +7,9 @@ import { dashboardNavItems } from "@/components/dashboard/nav-items";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Topbar } from "@/components/dashboard/Topbar";
 import { Toaster } from "@/components/ui/sonner";
+
+// G2: the merchant dashboard is never a search result.
+export const metadata = NO_INDEX;
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   // The shell lets blocked statuses through so it can render the lockout

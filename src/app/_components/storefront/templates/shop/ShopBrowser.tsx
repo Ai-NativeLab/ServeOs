@@ -24,12 +24,15 @@ import { CartAnnouncer, quantityAnnouncement } from "@/app/_components/storefron
 import { RetailProductSheet } from "./RetailProductSheet";
 import { filterCatalog } from "./shop-search";
 import { useI18n } from "@/lib/i18n/client";
+import { useProductUrl } from "@/app/_components/storefront/use-product-url";
 import { useViewContent } from "@/app/_components/storefront/use-view-content";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, initialProductId = null,
 }: {
+  /** G2: the product whose sheet is open on arrival (`/p/<slug>`). */
+  initialProductId?: string | null;
   menu: PublishedMenu;
   branchId: string | null;
   slug: string;
@@ -41,8 +44,11 @@ export function ShopBrowser({
   const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(null);
+  const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(
+    () => (initialProductId ? menu.categories.flatMap((c) => c.products).find((p) => p.id === initialProductId) ?? null : null),
+  );
   useViewContent(activeProduct);
+  useProductUrl(activeProduct);
   const [branchPickFor, setBranchPickFor] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [query, setQuery] = useState("");

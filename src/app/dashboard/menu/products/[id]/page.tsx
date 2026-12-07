@@ -18,6 +18,7 @@ import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton"
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SeoCard } from "../../SeoCard";
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -98,6 +99,8 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           <div><SubmitButton>Save changes</SubmitButton></div>
         </form>
       </Card>
+
+      <SeoCard kind="product" id={id} slug={product.slug} text={product} />
 
       {caps.modifiers && (
         <>

@@ -77,7 +77,15 @@ export async function proxy(req: NextRequest) {
   let rememberLocale: Locale | null = null;
   if (cls.surface === "storefront") {
     const cookie = req.cookies.get(STOREFRONT_LOCALE_COOKIE)?.value;
-    if (isLocale(cookie)) {
+    // G2: `?lang=ar|en` is how a crawler (which keeps no cookie) reaches each
+    // language — the hreflang alternates point at it. It wins for THIS
+    // request; it becomes the shopper's language only when they have none
+    // yet, so a shared link never overrides a choice already made.
+    const requested = req.nextUrl.searchParams.get("lang");
+    if (isLocale(requested)) {
+      requestHeaders.set("x-locale", requested);
+      if (!isLocale(cookie) && rendersAPage(req.nextUrl.pathname)) rememberLocale = requested;
+    } else if (isLocale(cookie)) {
       requestHeaders.set("x-locale", cookie);
     } else if (rendersAPage(req.nextUrl.pathname)) {
       const storeDefault = await storeDefaultLocale(cls.slug);

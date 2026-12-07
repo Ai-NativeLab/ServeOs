@@ -33,7 +33,15 @@ export function LanguageSwitch({ className = "" }: { className?: string }) {
       aria-label={t("lang.switchAria")}
       onClick={() => {
         document.cookie = localeCookie(next, window.location.protocol === "https:");
-        window.location.reload();
+        // G2: a `?lang=` in the address (a crawler-facing alternate) would
+        // outrank the new cookie, so it is dropped rather than reloaded.
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("lang")) {
+          url.searchParams.delete("lang");
+          window.location.replace(url.toString());
+        } else {
+          window.location.reload();
+        }
       }}
       className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border bg-card/90 px-3 py-1.5 text-xs font-semibold text-ink shadow-sm backdrop-blur transition-colors hover:border-primary-ink ${className}`}
     >

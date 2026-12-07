@@ -126,6 +126,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/tracking/relay.ts",
   // The scheduled retention purge emits one tracking.data_purged summary per store.
   "src/server/tracking/retention.ts",
+  // G2 slugs: the merchant's change emits catalog.<kind>.slug_changed;
+  // allocation only reads (under a lock) on the creating transaction.
+  "src/server/seo/slugs.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
