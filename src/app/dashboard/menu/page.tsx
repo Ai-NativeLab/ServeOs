@@ -20,6 +20,7 @@ import {
 
 /** G9: catalog-wide tools, one row under the header. */
 const CATALOG_TOOLS = [
+  { href: "/dashboard/menu/bulk", label: "Bulk edit" },
   { href: "/dashboard/menu/archived", label: "Archived" },
 ];
 

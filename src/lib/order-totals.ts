@@ -69,3 +69,32 @@ export function computeCartTotals(
     discountAmount: round2(lineDiscounts + orderDiscount),
   };
 }
+
+export type PriceChange =
+  | { mode: "set"; value: number }
+  | { mode: "percent"; value: number }
+  | { mode: "amount"; value: number };
+
+/**
+ * G9 bulk edit: a product's new REGULAR price after one change. Worked in
+ * integer minor units and rounded half away from zero to 2 decimals, so
+ * 19.99 + 10% is 21.99 (21.989) and 10.50 + 5% is 11.03 (11.025). Returns the
+ * raw result — a caller decides whether it is sellable (bulk edit refuses
+ * anything under 0.01). Throws on a non-finite input.
+ */
+export function applyPriceChange(current: string | number, change: PriceChange): number {
+  const base = Number(current);
+  if (!Number.isFinite(base) || !Number.isFinite(change.value)) throw new Error("applyPriceChange: non-finite input");
+  const toCents = (n: number) => {
+    // toFixed(6) first drops binary noise (0.1 * 100 = 10.000000000000002) so
+    // a value that is exactly on a half rounds the way a person expects.
+    const x = Number(n.toFixed(6));
+    return Math.sign(x) * Math.round(Math.abs(x));
+  };
+  const cents = toCents(base * 100);
+  let next: number;
+  if (change.mode === "set") next = toCents(change.value * 100);
+  else if (change.mode === "percent") next = toCents((cents * (100 + change.value)) / 100);
+  else next = cents + toCents(change.value * 100);
+  return next / 100;
+}
