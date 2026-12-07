@@ -57,7 +57,7 @@ describe("importing the default areas", () => {
     const first = await importDefaultAreas(t.id, branch.id, { codes: ["EG-C", "EG-GZ"], deliveryFee: "30", minOrderAmount: "100", etaMinutes: 45 }, audit);
     const cairo = EGYPT_GOVERNORATES.find((g) => g.code === "EG-C")!;
     const giza = EGYPT_GOVERNORATES.find((g) => g.code === "EG-GZ")!;
-    expect(first).toEqual({ governorates: 2, areasCreated: cairo.areas.length + giza.areas.length, areasSkipped: 0 });
+    expect(first).toEqual({ governorates: 2, areasCreated: cairo.areas.length + giza.areas.length, areasSkipped: 0, areasMatched: [] });
     const areas = await listDeliveryAreas(t.id, branch.id);
     expect(areas.every((a) => a.deliveryFee === "30" && a.minOrderAmount === "100" && a.etaMinutes === 45 && a.isActive)).toBe(true);
     const govs = await listGovernorates(t.id);
@@ -67,11 +67,36 @@ describe("importing the default areas", () => {
 
     // Importing again adds nothing and re-uses the governorate.
     const again = await importDefaultAreas(t.id, branch.id, { codes: ["EG-C"], deliveryFee: "50", minOrderAmount: "0", etaMinutes: null }, audit);
-    expect(again).toEqual({ governorates: 1, areasCreated: 0, areasSkipped: cairo.areas.length });
+    expect(again).toEqual({ governorates: 1, areasCreated: 0, areasSkipped: cairo.areas.length, areasMatched: [] });
     expect(await listGovernorates(t.id)).toHaveLength(2);
 
     const rows = await withTenant(t.id, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.tenantId, t.id)));
     expect(rows.filter((r) => r.action === "branch.delivery_areas.imported")).toHaveLength(2);
+  });
+
+  it("attaches an existing ungrouped area of the same name to the governorate instead of adding a second one", async () => {
+    const { t, branch } = await setup("gov-match");
+    const own = await createDeliveryArea(t.id, branch.id, { nameEn: "  maadi ", nameAr: "المعادي", deliveryFee: "20", minOrderAmount: "75", etaMinutes: 25 }, audit);
+    const cairo = EGYPT_GOVERNORATES.find((g) => g.code === "EG-C")!;
+
+    const result = await importDefaultAreas(t.id, branch.id, { codes: ["EG-C"], deliveryFee: "30", minOrderAmount: "100", etaMinutes: 45 }, audit);
+
+    expect(result).toEqual({ governorates: 1, areasCreated: cairo.areas.length - 1, areasSkipped: 0, areasMatched: [{ id: own.id, nameEn: "  maadi " }] });
+    const areas = await listDeliveryAreas(t.id, branch.id);
+    const maadis = areas.filter((a) => a.nameEn.trim().toLowerCase() === "maadi");
+    expect(maadis).toHaveLength(1);
+    const cairoId = (await listGovernorates(t.id))[0].id;
+    expect(maadis[0]).toMatchObject({ id: own.id, governorateId: cairoId, deliveryFee: "20", minOrderAmount: "75", etaMinutes: 25 });
+  });
+
+  it("survives two imports of the same governorate at once: one creates, the other skips", async () => {
+    const { t, branch } = await setup("gov-race");
+    const cairo = EGYPT_GOVERNORATES.find((g) => g.code === "EG-C")!;
+    const input = { codes: ["EG-C"], deliveryFee: "30", minOrderAmount: "0", etaMinutes: null };
+    const results = await Promise.all([importDefaultAreas(t.id, branch.id, input, audit), importDefaultAreas(t.id, branch.id, input, audit)]);
+    expect(results.map((r) => r.areasCreated).sort((a, b) => a - b)).toEqual([0, cairo.areas.length]);
+    expect(await listGovernorates(t.id)).toHaveLength(1);
+    expect(await listDeliveryAreas(t.id, branch.id)).toHaveLength(cairo.areas.length);
   });
 
   it("refuses a code that is not in the store's country list", async () => {
@@ -96,6 +121,14 @@ describe("existing areas", () => {
     const gov = await createGovernorate(t.id, { nameEn: "Cairo", nameAr: "القاهرة" }, audit);
     const moved = await updateDeliveryArea(t.id, area.id, { governorateId: gov.id }, audit);
     expect(moved).toMatchObject({ id: area.id, deliveryFee: "25", minOrderAmount: "150", governorateId: gov.id });
+  });
+
+  it("refuses an ETA over a day (1440 minutes) on edit, as the import does", async () => {
+    const { t, branch } = await setup("gov-eta");
+    const area = await createDeliveryArea(t.id, branch.id, { nameEn: "Z", nameAr: "ز", deliveryFee: "0", minOrderAmount: "0", etaMinutes: 30 }, audit);
+    await expect(updateDeliveryArea(t.id, area.id, { etaMinutes: 1441 }, audit)).rejects.toBeInstanceOf(DeliveryAreaInputError);
+    await expect(updateDeliveryArea(t.id, area.id, { etaMinutes: -5 }, audit)).rejects.toBeInstanceOf(DeliveryAreaInputError);
+    expect(await updateDeliveryArea(t.id, area.id, { etaMinutes: 1440 }, audit)).toMatchObject({ etaMinutes: 1440 });
   });
 
   it("cannot be put in another store's governorate", async () => {

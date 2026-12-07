@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Tx } from "@/db/with-tenant";
 import { getTenantById } from "@/server/tenancy";
 import { defaultGovernoratesFor } from "@/server/checkout-config/default-areas";
@@ -136,7 +136,18 @@ async function assertOwnGovernorate(tx: Tx, governorateId: string | null | undef
   if (!g) throw new DeliveryAreaInputError("Unknown governorate");
 }
 
+/** The longest ETA an area may promise: one day. Shared by edit, create and import. */
+export const MAX_AREA_ETA_MINUTES = 1440;
+
+function assertEta(etaMinutes: number | null | undefined): void {
+  if (etaMinutes === null || etaMinutes === undefined) return;
+  if (!Number.isInteger(etaMinutes) || etaMinutes < 0 || etaMinutes > MAX_AREA_ETA_MINUTES) {
+    throw new DeliveryAreaInputError(`ETA must be a whole number of minutes, at most ${MAX_AREA_ETA_MINUTES}`);
+  }
+}
+
 export async function createDeliveryArea(tenantId: string, branchId: string, input: CreateDeliveryAreaInput, audit?: AuditActorInput): Promise<DeliveryArea> {
+  assertEta(input.etaMinutes);
   return withTenant(tenantId, async (tx) => {
     await assertOwnGovernorate(tx, input.governorateId);
     const [row] = await tx.insert(deliveryAreas).values({ ...input, tenantId, branchId }).returning();
@@ -149,6 +160,7 @@ export async function createDeliveryArea(tenantId: string, branchId: string, inp
 }
 
 export async function updateDeliveryArea(tenantId: string, areaId: string, input: UpdateDeliveryAreaInput, audit?: AuditActorInput): Promise<DeliveryArea> {
+  assertEta(input.etaMinutes);
   return withTenant(tenantId, async (tx) => {
     await assertOwnGovernorate(tx, input.governorateId);
     const [row] = await tx.update(deliveryAreas).set(input).where(and(eq(deliveryAreas.id, areaId), eq(deliveryAreas.tenantId, tenantId))).returning();
@@ -205,22 +217,39 @@ export type ImportDefaultAreasInput = {
   etaMinutes: number | null;
 };
 
+export type ImportDefaultAreasResult = {
+  governorates: number;
+  areasCreated: number;
+  /** Already in that governorate in this branch. */
+  areasSkipped: number;
+  /** The branch's own ungrouped areas the import attached to a governorate
+   *  (same name, normalised) instead of adding a second one. */
+  areasMatched: { id: string; nameEn: string }[];
+};
+
+/** Case, surrounding and repeated spaces do not make a different area. */
+const normalizeAreaName = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+
 /**
  * Imports governorates from the built-in list (spec §3) into one branch:
  * each governorate is created once per store (matched by code), and each of
  * its areas the branch does not already have in that governorate is created
- * ACTIVE at the given fee, minimum and ETA. Existing areas are never touched.
- * One audit event for the whole import.
+ * ACTIVE at the given fee, minimum and ETA. An area the branch already has
+ * WITHOUT a governorate and with the same name (English or Arabic, normalised)
+ * is attached to the governorate instead, keeping its own fee, minimum and ETA,
+ * and reported in `areasMatched`. One audit event for the whole import.
+ *
+ * Imports of one store are serialised by a transaction-scoped advisory lock:
+ * two at once (a double submit) would otherwise both see no governorate, and
+ * the second would fail on the unique index instead of skipping.
  */
 export async function importDefaultAreas(
   tenantId: string, branchId: string, input: ImportDefaultAreasInput, audit?: AuditActorInput,
-): Promise<{ governorates: number; areasCreated: number; areasSkipped: number }> {
+): Promise<ImportDefaultAreasResult> {
   const fee = input.deliveryFee.trim() || "0";
   const min = input.minOrderAmount.trim() || "0";
   if (!AMOUNT.test(fee) || !AMOUNT.test(min)) throw new DeliveryAreaInputError("Fee and minimum must be amounts like 25 or 25.50");
-  if (input.etaMinutes !== null && (!Number.isInteger(input.etaMinutes) || input.etaMinutes < 0 || input.etaMinutes > 1440)) {
-    throw new DeliveryAreaInputError("ETA must be a whole number of minutes");
-  }
+  assertEta(input.etaMinutes);
   const codes = [...new Set(input.codes)];
   if (codes.length === 0) throw new DeliveryAreaInputError("Choose at least one governorate to import");
   const country = (await getTenantById(tenantId))?.country ?? "EG";
@@ -232,9 +261,13 @@ export async function importDefaultAreas(
   });
 
   return withTenant(tenantId, async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"delivery_areas.import:" + tenantId}))`);
     const [branch] = await tx.select({ id: branches.id }).from(branches).where(eq(branches.id, branchId)).limit(1);
     if (!branch) throw new BranchNotFoundError();
     const existingGovs = await tx.select().from(deliveryGovernorates).where(inArray(deliveryGovernorates.code, codes));
+    const ungrouped = await tx.select({ id: deliveryAreas.id, nameEn: deliveryAreas.nameEn, nameAr: deliveryAreas.nameAr }).from(deliveryAreas)
+      .where(and(eq(deliveryAreas.branchId, branchId), isNull(deliveryAreas.governorateId)));
+    const areasMatched: ImportDefaultAreasResult["areasMatched"] = [];
     let areasCreated = 0;
     let areasSkipped = 0;
     for (const g of chosen) {
@@ -246,9 +279,17 @@ export async function importDefaultAreas(
       }
       const have = await tx.select({ nameEn: deliveryAreas.nameEn }).from(deliveryAreas)
         .where(and(eq(deliveryAreas.branchId, branchId), eq(deliveryAreas.governorateId, gov.id)));
-      const haveNames = new Set(have.map((h) => h.nameEn.toLowerCase()));
+      const haveNames = new Set(have.map((h) => normalizeAreaName(h.nameEn)));
       for (const [i, area] of g.areas.entries()) {
-        if (haveNames.has(area.en.toLowerCase())) { areasSkipped++; continue; }
+        if (haveNames.has(normalizeAreaName(area.en))) { areasSkipped++; continue; }
+        const mine = ungrouped.findIndex((u) =>
+          normalizeAreaName(u.nameEn) === normalizeAreaName(area.en) || normalizeAreaName(u.nameAr) === normalizeAreaName(area.ar));
+        if (mine >= 0) {
+          const [m] = ungrouped.splice(mine, 1);
+          await tx.update(deliveryAreas).set({ governorateId: gov.id }).where(eq(deliveryAreas.id, m.id));
+          areasMatched.push({ id: m.id, nameEn: m.nameEn });
+          continue;
+        }
         await tx.insert(deliveryAreas).values({
           tenantId, branchId, governorateId: gov.id, nameEn: area.en, nameAr: area.ar,
           deliveryFee: fee, minOrderAmount: min, etaMinutes: input.etaMinutes, sortOrder: i,
@@ -258,10 +299,13 @@ export async function importDefaultAreas(
     }
     await recordAuditEvent(auditCtx(tenantId, branchId, audit), {
       action: "branch.delivery_areas.imported", entityType: "branch", entityId: branchId,
-      summary: `Imported ${areasCreated} delivery area(s) from ${chosen.length} governorate(s)`,
-      metadata: auditMeta(audit, { codes, deliveryFee: fee, minOrderAmount: min, etaMinutes: input.etaMinutes, areasCreated, areasSkipped }),
+      summary: `Imported ${areasCreated} delivery area(s) from ${chosen.length} governorate(s)${areasMatched.length ? `, attached ${areasMatched.length} existing` : ""}`,
+      metadata: auditMeta(audit, {
+        codes, deliveryFee: fee, minOrderAmount: min, etaMinutes: input.etaMinutes, areasCreated, areasSkipped,
+        areasMatched: areasMatched.map((m) => m.id),
+      }),
       actorType: audit?.actorType,
     }, tx);
-    return { governorates: chosen.length, areasCreated, areasSkipped };
+    return { governorates: chosen.length, areasCreated, areasSkipped, areasMatched };
   });
 }

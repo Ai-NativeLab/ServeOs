@@ -135,7 +135,7 @@ export default async function FulfillmentPage() {
                         <ToastForm action={updateAreaAction.bind(null, a.id)} successMessage="Area saved" className="flex flex-wrap items-center gap-1.5">
                           <Input name="deliveryFee" aria-label={`Fee for ${a.nameEn}`} defaultValue={a.deliveryFee} inputMode="decimal" className="h-8 w-20 font-mono" />
                           <Input name="minOrderAmount" aria-label={`Minimum for ${a.nameEn}`} defaultValue={a.minOrderAmount} inputMode="decimal" className="h-8 w-20 font-mono" />
-                          <Input name="etaMinutes" aria-label={`ETA for ${a.nameEn}`} defaultValue={a.etaMinutes ?? ""} type="number" placeholder="ETA" className="h-8 w-16" />
+                          <Input name="etaMinutes" aria-label={`ETA for ${a.nameEn}`} defaultValue={a.etaMinutes ?? ""} type="number" min={0} max={1440} placeholder="ETA" className="h-8 w-16" />
                           <select name="governorateId" aria-label={`${govWord} for ${a.nameEn}`} defaultValue={a.governorateId ?? ""} className="h-8 rounded-md border border-input bg-transparent px-2 text-xs">
                             <option value="">No {govWord}</option>
                             {governorates.map((g) => <option key={g.id} value={g.id}>{g.nameEn}</option>)}
@@ -163,7 +163,7 @@ export default async function FulfillmentPage() {
                     <Input name="nameAr" placeholder="Area (AR)" dir="rtl" required className="w-36" />
                     <Input name="deliveryFee" type="number" step="0.01" placeholder="Fee" className="w-24" />
                     <Input name="minOrderAmount" type="number" step="0.01" placeholder="Min order" className="w-28" />
-                    <Input name="etaMinutes" type="number" placeholder="ETA (min)" className="w-24" />
+                    <Input name="etaMinutes" type="number" min={0} max={1440} placeholder="ETA (min)" className="w-24" />
                     <select name="governorateId" aria-label={govWord} defaultValue="" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
                       <option value="">No {govWord}</option>
                       {governorates.map((g) => <option key={g.id} value={g.id}>{g.nameEn}</option>)}
@@ -188,7 +188,7 @@ export default async function FulfillmentPage() {
                       <div className="flex flex-wrap items-end gap-2">
                         <Input name="deliveryFee" inputMode="decimal" placeholder="Fee" required className="w-24" />
                         <Input name="minOrderAmount" inputMode="decimal" placeholder="Min order" className="w-28" />
-                        <Input name="etaMinutes" type="number" placeholder="ETA (min)" className="w-24" />
+                        <Input name="etaMinutes" type="number" min={0} max={1440} placeholder="ETA (min)" className="w-24" />
                         <SubmitButton variant="outline" size="sm">Import</SubmitButton>
                       </div>
                     </ToastForm>
