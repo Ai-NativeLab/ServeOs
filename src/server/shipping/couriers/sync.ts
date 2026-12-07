@@ -6,7 +6,7 @@ import { accountForEndpoint, getCourierAccount, providerForAccount, resolveWebho
 import { CourierError, CourierProtocolError } from "./errors";
 import { applyCourierEvent, type EventOutcome } from "./progress";
 import { courierWebhookEndpoints, shipments } from "./schema";
-import { isCourierCode, type CourierCode, type CourierProvider } from "./types";
+import { isCourierCode, type CourierCode, type CourierProvider, type Milestone } from "./types";
 
 /** Webhook bodies larger than this are refused unread. */
 export const MAX_WEBHOOK_BYTES = 256 * 1024;
@@ -66,7 +66,7 @@ export type PollOptions = {
 
 export type PollResult = { polled: number; applied: number; failed: number };
 
-const TERMINAL_MILESTONES = ["delivered", "returned", "cancelled"];
+const TERMINAL_MILESTONES: Milestone[] = ["delivered", "returned", "cancelled"];
 
 /**
  * The polling fallback (D6): for couriers or shipments whose webhooks do not
