@@ -112,6 +112,13 @@ export const orders = pgTable("orders", {
    * other order, so nothing about them changes.
    */
   paymentDueAt: timestamp("payment_due_at", { withTimezone: true }),
+  /**
+   * #232: what the shopper pays up front when the store's deposit policy
+   * applied at placement (`@/server/payments/deposits`). The rest of `total` is
+   * collected on delivery or pickup. Null for every other order — and for
+   * those nothing about payment changes.
+   */
+  depositAmount: numeric("deposit_amount"),
   placedAt: timestamp("placed_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

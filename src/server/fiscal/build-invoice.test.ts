@@ -82,6 +82,7 @@ const order: Order = {
   scheduledFor: null,
   cancelReason: null,
   paymentDueAt: null,
+  depositAmount: null,
   placedAt: PLACED_AT,
   updatedAt: PLACED_AT,
 };
