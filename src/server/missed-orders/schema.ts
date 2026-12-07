@@ -15,6 +15,17 @@ export const missedOrderReasonEnum = pgEnum("missed_order_reason", [
 export type MissedOrderStatus = (typeof missedOrderStatusEnum.enumValues)[number];
 export type MissedOrderReason = (typeof missedOrderReasonEnum.enumValues)[number];
 
+/**
+ * Refusals by the store's own order protection (G6, #236). Kept so the
+ * merchant sees them, but never followed up on WhatsApp (review fix): the
+ * store itself refused the attempt.
+ */
+export const PROTECTION_REFUSAL_REASONS = ["blocked_phone", "phone_limit", "phone_unconfirmed", "bot_suspected"] as const satisfies readonly MissedOrderReason[];
+
+export function isProtectionRefusal(reason: MissedOrderReason): boolean {
+  return (PROTECTION_REFUSAL_REASONS as readonly MissedOrderReason[]).includes(reason);
+}
+
 /** One cart line as the shopper had it — enough to rebuild the cart and to place the order. */
 export type MissedCartLine = {
   productId: string;
