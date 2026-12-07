@@ -16,7 +16,7 @@ import {
  * the reason the fiscal event vocabulary lives in one file instead of being
  * restated at every call site.
  */
-const EMIT_RE = /recordAuditEvent\s*\(|recordAuthEvent\s*\(|recordFinancialView\s*\(|recordCustomerPiiView\s*\(|recordFiscalAudit\s*\(/;
+const EMIT_RE = /recordAuditEvents?\s*\(|recordAuthEvent\s*\(|recordFinancialView\s*\(|recordCustomerPiiView\s*\(|recordFiscalAudit\s*\(/;
 
 describe("audit coverage guardrail", () => {
   it("every mutating service function emits an audit event (or is allowlisted)", () => {

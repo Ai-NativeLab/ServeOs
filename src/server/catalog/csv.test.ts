@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseCsv, serializeCsv, guardFormula, unguardFormula, normalizeDigits, BOM } from "./csv";
+import { parseCsv, serializeCsv, guardFormula, unguardFormula, normalizeDigits, detectDelimiter, BOM } from "./csv";
 
 describe("csv", () => {
   it("serialises with a byte-order mark, CRLF line ends and RFC 4180 quoting", () => {
@@ -16,6 +16,15 @@ describe("csv", () => {
   it("parses LF and CRLF files and ignores trailing blank lines", () => {
     expect(parseCsv("a,b\nc,d\n\n")).toEqual([["a", "b"], ["c", "d"]]);
     expect(parseCsv("a,b\r\nc,d\r\n")).toEqual([["a", "b"], ["c", "d"]]);
+  });
+
+  it("detects a semicolon-delimited file from its header line, ignoring quoted separators", () => {
+    expect(detectDelimiter("sku;name_en;price\r\nA;Tea, green;1")).toBe(";");
+    expect(detectDelimiter(`${BOM}sku;name_en\nA;B`)).toBe(";");
+    expect(detectDelimiter('sku,"a;b;c",price\nA,B,C')).toBe(",");
+    expect(detectDelimiter("sku")).toBe(",");
+    expect(parseCsv('sku;name\r\nA;"x;y"\r\n')).toEqual([["sku", "name"], ["A", "x;y"]]);
+    expect(parseCsv("a,b;c\n1,2;3\n")).toEqual([["a", "b;c"], ["1", "2;3"]]);
   });
 
   it("refuses an unterminated quote", () => {

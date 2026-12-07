@@ -27,8 +27,34 @@ export function serializeCsv(rows: string[][]): string {
   return BOM + rows.map((r) => r.map((c) => quote(guardFormula(c))).join(",")).join("\r\n") + "\r\n";
 }
 
-/** Parses a whole file. Throws on an unterminated quoted field. Blank lines are dropped. */
-export function parseCsv(input: string): string[][] {
+export type Delimiter = "," | ";";
+
+/**
+ * The file's field separator, read from its header line. Excel saves "CSV" with
+ * a semicolon wherever the decimal separator is a comma (Arabic and most
+ * European locales), so a header with more semicolons than commas outside
+ * quotes is a semicolon file. Header cells are our fixed column names, so the
+ * count is unambiguous for any file that has the right columns.
+ */
+export function detectDelimiter(input: string): Delimiter {
+  const text = input.startsWith(BOM) ? input.slice(1) : input;
+  let commas = 0;
+  let semis = 0;
+  let inQuotes = false;
+  for (const ch of text) {
+    if (ch === '"') inQuotes = !inQuotes;
+    else if (!inQuotes && (ch === "\n" || ch === "\r")) break;
+    else if (!inQuotes && ch === ",") commas++;
+    else if (!inQuotes && ch === ";") semis++;
+  }
+  return semis > commas ? ";" : ",";
+}
+
+/**
+ * Parses a whole file. Throws on an unterminated quoted field. Blank lines are
+ * dropped. The delimiter is detected from the header line unless given.
+ */
+export function parseCsv(input: string, delimiter: Delimiter = detectDelimiter(input)): string[][] {
   const text = input.startsWith(BOM) ? input.slice(1) : input;
   const rows: string[][] = [];
   let row: string[] = [];
@@ -45,7 +71,7 @@ export function parseCsv(input: string): string[][] {
       cell += ch; i++; continue;
     }
     if (ch === '"' && cell === "") { inQuotes = true; i++; continue; }
-    if (ch === ",") { row.push(cell); cell = ""; i++; continue; }
+    if (ch === delimiter) { row.push(cell); cell = ""; i++; continue; }
     if (ch === "\r" || ch === "\n") {
       row.push(cell); cell = "";
       rows.push(row); row = [];

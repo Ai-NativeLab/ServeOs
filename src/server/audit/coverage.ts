@@ -317,6 +317,11 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // immutable record (the table is append-only, enforced by trigger).
   "service.receiveStock": "caller owns the event: po.received (Spec 9) or the backfill's opening balance",
   "service.reverseOrderDeductions": "order.status_changed emitted by the cancel/refund that triggers it",
+  // G9 review: the item + link insert shared by adoption on first sale (inside
+  // placeOrder, whose event records the sale) and ensureFinishedGoodLink (the
+  // spreadsheet import, whose catalog.stock.set / catalog.import.applied events
+  // record the stock change). Plumbing on the caller's transaction.
+  "service.insertFinishedGoodLink": "runs on the caller's transaction: placeOrder's sale event or the import's catalog.stock.set",
   // Provisions a branch's default storage location on first use so a sale is
   // never blocked on missing setup. Configuration of a location, not a stock
   // movement — nothing about on-hand changes.

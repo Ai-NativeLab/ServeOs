@@ -10,7 +10,7 @@ import { createCategory, createProduct } from "./service";
 let seq = 0;
 
 /** A trial tenant with an owner, a category and the audit actor for that owner. */
-export async function seedCatalogTenant(opts: { vertical?: VerticalId; plan?: "basic" | "pro" } = {}) {
+export async function seedCatalogTenant(opts: { vertical?: VerticalId; plan?: "basic" | "pro" | "enterprise" } = {}) {
   const n = seq++;
   const [t] = await db.insert(tenants)
     .values({ slug: `cat-fx-${Date.now().toString(36)}-${n}`, name: "Fixture Store", country: "EG", vertical: opts.vertical ?? "restaurant" })

@@ -16,12 +16,33 @@ async function readFile(formData: FormData): Promise<string | { error: string }>
   return file.text();
 }
 
+/** The "update stock" tick — off unless the form says otherwise. */
+const updateStockOf = (formData: FormData) => formData.get("updateStock") === "on";
+
+/** The current stock figures the preview showed, sent back so the apply can refuse if any moved. */
+function expectedStockOf(formData: FormData): Record<string, number | null> | null {
+  const raw = formData.get("expectedStock");
+  if (typeof raw !== "string" || raw === "") return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const out: Record<string, number | null> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v !== null && !(typeof v === "number" && Number.isInteger(v))) return null;
+      out[k] = v;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 export async function previewImportAction(formData: FormData): Promise<{ preview?: ImportPreview; error?: string }> {
   const ctx = await requireMenuPermission();
   const text = await readFile(formData);
   if (typeof text !== "string") return text;
   try {
-    return { preview: await previewCatalogImport(ctx.tenantId, text) };
+    return { preview: await previewCatalogImport(ctx.tenantId, text, { updateStock: updateStockOf(formData) }) };
   } catch (e) {
     if (e instanceof DomainError) return { error: e.messageFor("en") };
     throw e;
@@ -34,8 +55,12 @@ export async function applyImportAction(formData: FormData): Promise<{ created?:
   if (typeof text !== "string") return text;
   const version = Number(formData.get("catalogVersion"));
   if (!Number.isInteger(version)) return { error: "Preview the file first" };
+  const expectedStock = expectedStockOf(formData);
+  if (expectedStock === null) return { error: "Preview the file first" };
   try {
-    const res = await applyCatalogImport(ctx.tenantId, text, version, await actionAudit(ctx));
+    const res = await applyCatalogImport(ctx.tenantId, text, version, await actionAudit(ctx), {
+      updateStock: updateStockOf(formData), expectedStock,
+    });
     after(() => notifyBackInStockNow(ctx.tenantId));
     revalidatePath("/dashboard/menu");
     return res;

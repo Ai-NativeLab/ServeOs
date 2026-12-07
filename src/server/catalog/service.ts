@@ -166,12 +166,22 @@ export async function getProduct(tenantId: string, productId: string): Promise<P
   };
 }
 
-export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput): Promise<Product> {
-  // Explicitly this tenant's products — see the note in createBranch on why a
-  // quota count must not lean on RLS alone. G9: archived products do not count
-  // (archive replaced delete, and delete freed the slot).
+/**
+ * THE entitlement check for adding live products. Every path that adds one —
+ * createProduct, the spreadsheet import's creates (`adding` = how many) and
+ * restoreProduct — calls this and nothing else, so a plan rule added here
+ * covers all three at once. Explicitly this tenant's products — see the note
+ * in createBranch on why a quota count must not lean on RLS alone. G9:
+ * archived products do not count (archive replaced delete, and delete freed
+ * the slot).
+ */
+export async function assertCanAddProducts(tenantId: string, adding = 1): Promise<void> {
   const live = await withTenant(tenantId, (tx) => countLiveProducts(tx, tenantId));
-  await checkQuota(tenantId, "products", live);
+  await checkQuota(tenantId, "products", live + adding - 1);
+}
+
+export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput): Promise<Product> {
+  await assertCanAddProducts(tenantId);
   return withTenant(tenantId, async (tx) => {
     const { imageUrl, ...fields } = input;
     const [inserted] = await tx.insert(products).values({ ...fields, tenantId }).returning();

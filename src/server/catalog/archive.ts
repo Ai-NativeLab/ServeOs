@@ -1,12 +1,14 @@
 import { and, count, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
-import { checkQuota } from "@/server/entitlements/service";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { orderItems } from "@/server/ordering/schema";
 import { bumpCatalogVersion } from "./version";
 import { products, type Product } from "./schema";
 import { ProductNotFoundError } from "./errors";
+// A cycle with ./service (which reads countLiveProducts from here) — safe:
+// both sides only call each other at run time, never while loading.
+import { assertCanAddProducts } from "./service";
 
 /**
  * G9: archive replaces delete. An archived product leaves every shopper and
@@ -54,8 +56,7 @@ export async function archiveProduct(tenantId: string, productId: string, audit?
 
 /** Back to the active list as a DRAFT — the merchant re-checks it before republishing. */
 export async function restoreProduct(tenantId: string, productId: string, audit?: AuditActorInput): Promise<Product> {
-  const live = await withTenant(tenantId, (tx) => countLiveProducts(tx, tenantId));
-  await checkQuota(tenantId, "products", live);
+  await assertCanAddProducts(tenantId, 1);
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.update(products)
       .set({ archivedAt: null })

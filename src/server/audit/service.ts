@@ -37,6 +37,54 @@ export type AuditEventInput = {
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+/** Rows per INSERT in recordAuditEvents — well under Postgres' 65,535 bind-parameter cap (14 columns a row). */
+const AUDIT_BATCH_ROWS = 500;
+
+/**
+ * Appends many rows to the tenant's chain in one go, ON THE CALLER'S
+ * TRANSACTION — the same chain, hashes and head as calling recordAuditEvent
+ * once per event, in order, but with one lock, one head read, one multi-row
+ * insert per 500 events and one head advance instead of four round trips per
+ * event. For bulk writers (the spreadsheet import) whose transaction holds the
+ * tenant's advisory lock — and so blocks that store's sales — for as long as
+ * it runs.
+ */
+export async function recordAuditEvents(ctx: AuditContext, events: AuditEventInput[], tx: Tx): Promise<void> {
+  if (events.length === 0) return;
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${ctx.tenantId})::bigint)`);
+  const [head] = await tx.select().from(auditChainHeads).where(eq(auditChainHeads.tenantId, ctx.tenantId)).limit(1);
+  const nowRes = await tx.execute<{ now: Date }>(sql`SELECT now() AS now`);
+  const createdAt = new Date(nowRes.rows[0].now);
+  const actorUserId = ctx.actorUserId ?? null;
+
+  let seq = head?.seq ?? 0;
+  let prevHash = head?.headHash ?? ZERO_HASH;
+  const rows = events.map((event) => {
+    seq += 1;
+    const metadata = event.metadata ?? {};
+    const hash = entryHash({
+      prevHash, seq, tenantId: ctx.tenantId, actorUserId,
+      action: event.action, entityType: event.entityType, entityId: event.entityId,
+      metadata, createdAt: createdAt.toISOString(),
+    });
+    const row = {
+      tenantId: ctx.tenantId, branchId: ctx.branchId ?? null, actorUserId,
+      actorType: event.actorType ?? (actorUserId ? "user" as const : "system" as const),
+      action: event.action, entityType: event.entityType, entityId: event.entityId,
+      summary: event.summary, metadata, fingerprint: ctx.fingerprint,
+      seq, prevHash, entryHash: hash, createdAt,
+    };
+    prevHash = hash;
+    return row;
+  });
+  for (let i = 0; i < rows.length; i += AUDIT_BATCH_ROWS) {
+    await tx.insert(auditEvents).values(rows.slice(i, i + AUDIT_BATCH_ROWS));
+  }
+  await tx.insert(auditChainHeads)
+    .values({ tenantId: ctx.tenantId, seq, headHash: prevHash, updatedAt: createdAt })
+    .onConflictDoUpdate({ target: auditChainHeads.tenantId, set: { seq, headHash: prevHash, updatedAt: createdAt } });
+}
+
 /**
  * Appends one row to the tenant's chain, ON THE CALLER'S TRANSACTION. Must be
  * called inside a withTenant(tenantId, tx => …) block: the advisory lock and

@@ -25,6 +25,7 @@ export {
   deleteCategory,
   listProducts,
   getProduct,
+  assertCanAddProducts,
   createProduct,
   updateProduct,
   deleteProduct,

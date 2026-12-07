@@ -255,6 +255,8 @@ export async function receiveStock(tx: Tx, a: ReceiveArgs): Promise<{ lotId: str
 export type AdjustArgs = {
   tenantId: string; itemId: string; locationId: string; baseQty: number; uom: Uom;
   type?: "adjustment" | "waste"; lotId?: string | null; byUserId?: string | null; note?: string | null;
+  /** What caused the adjustment, when it is not an operator's own correction (G9: `catalog_import` + the import's id). */
+  refType?: string; refId?: string | null;
   audit?: AuditActorInput;
 };
 
@@ -300,7 +302,7 @@ export async function adjustStock(tx: Tx, a: AdjustArgs): Promise<void> {
     }
     await tx.insert(stockLedger).values({
       tenantId: a.tenantId, itemId: a.itemId, locationId: a.locationId, lotId: a.lotId,
-      type, qty: qty(signed), uom, refType: "adjustment", refId: null,
+      type, qty: qty(signed), uom, refType: a.refType ?? "adjustment", refId: a.refId ?? null,
       byUserId: a.byUserId ?? null, note: a.note ?? null,
     });
   } else if (signed > 0) {
@@ -311,7 +313,7 @@ export async function adjustStock(tx: Tx, a: AdjustArgs): Promise<void> {
     await tx.insert(stockLedger).values({
       tenantId: a.tenantId, itemId: a.itemId, locationId: a.locationId, lotId,
       type, qty: qty(signed), uom, unitCost: item.defaultUnitCost,
-      refType: "adjustment", refId: null, byUserId: a.byUserId ?? null, note: a.note ?? null,
+      refType: a.refType ?? "adjustment", refId: a.refId ?? null, byUserId: a.byUserId ?? null, note: a.note ?? null,
     });
   } else if (signed < 0) {
     const { taken, shortfall } = await debitLots(tx, item, a.locationId, -signed, { includeExpired: true });
@@ -319,7 +321,7 @@ export async function adjustStock(tx: Tx, a: AdjustArgs): Promise<void> {
       await tx.insert(stockLedger).values({
         tenantId: a.tenantId, itemId: a.itemId, locationId: a.locationId, lotId: t.lotId,
         type, qty: qty(-t.baseQty), uom, unitCost: t.unitCost,
-        refType: "adjustment", refId: null, byUserId: a.byUserId ?? null, note: a.note ?? null,
+        refType: a.refType ?? "adjustment", refId: a.refId ?? null, byUserId: a.byUserId ?? null, note: a.note ?? null,
       });
     }
     if (shortfall > EPS) {
@@ -327,7 +329,7 @@ export async function adjustStock(tx: Tx, a: AdjustArgs): Promise<void> {
       // on-hand still lands where the operator says it should.
       await tx.insert(stockLedger).values({
         tenantId: a.tenantId, itemId: a.itemId, locationId: a.locationId, lotId: null,
-        type, qty: qty(-shortfall), uom, refType: "adjustment", refId: null,
+        type, qty: qty(-shortfall), uom, refType: a.refType ?? "adjustment", refId: a.refId ?? null,
         byUserId: a.byUserId ?? null, note: a.note ?? "adjustment beyond available lots",
       });
     }
@@ -573,8 +575,31 @@ async function adoptLegacyTrackedStock(
     legacyQty = p.stockQuantity;
   }
 
+  const { itemId, created } = await insertFinishedGoodLink(tx, tenantId, productId, variantId, { nameEn, nameAr, sku });
+  if (!created) return itemId;
+
+  if (legacyQty > 0) {
+    const lotId = await creditLot(tx, { tenantId, itemId, locationId, baseQty: legacyQty });
+    await tx.insert(stockLedger).values({
+      tenantId, itemId, locationId, lotId, type: "adjustment",
+      qty: qty(legacyQty), uom: "each", refType: "inventory_lot", refId: lotId,
+      note: "opening balance (adopted on first sale)",
+    });
+  }
+  return itemId;
+}
+
+/**
+ * Creates a sellable's finished-goods item and link (counted in "each").
+ * `created` is false when another transaction linked it first — the loser of
+ * that race discards its own item and uses the winner's.
+ */
+async function insertFinishedGoodLink(
+  tx: Tx, tenantId: string, productId: string, variantId: string | null,
+  names: { nameEn: string; nameAr: string; sku: string | null },
+): Promise<{ itemId: string; created: boolean }> {
   const [item] = await tx.insert(inventoryItems).values({
-    tenantId, nameEn, nameAr, sku, kind: "finished_good",
+    tenantId, nameEn: names.nameEn, nameAr: names.nameAr, sku: names.sku, kind: "finished_good",
     baseUom: "each", stockUom: "each", purchaseUom: "each", recipeUom: "each",
   }).returning({ id: inventoryItems.id });
 
@@ -593,18 +618,34 @@ async function adoptLegacyTrackedStock(
       variantId ? eq(productInventoryLinks.variantId, variantId) : isNull(productInventoryLinks.variantId),
     )).limit(1);
     if (!winner?.itemId) throw new InventoryConfigError("could not resolve the adopted item for this sellable");
-    return winner.itemId;
+    return { itemId: winner.itemId, created: false };
   }
+  return { itemId: item.id, created: true };
+}
 
-  if (legacyQty > 0) {
-    const lotId = await creditLot(tx, { tenantId, itemId: item.id, locationId, baseQty: legacyQty });
-    await tx.insert(stockLedger).values({
-      tenantId, itemId: item.id, locationId, lotId, type: "adjustment",
-      qty: qty(legacyQty), uom: "each", refType: "inventory_lot", refId: lotId,
-      note: "opening balance (adopted on first sale)",
-    });
+/**
+ * G9: the finished-goods item a sellable's stock lives on, linking one (with
+ * nothing on hand) when it has none yet. Used when stock is SET for a sellable
+ * that has never sold — the spreadsheet import — so the new figure enters the
+ * ledger as an adjustment instead of sitting in the legacy integer alone.
+ * Emits no event: its caller's stock change is the audited action.
+ */
+export async function ensureFinishedGoodLink(tx: Tx, tenantId: string, productId: string, variantId: string | null): Promise<string | null> {
+  const [existing] = await tx.select().from(productInventoryLinks).where(and(
+    eq(productInventoryLinks.productId, productId),
+    variantId ? eq(productInventoryLinks.variantId, variantId) : isNull(productInventoryLinks.variantId),
+  )).limit(1);
+  if (existing) return existing.itemId;
+  let names: { nameEn: string; nameAr: string; sku: string | null } | undefined;
+  if (variantId) {
+    [names] = await tx.select({ nameEn: productVariants.nameEn, nameAr: productVariants.nameAr, sku: productVariants.sku })
+      .from(productVariants).where(eq(productVariants.id, variantId)).limit(1);
+  } else {
+    [names] = await tx.select({ nameEn: products.nameEn, nameAr: products.nameAr, sku: products.sku })
+      .from(products).where(eq(products.id, productId)).limit(1);
   }
-  return item.id;
+  if (!names) return null;
+  return (await insertFinishedGoodLink(tx, tenantId, productId, variantId, names)).itemId;
 }
 
 /**
