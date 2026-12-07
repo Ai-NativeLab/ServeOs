@@ -1,4 +1,5 @@
 import { DEMO_TRADES, type DemoTrade } from "@/server/demo/entry";
+import type { VerticalId } from "@/server/verticals";
 import type { SurfaceKey } from "../_content/surfaces";
 
 /**
@@ -81,6 +82,17 @@ export function deviceAspect(device: Device): string {
  */
 export function shotPath(trade: DemoTrade, surface: CapturedSurface): string {
   return `/marketing/shots/${trade}/${surface}.png`;
+}
+
+/**
+ * The captures a trade's tour shows. Every trade with a demo tenant shows its
+ * own. The online store (S1) has no demo tenant to capture from yet, so it
+ * shows the retail captures: its `store` storefront is built from the same
+ * shop template and the dashboard is the same app. Replace with its own
+ * captures once an online-store demo tenant exists.
+ */
+export function screenshotTrade(trade: VerticalId): DemoTrade {
+  return (DEMO_TRADES as readonly string[]).includes(trade) ? (trade as DemoTrade) : "retail";
 }
 
 /**

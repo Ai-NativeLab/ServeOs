@@ -7,7 +7,8 @@ import { DEMO } from "./demo";
 import { FAQ } from "./faq";
 import { OUTCOMES } from "./outcomes";
 import { PRICING } from "./pricing";
-import { MARKETED_TRADES, TRADE_CONTENT } from "./trades";
+import { TRADE_CONTENT } from "./trades";
+import { VERTICAL_IDS } from "@/server/verticals";
 import { TERMS } from "../_lib/terms";
 
 describe("keyPaths", () => {
@@ -57,11 +58,11 @@ describe("content parity between Arabic and English", () => {
 });
 
 describe("trade content", () => {
-  it("covers every marketed trade", () => {
-    expect(Object.keys(TRADE_CONTENT).sort()).toEqual([...MARKETED_TRADES].sort());
+  it("covers every registered trade", () => {
+    expect(Object.keys(TRADE_CONTENT).sort()).toEqual([...VERTICAL_IDS].sort());
   });
 
-  for (const id of MARKETED_TRADES) {
+  for (const id of VERTICAL_IDS) {
     it(`${id} has identical key paths in both languages`, () => {
       expect(keyPaths(TRADE_CONTENT[id].ar)).toEqual(keyPaths(TRADE_CONTENT[id].en));
     });

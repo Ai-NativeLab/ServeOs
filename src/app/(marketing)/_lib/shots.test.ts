@@ -9,10 +9,12 @@ import {
   deviceAspect,
   isWindowed,
   posShotPath,
+  screenshotTrade,
   shotPath,
 } from "./shots";
 import { SURFACE_KEYS } from "../_content/surfaces";
 import { DEMO_TRADES } from "@/server/demo/entry";
+import { VERTICAL_IDS } from "@/server/verticals";
 
 describe("shotPath", () => {
   it("builds a public path from trade and surface", () => {
@@ -100,5 +102,20 @@ describe("deviceAspect", () => {
   it("gives the till a shorter frame than the dashboard", () => {
     expect(DEVICE_VIEWPORT.till.height).toBeLessThan(DEVICE_VIEWPORT.desktop.height);
     expect(DEVICE_VIEWPORT.till.width).toBe(DEVICE_VIEWPORT.desktop.width);
+  });
+});
+
+describe("screenshotTrade", () => {
+  it("shows each demo trade its own captures", () => {
+    for (const trade of DEMO_TRADES) expect(screenshotTrade(trade)).toBe(trade);
+  });
+
+  it("gives the online store (no demo tenant yet) the shop captures, so every tour image exists", () => {
+    expect(screenshotTrade("online_store")).toBe("retail");
+    for (const trade of VERTICAL_IDS) {
+      for (const surface of CAPTURED_SURFACES) {
+        expect(existsSync(path.join(process.cwd(), "public", shotPath(screenshotTrade(trade), surface))), `${trade}/${surface}`).toBe(true);
+      }
+    }
   });
 });

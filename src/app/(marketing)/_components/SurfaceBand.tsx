@@ -8,6 +8,7 @@ import {
   SURFACE_DEVICE,
   isWindowed,
   posShotPath,
+  screenshotTrade,
   shotPath,
   type CapturedSurface,
 } from "../_lib/shots";
@@ -24,7 +25,7 @@ export function SurfaceBand({ surface, index }: { surface: SurfaceKey; index: nu
   const flip = index % 2 === 1;
   // POS is an Electron app, so its image is a hand-captured asset rather than
   // one of the automated per-trade captures.
-  const src = isCaptured(surface) ? shotPath(id, surface) : posShotPath();
+  const src = isCaptured(surface) ? shotPath(screenshotTrade(id), surface) : posShotPath();
   const device = SURFACE_DEVICE[surface];
 
   // The column split follows the device, because a portrait phone and a 16:10

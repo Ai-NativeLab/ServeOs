@@ -3,7 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { HEADLINE_HIGHLIGHT } from "../_content/trades";
-import { shotPath } from "../_lib/shots";
+import { screenshotTrade, shotPath } from "../_lib/shots";
 import { useHeroTimeline } from "../_motion/useHeroTimeline";
 import { Magnetic } from "../_motion/Magnetic";
 import { useTrade } from "./TradeProvider";
@@ -96,7 +96,7 @@ export function Hero() {
           style={{ transform: "rotate(-1.2deg)" }}
         >
           <Image
-            src={shotPath(id, "dashboard")}
+            src={shotPath(screenshotTrade(id), "dashboard")}
             alt=""
             width={1440}
             height={900}

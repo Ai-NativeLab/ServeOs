@@ -5,6 +5,7 @@ import { restaurant } from "./restaurant";
 import { retail } from "./retail";
 import { pharmacy } from "./pharmacy";
 import { timber } from "./timber";
+import { online_store } from "./online_store";
 
 /** `roadmap` marks a feature the product does not ship yet; the card renders a
  *  "Soon" chip. Do not clear a flag until the domain exists in src/server. */
@@ -22,7 +23,7 @@ export type TradeContent = {
   ticket: { ref: string; channel: string; lines: TicketLine[]; status: string; total: string };
 };
 
-/** Identical across all four trades by design — the promise does not change with the shop. */
+/** Identical across every trade by design — the promise does not change with the shop. */
 export const HEADLINE_HIGHLIGHT: Localized<string> = {
   ar: "أنشئ موقعك في دقيقة واحدة.",
   en: "Create your own in 1 minute.",
@@ -30,17 +31,10 @@ export const HEADLINE_HIGHLIGHT: Localized<string> = {
 
 export const SOON: Localized<string> = { ar: "قريبًا", en: "Soon" };
 
-/**
- * The trades the marketing page presents, in switcher order. The online-store
- * trade (S1) joins once its page copy exists; until then the switcher shows
- * the four premises trades.
- */
-export const MARKETED_TRADES = ["restaurant", "retail", "pharmacy", "timber"] as const satisfies readonly VerticalId[];
-export type MarketedTrade = (typeof MARKETED_TRADES)[number];
-
-export const TRADE_CONTENT: Record<MarketedTrade, Localized<TradeContent>> = {
+export const TRADE_CONTENT: Record<VerticalId, Localized<TradeContent>> = {
   restaurant,
   retail,
   pharmacy,
   timber,
+  online_store,
 };
