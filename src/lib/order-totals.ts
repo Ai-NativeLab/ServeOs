@@ -142,7 +142,11 @@ export function totalsAfterPromotions(
   };
 }
 
-export type CheckoutLine = { productId: string; unitPrice: number; quantity: number; discountAmount?: number };
+export type CheckoutLine = {
+  productId: string; unitPrice: number; quantity: number; discountAmount?: number;
+  /** A bundle line (conversion spec §1): only whole-cart rules reach it. */
+  bundled?: boolean;
+};
 
 /**
  * The whole checkout, client side: line totals (after manual line
@@ -163,7 +167,10 @@ export function computeCheckoutTotals(input: {
   }));
   const promotions = evaluatePromotions(
     input.rules,
-    input.lines.map((l, i) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, lineTotal: before[i] })),
+    input.lines.map((l, i) => ({
+      productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, lineTotal: before[i],
+      ...(l.bundled ? { bundled: true } : {}),
+    })),
     input.context,
   );
   return totalsAfterPromotions(

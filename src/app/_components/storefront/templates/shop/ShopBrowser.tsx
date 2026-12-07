@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { NO_CONVERSION, type StorefrontConversion } from "../../conversion";
 import type { PublishedMenu } from "@/server/catalog/schema";
 import {
   addLine,
@@ -27,7 +28,7 @@ import { useI18n } from "@/lib/i18n/client";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, freeDeliveryThreshold = null,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, freeDeliveryThreshold = null, conversion = NO_CONVERSION,
 }: {
   menu: PublishedMenu;
   branchId: string | null;
@@ -37,6 +38,8 @@ export function ShopBrowser({
   branches: { id: string; name: string; open: boolean }[];
   currency: string;
   freeDeliveryThreshold?: number | null;
+  /** Conversion tools (quantity tiers, …); empty for a store not using them. */
+  conversion?: StorefrontConversion;
 }) {
   const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
@@ -144,6 +147,7 @@ export function ShopBrowser({
             onOpenChange={(open) => !open && setActiveProduct(null)}
             onAdd={add}
             currency={currency}
+            tiers={activeProduct ? conversion.quantityTiers[activeProduct.id] : undefined}
           />
           <BranchPickSheet
             branches={branches}

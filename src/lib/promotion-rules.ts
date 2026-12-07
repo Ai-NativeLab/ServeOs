@@ -7,7 +7,7 @@
  * Spec: docs/moai/specs/2026-12-07-coupons-promotions-design.md (§1).
  */
 
-export const PROMOTION_TYPES = ["percentage", "fixed", "free_delivery", "buy_x_get_y"] as const;
+export const PROMOTION_TYPES = ["percentage", "fixed", "free_delivery", "buy_x_get_y", "quantity_tiers"] as const;
 export type PromotionType = (typeof PROMOTION_TYPES)[number];
 
 export const PROMOTION_CHANNELS = ["web", "whatsapp", "pos"] as const;
@@ -16,6 +16,15 @@ export type PromotionChannel = (typeof PROMOTION_CHANNELS)[number];
 /** A weekly window in the tenant's timezone. `end <= start` spans midnight
  *  and belongs to the day it starts on. Days: 0 = Sunday … 6 = Saturday. */
 export type WeeklyWindow = { days: number[]; start: string; end: string };
+
+/**
+ * A quantity-offer tier as every evaluator sees it (conversion spec §2). A
+ * `unit_price` tier is stored as a price and RESOLVED to `amount_off` (the
+ * product's base price minus the tier price) when the rules load, exactly
+ * where categories become product ids — so the browser and the till never
+ * need the catalog to apply it.
+ */
+export type QuantityTier = { minQuantity: number; kind: "percent" | "amount_off"; value: string };
 
 /**
  * A promotion resolved for evaluation. Categories are already expanded into
@@ -53,6 +62,8 @@ export type PromotionRule = {
   /** A coupon a cashier may apply at the till without a manager's
    *  `pos:discount` authorisation (review #3). Absent = false. */
   cashierMayApply?: boolean;
+  /** `quantity_tiers` only: ascending by `minQuantity`. Absent = none. */
+  tiers?: QuantityTier[] | null;
 };
 
 export type RuleContext = {
@@ -134,4 +145,16 @@ export function ruleUnavailability(rule: PromotionRule, ctx: RuleContext): RuleU
   if (rule.usageLimit !== null && rule.usageCount >= rule.usageLimit) return "exhausted";
   if (!withinSchedule(rule.schedule, ctx.now, ctx.timeZone)) return "outside_schedule";
   return null;
+}
+
+/**
+ * The live quantity-offer tiers that reach one product — what the product
+ * sheet shows as selectable tiers. The first live offer by id wins, as in the
+ * evaluator (one quantity offer per product).
+ */
+export function liveQuantityTiers(rules: PromotionRule[], productId: string, ctx: RuleContext): QuantityTier[] {
+  const offer = [...rules]
+    .filter((r) => r.type === "quantity_tiers" && r.code === null && (r.productIds ?? []).includes(productId) && ruleUnavailability(r, ctx) === null)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))[0];
+  return offer?.tiers ? [...offer.tiers].sort((a, b) => a.minQuantity - b.minQuantity) : [];
 }

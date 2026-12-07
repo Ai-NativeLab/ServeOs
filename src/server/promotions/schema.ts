@@ -4,7 +4,11 @@ import { tenants } from "@/server/tenancy/schema";
 import { orders, orderItems } from "@/server/ordering/schema";
 import type { PromotionChannel, WeeklyWindow } from "@/lib/promotion-rules";
 
-export const promotionTypeEnum = pgEnum("promotion_type", ["percentage", "fixed", "free_delivery", "buy_x_get_y"]);
+export const promotionTypeEnum = pgEnum("promotion_type", ["percentage", "fixed", "free_delivery", "buy_x_get_y", "quantity_tiers"]);
+
+/** A quantity-offer tier as STORED (conversion spec §2). A `unit_price` tier
+ *  is resolved to an amount off each unit when the rules load. */
+export type StoredQuantityTier = { minQuantity: number; kind: "percent" | "unit_price"; value: string };
 export const promotionStatusEnum = pgEnum("promotion_status", ["active", "paused"]);
 
 /**
@@ -34,6 +38,8 @@ export const promotions = pgTable("promotions", {
   startsAt: timestamp("starts_at", { withTimezone: true }),
   endsAt: timestamp("ends_at", { withTimezone: true }),
   schedule: jsonb("schedule").$type<WeeklyWindow[]>(),
+  /** `quantity_tiers` only (conversion spec §2): ascending by minQuantity. */
+  tiers: jsonb("tiers").$type<StoredQuantityTier[]>(),
   usageLimit: integer("usage_limit"),
   perCustomerLimit: integer("per_customer_limit"),
   /** Every order this promotion applied to. Claimed atomically at placement

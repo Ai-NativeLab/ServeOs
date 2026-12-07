@@ -1,5 +1,7 @@
 "use client";
 import { useState } from "react";
+import type { QuantityTier } from "@/lib/promotion-rules";
+import { QuantityTierPicker } from "../../QuantityTierPicker";
 import { productText } from "../../bilingual";
 import { useI18n } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n";
@@ -15,12 +17,14 @@ const DIMENSION_LABEL: Record<DimensionField, MessageKey> = {
 };
 
 export function RetailProductSheet({
-  product, open, onOpenChange, onAdd, currency,
+  product, open, onOpenChange, onAdd, currency, tiers = [],
 }: {
   product: MenuProduct | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdd: (product: MenuProduct, variantId: string | null, quantity: number, dimensions?: CartLine["dimensions"]) => void;
+  /** Live quantity-offer tiers for this product (conversion spec §2). */
+  tiers?: QuantityTier[];
   currency: string;
 }) {
   const { t, money, text: pick, locale } = useI18n();
@@ -155,6 +159,10 @@ export function RetailProductSheet({
                 })}
               </div>
             </div>
+          )}
+
+          {!isDimensional && (
+            <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
           )}
         </div>
 

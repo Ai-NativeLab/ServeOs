@@ -1,16 +1,16 @@
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { products, categories } from "@/server/catalog/schema";
+import { products, categories, productVariants } from "@/server/catalog/schema";
 import { branches } from "@/server/branches/schema";
 import { isUuid } from "@/lib/uuid";
 import {
   COUPON_CODE_PATTERN, NEW_COUPON_CODE_PATTERN, PROMOTION_CHANNELS, PROMOTION_TYPES, isValidTime, normalizeCouponCode, ruleUnavailability,
-  type PromotionChannel, type PromotionRule, type PromotionType, type WeeklyWindow,
+  type PromotionChannel, type PromotionRule, type PromotionType, type QuantityTier, type WeeklyWindow,
 } from "@/lib/promotion-rules";
 import { couponRejectionFor } from "@/lib/promotions";
-import { promotions, orderPromotions, orderItemPromotions, type NewPromotion, type Promotion } from "./schema";
+import { promotions, orderPromotions, orderItemPromotions, type NewPromotion, type Promotion, type StoredQuantityTier } from "./schema";
 import { couponCodeHash } from "./coupon-hash";
 import { DuplicateCouponCodeError, PromotionNotFoundError, PromotionValidationError, type CouponRejection } from "./errors";
 
@@ -41,7 +41,33 @@ export type PromotionInput = {
   status?: "active" | "paused";
   /** Coupons only: a cashier may apply it at the till without a manager. */
   cashierMayApply?: boolean;
+  /** `quantity_tiers` only (conversion spec §2). */
+  tiers?: { minQuantity: number; kind: "percent" | "unit_price"; value: string | number }[] | null;
 };
+
+const MAX_TIERS = 5;
+
+/** A quantity offer's ladder, validated and normalised (conversion spec §2). */
+function normalizeTiers(raw: PromotionInput["tiers"]): StoredQuantityTier[] {
+  const list = raw ?? [];
+  if (list.length === 0 || list.length > MAX_TIERS) throw new PromotionValidationError(`a quantity offer needs 1–${MAX_TIERS} tiers`);
+  const kind = list[0].kind;
+  if (kind !== "percent" && kind !== "unit_price") throw new PromotionValidationError("unknown tier kind");
+  const tiers = list.map((t) => {
+    if (t.kind !== kind) throw new PromotionValidationError("every tier of one offer must be the same kind");
+    if (!Number.isInteger(t.minQuantity) || t.minQuantity < 2) throw new PromotionValidationError("a tier starts at a quantity of 2 or more");
+    const value = amountOrNull(t.value, kind === "percent" ? "tier percentage" : "tier price", { positive: kind === "percent" });
+    if (value === null) throw new PromotionValidationError("every tier needs a value");
+    if (kind === "percent" && Number(value) > 100) throw new PromotionValidationError("a tier percentage must be between 0 and 100");
+    return { minQuantity: t.minQuantity, kind, value };
+  });
+  for (let i = 1; i < tiers.length; i++) {
+    if (tiers[i].minQuantity <= tiers[i - 1].minQuantity) throw new PromotionValidationError("tier quantities must increase");
+    const better = kind === "percent" ? Number(tiers[i].value) > Number(tiers[i - 1].value) : Number(tiers[i].value) < Number(tiers[i - 1].value);
+    if (!better) throw new PromotionValidationError("each tier must be a better deal than the one before");
+  }
+  return tiers;
+}
 
 function auditCtx(tenantId: string, audit?: AuditActorInput) {
   return { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
@@ -102,6 +128,14 @@ export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotio
     value = amountOrNull(input.value ?? 100, "reward percentage", { positive: true });
     if (value === null || Number(value) > 100) throw new PromotionValidationError("reward percentage must be between 0 and 100");
   }
+  let tiers: StoredQuantityTier[] | null = null;
+  if (input.type === "quantity_tiers") {
+    // Automatic and product-scoped only (conversion spec §2).
+    if (code !== null) throw new PromotionValidationError("a quantity offer is automatic: it cannot have a code");
+    if ((input.productIds ?? []).length === 0) throw new PromotionValidationError("a quantity offer needs at least one product");
+    if ((input.categoryIds ?? []).length > 0) throw new PromotionValidationError("a quantity offer is set per product, not per category");
+    tiers = normalizeTiers(input.tiers);
+  }
 
   const channels = [...new Set(input.channels ?? [...PROMOTION_CHANNELS])];
   if (channels.length === 0 || !channels.every((c) => PROMOTION_CHANNELS.includes(c))) {
@@ -151,7 +185,38 @@ export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotio
     status: input.status === "paused" ? "paused" : "active",
     // Meaningless for an automatic offer (nobody applies it), so never stored on one.
     cashierMayApply: code !== null && input.cashierMayApply === true,
+    tiers,
   };
+}
+
+/**
+ * The checks a quantity offer needs from the catalog and from the other
+ * offers (conversion spec §2): a unit-price ladder is for ONE plain product
+ * priced above every tier; and a product belongs to at most one live
+ * quantity offer.
+ */
+async function assertQuantityOffer(tx: Tx, row: Pick<NewPromotion, "type" | "tiers" | "productIds" | "status">, exceptId?: string): Promise<void> {
+  if (row.type !== "quantity_tiers") return;
+  const productIds = row.productIds ?? [];
+  if (row.tiers?.[0]?.kind === "unit_price") {
+    if (productIds.length !== 1) throw new PromotionValidationError("a unit-price offer is for exactly one product");
+    const [product] = await tx.select().from(products).where(eq(products.id, productIds[0])).limit(1);
+    if (!product) throw new PromotionValidationError("a selected product does not exist");
+    if (product.unitOfMeasure) throw new PromotionValidationError("a product sold by measure takes a percentage offer, not a unit price");
+    const [variant] = await tx.select({ id: productVariants.id }).from(productVariants)
+      .where(and(eq(productVariants.productId, product.id), eq(productVariants.isActive, true))).limit(1);
+    if (variant) throw new PromotionValidationError("a product with variants takes a percentage offer, not a unit price");
+    if (row.tiers.some((t) => Number(t.value) >= Number(product.basePrice))) {
+      throw new PromotionValidationError("every tier price must be below the product's price");
+    }
+  }
+  if (row.status === "paused") return;
+  const live = await tx.select({ id: promotions.id, productIds: promotions.productIds }).from(promotions)
+    .where(and(eq(promotions.type, "quantity_tiers"), eq(promotions.status, "active"), isNull(promotions.deletedAt),
+      ...(exceptId ? [ne(promotions.id, exceptId)] : [])));
+  if (live.some((p) => p.productIds.some((id) => productIds.includes(id)))) {
+    throw new PromotionValidationError("a product can be in only one live quantity offer");
+  }
 }
 
 /** Every referenced id must exist in THIS tenant (RLS scopes the lookups). */
@@ -213,6 +278,7 @@ export async function createPromotion(tenantId: string, input: PromotionInput, a
     return await withTenant(tenantId, async (tx) => {
       await assertIdsBelong(tx, values);
       await assertCodeFree(tx, values.code ?? null);
+      await assertQuantityOffer(tx, values);
       const [row] = await tx.insert(promotions).values({ ...values, tenantId }).returning();
       await recordAuditEvent(auditCtx(tenantId, audit), {
         action: "promotion.created", entityType: "promotion", entityId: row.id,
@@ -238,6 +304,7 @@ export async function updatePromotion(tenantId: string, id: string, input: Promo
       assertNewCodeLength(values.code, before.code);
       await assertIdsBelong(tx, values);
       await assertCodeFree(tx, values.code ?? null, id);
+      await assertQuantityOffer(tx, values, id);
       // usageCount is never written from input — only placement moves it.
       const [row] = await tx.update(promotions).set({ ...values, updatedAt: new Date() })
         .where(eq(promotions.id, id)).returning();
@@ -264,6 +331,10 @@ export async function setPromotionStatus(
 ): Promise<Promotion> {
   if (!isUuid(id)) throw new PromotionNotFoundError();
   return withTenant(tenantId, async (tx) => {
+    if (status === "active") {
+      const [current] = await tx.select().from(promotions).where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).limit(1);
+      if (current) await assertQuantityOffer(tx, { ...current, status }, id);
+    }
     const [row] = await tx.update(promotions).set({ status, updatedAt: new Date() })
       .where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).returning();
     if (!row) throw new PromotionNotFoundError();
@@ -302,7 +373,18 @@ export type RuleFilter = {
   couponCode?: string;
 };
 
-function toRule(p: Promotion, productsByCategory: Map<string, string[]>): PromotionRule {
+/** A stored ladder as evaluators see it: a unit price becomes the amount off
+ *  each unit against the product's base price now (conversion spec §2). */
+function resolveTiers(p: Promotion, basePrices: Map<string, string>): QuantityTier[] | null {
+  if (p.type !== "quantity_tiers" || !p.tiers) return null;
+  return p.tiers.map((t) => {
+    if (t.kind === "percent") return { minQuantity: t.minQuantity, kind: "percent", value: t.value };
+    const base = Number(basePrices.get(p.productIds[0] ?? "") ?? t.value);
+    return { minQuantity: t.minQuantity, kind: "amount_off", value: (Math.max(0, Math.round(base * 100) - Math.round(Number(t.value) * 100)) / 100).toFixed(2) };
+  });
+}
+
+function toRule(p: Promotion, productsByCategory: Map<string, string[]>, basePrices: Map<string, string>): PromotionRule {
   const expand = (productIds: string[], categoryIds: string[]): string[] | null => {
     if (productIds.length === 0 && categoryIds.length === 0) return null;
     return [...new Set([...productIds, ...categoryIds.flatMap((c) => productsByCategory.get(c) ?? [])])];
@@ -321,6 +403,7 @@ function toRule(p: Promotion, productsByCategory: Map<string, string[]>): Promot
     status: p.status,
     usageLimit: p.usageLimit, usageCount: p.usageCount, perCustomerLimit: p.perCustomerLimit,
     cashierMayApply: p.cashierMayApply,
+    ...(p.type === "quantity_tiers" ? { tiers: resolveTiers(p, basePrices) } : {}),
   };
 }
 
@@ -352,7 +435,13 @@ async function expandRules(tx: Tx, rows: Promotion[]): Promise<PromotionRule[]> 
       .where(inArray(products.categoryId, categoryIds));
     for (const r of rowsByCat) productsByCategory.set(r.categoryId, [...(productsByCategory.get(r.categoryId) ?? []), r.id]);
   }
-  return rows.map((p) => toRule(p, productsByCategory));
+  const unitPriced = [...new Set(rows.filter((p) => p.type === "quantity_tiers" && p.tiers?.[0]?.kind === "unit_price").flatMap((p) => p.productIds))];
+  const basePrices = new Map<string, string>();
+  if (unitPriced.length > 0) {
+    const priced = await tx.select({ id: products.id, basePrice: products.basePrice }).from(products).where(inArray(products.id, unitPriced));
+    for (const r of priced) basePrices.set(r.id, r.basePrice);
+  }
+  return rows.map((p) => toRule(p, productsByCategory, basePrices));
 }
 
 /**

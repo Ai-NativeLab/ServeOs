@@ -5,15 +5,19 @@ import { useI18n } from "@/lib/i18n/client";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import type { MenuProduct } from "./ProductCard";
+import type { QuantityTier } from "@/lib/promotion-rules";
+import { QuantityTierPicker } from "./QuantityTierPicker";
 
 export function ProductSheet({
-  product, open, onOpenChange, onAdd, currency,
+  product, open, onOpenChange, onAdd, currency, tiers = [],
 }: {
   product: MenuProduct | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdd: (product: MenuProduct, optionIds: string[], quantity: number) => void;
   currency: string;
+  /** Live quantity-offer tiers for this product (conversion spec §2). */
+  tiers?: QuantityTier[];
 }) {
   const { t, money, text: pick, locale } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
@@ -130,6 +134,8 @@ export function ProductSheet({
               </div>
             );
           })}
+
+          <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

@@ -442,6 +442,13 @@
       "when": 1796658175266,
       "tag": "0062_natural_warpath",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796663308313,
+      "tag": "0063_special_vargas",
+      "breakpoints": true
     }
   ]
 }

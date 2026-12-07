@@ -13,7 +13,7 @@ import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton"
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { Card } from "@/components/ui/card";
 
-const TYPE_LABEL = { percentage: "% off", fixed: "Amount off", free_delivery: "Free delivery", buy_x_get_y: "Buy X get Y" } as const;
+const TYPE_LABEL = { percentage: "% off", fixed: "Amount off", free_delivery: "Free delivery", buy_x_get_y: "Buy X get Y", quantity_tiers: "Quantity offer" } as const;
 
 export default async function PromotionsPage() {
   const ctx = await requirePromotionsPermission();
