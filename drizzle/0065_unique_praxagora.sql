@@ -1,0 +1,1 @@
+ALTER TABLE "orders" ADD COLUMN "landing_page_id" uuid;

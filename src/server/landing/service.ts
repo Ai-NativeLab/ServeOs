@@ -1,4 +1,5 @@
-import { and, asc, eq, like, sql } from "drizzle-orm";
+import { and, asc, count, eq, isNotNull, like, sql } from "drizzle-orm";
+import { orders } from "@/server/ordering/schema";
 import { db } from "@/db/client";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
@@ -241,7 +242,7 @@ export async function duplicateLanding(tenantId: string, id: string, audit?: Aud
   });
 }
 
-/** Every landing page with its product, status and view count (orders are counted per page, #239 item 8). */
+/** Every landing page with its product, status, view count and the orders placed on it. */
 export async function listLandingPages(tenantId: string): Promise<LandingSummary[]> {
   return withTenant(tenantId, async (tx) => {
     const rows = await tx.select({ row: landingPages, nameEn: products.nameEn, nameAr: products.nameAr })
@@ -259,9 +260,11 @@ export async function listLandingPages(tenantId: string): Promise<LandingSummary
   });
 }
 
-/** Placeholder until orders carry their landing page (#239 item 8). */
-async function countOrdersByLanding(_tx: Tx): Promise<Map<string, number>> {
-  return new Map();
+/** Orders placed on each landing page (orders.landing_page_id; RLS scopes it to the store). */
+async function countOrdersByLanding(tx: Tx): Promise<Map<string, number>> {
+  const rows = await tx.select({ id: orders.landingPageId, n: count() }).from(orders)
+    .where(isNotNull(orders.landingPageId)).groupBy(orders.landingPageId);
+  return new Map(rows.filter((r) => r.id !== null).map((r) => [r.id as string, Number(r.n)]));
 }
 
 async function bySlug(tenantId: string, slug: string): Promise<LandingPageRow | null> {

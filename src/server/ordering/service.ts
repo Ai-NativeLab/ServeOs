@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
@@ -18,6 +18,7 @@ import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodEnabled } from "@/server/payments/offline/methods";
 import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
 import { findClaimableProof, markProofAttached } from "@/server/payments/offline/proof-upload";
+import { landingPages } from "@/server/landing/schema";
 import { assertFinite } from "@/shared/errors";
 import { orders, orderItems, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
 import { canTransition } from "./state-machine";
@@ -202,6 +203,14 @@ export function money(n: number): string {
  */
 function isEmailShaped(email: string): boolean {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+/** The id of a published landing page of the transaction's store, or null. */
+async function publishedLandingPageId(tx: Tx, id: string): Promise<string | null> {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
+  const [row] = await tx.select({ id: landingPages.id }).from(landingPages)
+    .where(and(eq(landingPages.id, id), isNotNull(landingPages.published))).limit(1);
+  return row?.id ?? null;
 }
 
 export async function placeOrder(tenantId: string, input: PlaceOrderInput): Promise<PlaceOrderResult> {
@@ -603,6 +612,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // The shopper's payment receipt, claimed by id inside this transaction
     // (row-locked, so two orders cannot share one). Offline methods only.
     const proof = paymentMethod !== "cash" ? await findClaimableProof(tx, input.paymentProofId, now) : null;
+    // Landing-page attribution (#239): recorded only for one of THIS store's
+    // published landing pages (RLS scopes the read); anything else is ignored,
+    // never refused — the order itself is exactly the same either way.
+    const landingPageId = input.landingPageId ? await publishedLandingPageId(tx, input.landingPageId) : null;
 
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
@@ -615,6 +628,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       channel: input.channel ?? "web",
       cashierUserId: input.cashierUserId ?? null,
       customerId: input.customerId ?? null,
+      landingPageId,
       customerName: input.customerName.trim(),
       // The canonical form the validator above checked (#187 review) — spacing,
       // bidi marks and Arabic-Indic digits are presentation, not the number.

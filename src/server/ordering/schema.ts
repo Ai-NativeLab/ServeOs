@@ -86,6 +86,14 @@ export const orders = pgTable("orders", {
    */
   locale: text("locale"),
   cashierUserId: uuid("cashier_user_id"),
+  /**
+   * The landing page the order was placed on (#239) — how reports tell
+   * landing-page orders apart. Set only by placeOrder, and only for one of the
+   * store's published landing pages. Deliberately no foreign key and no index:
+   * either would scan or lock this large table during the deploy; landing pages
+   * are never deleted by the merchant (unpublished instead).
+   */
+  landingPageId: uuid("landing_page_id"),
   rxReviewStatus: rxReviewStatusEnum("rx_review_status").notNull().default("not_required"),
   /** P2: set when a signed-in customer checks out; guest orders stay null forever. */
   customerId: uuid("customer_id"),
