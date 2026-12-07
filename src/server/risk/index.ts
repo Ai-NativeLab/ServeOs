@@ -10,7 +10,10 @@ export {
 export {
   blockPhone, unblockPhone, listBlockedPhones, findBlockedPhone, isPhoneBlocked, assertPhoneNotBlocked, BLOCK_NOTE_MAX,
 } from "./blocklist";
-export { isProtectedShopperOrder, assertShopperMayOrder, assertUnderDailyLimit, type StorefrontContext } from "./enforce";
+export {
+  isProtectedShopperOrder, assertShopperMayOrder, assertUnderDailyLimit, botCheckState, MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN,
+  type StorefrontContext, type BotCheckState,
+} from "./enforce";
 export {
   OrderProtectionError, OrderNotAcceptedError, PhoneOrderLimitError, PhoneConfirmationRequiredError,
   PhoneCodeInvalidError, PhoneCodeLockedError, PhoneCodeRateLimitedError, PhoneCodeSendFailedError,

@@ -12,10 +12,12 @@ import { issueCheckoutToken } from "@/server/missed-orders/checkout-token";
 import { POST } from "./route";
 
 const HOST = "mo-api.serveos.localhost:3000";
+/** The browser's checkout cookie, which the token is bound to (G6 review fix). */
+const COOKIE = "test-browser-cookie-aaaaaaaaaaaaaaaa";
 
-type Opts = { origin?: string | null; slugHeader?: string | null; host?: string };
+type Opts = { origin?: string | null; slugHeader?: string | null; host?: string; cookie?: string };
 const post = (body: unknown, opts: Opts = {}) => {
-  const headers: Record<string, string> = { "content-type": "application/json", host: opts.host ?? HOST };
+  const headers: Record<string, string> = { "content-type": "application/json", host: opts.host ?? HOST, cookie: `serveos_checkout=${opts.cookie ?? COOKIE}` };
   const origin = opts.origin === undefined ? `http://${HOST}` : opts.origin;
   if (origin) headers.origin = origin;
   const slug = opts.slugHeader === undefined ? "mo-api" : opts.slugHeader;
@@ -37,7 +39,7 @@ async function setup(slug = "mo-api") {
   const pie = await createProduct(t.id, { nameEn: "Pie", nameAr: "فطيرة", basePrice: "10", categoryId: cat.id });
   await updateProduct(t.id, pie.id, { isPublished: true });
   const snap = (over: Record<string, unknown> = {}) => ({
-    checkoutToken: issueCheckoutToken(t.id), branchId: branch.id, reason: "refused", reasonDetail: "area_address",
+    checkoutToken: issueCheckoutToken(t.id, COOKIE), branchId: branch.id, reason: "refused", reasonDetail: "area_address",
     customerName: "Mona", customerPhone: "01012345678", whatsappConsent: false,
     lines: [{ productId: pie.id, quantity: 1, selectedOptionIds: [] }],
     formValues: { fulfillmentType: "delivery" }, source: { locale: "en" }, ...over,
@@ -55,6 +57,12 @@ describe("POST /api/missed-orders (G5, #228)", () => {
     const r = await rows(t.id);
     expect(r).toHaveLength(1);
     expect(r[0]).toMatchObject({ reason: "abandoned", reasonDetail: "area_address", customerName: "Mona" });
+  });
+
+  it("keeps nothing for a token presented from another browser (G6 review fix)", async () => {
+    const { t, snap } = await setup();
+    expect((await post(snap(), { cookie: "a-different-browser-cookie-bbbbbbbbbbb" })).status).toBe(204);
+    expect(await rows(t.id)).toHaveLength(0);
   });
 
   it("keeps nothing without a same-site Origin", async () => {
@@ -75,7 +83,7 @@ describe("POST /api/missed-orders (G5, #228)", () => {
     const { t, snap } = await setup();
     const { t: other } = await setup("mo-api-other");
     await post(snap({ checkoutToken: undefined, source: { sessionId: "victim" } }));
-    await post(snap({ checkoutToken: issueCheckoutToken(other.id) }));
+    await post(snap({ checkoutToken: issueCheckoutToken(other.id, COOKIE) }));
     await post(snap({ checkoutToken: "forged.1.sig" }));
     expect(await rows(t.id)).toHaveLength(0);
   });

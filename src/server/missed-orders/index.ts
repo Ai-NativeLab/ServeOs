@@ -16,7 +16,10 @@ export {
   drainMissedOrderFollowUps, notConnectedSender, grantFollowUpPermit, isFollowUpPermit, FOLLOW_UPS_PER_NUMBER,
   type FollowUpSender, type FollowUpAvailability, type FollowUpPermit, type FollowUpRefusal,
 } from "./follow-up";
-export { issueCheckoutToken, verifyCheckoutToken, CHECKOUT_TOKEN_TTL_MS } from "./checkout-token";
+export {
+  issueCheckoutToken, verifyCheckoutToken, refreshCheckoutToken, newCheckoutCookieValue, checkoutTokenKeySource,
+  CHECKOUT_TOKEN_TTL_MS, CHECKOUT_COOKIE, CHECKOUT_COOKIE_MAX_AGE_S, type CheckoutTokenKeySource,
+} from "./checkout-token";
 export { claimPlatformSlot, purgePlatformRateEvents } from "./platform-ledger";
 export { cartFromCatalogue, MAX_CAPTURED_LINES, MAX_CAPTURED_OPTIONS } from "./cart";
 export { MissedOrderNotFoundError, MissedOrderStateError } from "./errors";

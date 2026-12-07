@@ -473,4 +473,5 @@ export const ar: ArabicMessages = {
   "checkout.phoneCodeLabel": "الرمز",
   "checkout.phoneCodeConfirm": "تأكيد وإتمام الطلب",
   "checkout.phoneCodeResend": "إرسال رمز جديد",
+  "checkout.tryAgainMoment": "يرجى الانتظار لحظة ثم إرسال الطلب مرة أخرى. كل ما أدخلته ما زال موجودًا.",
 };

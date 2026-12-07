@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getTenantBySlug, isTenantServable } from "@/server/tenancy";
 import { captureMissedOrder } from "@/server/missed-orders";
-import { verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
+import { CHECKOUT_COOKIE, verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
 import { webFingerprint } from "@/server/audit/fingerprint";
 import { CUSTOMER_COOKIE } from "@/server/customers/require-customer";
 import { validateCustomerSession } from "@/server/customers/service";
@@ -21,8 +21,9 @@ const MAX_BODY_BYTES = 16 * 1024;
  *  - it requires a same-site `Origin`;
  *  - the body is read through a 16 KB cap;
  *  - it requires the checkout token the store's own checkout page was served
- *    with: the token names the store and the checkout session, so a capture
- *    can only ever write that session's own record;
+ *    with, presented with the browser cookie it was issued to: the token names
+ *    the store and the checkout session, so a capture can only ever write
+ *    that session's own record;
  *  - the cart is rebuilt from the catalogue and the limits are applied in
  *    `captureMissedOrder`.
  */
@@ -44,7 +45,8 @@ export async function POST(req: NextRequest) {
   }
   const tenant = await getTenantBySlug(slug);
   if (!tenant || !isTenantServable(tenant)) return done();
-  const session = verifyCheckoutToken(tenant.id, body.checkoutToken);
+  // Bound to the browser's own checkout cookie (G6 review fix).
+  const session = verifyCheckoutToken(tenant.id, body.checkoutToken, req.cookies.get(CHECKOUT_COOKIE)?.value);
   if (!session) return done();
   try {
     // A signed-in shopper is attached from their own session cookie, never the body.

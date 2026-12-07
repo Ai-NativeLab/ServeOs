@@ -12,7 +12,7 @@ import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 import { CheckoutFieldError } from "@/server/checkout-config/errors";
 import { validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail } from "@/lib/checkout-fields";
 import { captureMissedOrder, missedOrderOnPlaced, type CaptureMissedOrderInput } from "@/server/missed-orders";
-import { verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
+import { CHECKOUT_COOKIE, verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
 import { OrderProtectionError, PhoneConfirmationRequiredError } from "@/server/risk/errors";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
@@ -52,9 +52,12 @@ export async function POST(req: NextRequest) {
   // to change the answer: a failed capture is logged and forgotten.
   // The checkout session comes from the token the store's checkout page was
   // served with (review fix) — never from the body. No valid token, no capture.
-  const checkoutSession = verifyCheckoutToken(tenant.id, body.checkoutToken);
+  // The token is good only with the browser cookie it was issued to (G6
+  // review fix): copied to another client, it carries no session there.
+  const jar = await cookies();
+  const checkoutSession = verifyCheckoutToken(tenant.id, body.checkoutToken, jar.get(CHECKOUT_COOKIE)?.value);
   const sessionId = checkoutSession?.sessionId ?? null;
-  const customerSessionCookie = (await cookies()).get(CUSTOMER_COOKIE)?.value;
+  const customerSessionCookie = jar.get(CUSTOMER_COOKIE)?.value;
   const keepMissed = async (reason: CaptureMissedOrderInput["reason"], detail: string) => {
     if (!sessionId) return;
     try {
@@ -155,7 +158,9 @@ export async function POST(req: NextRequest) {
     // the signed token; the honeypot and the shopper's code from the body.
     storefront: {
       sessionId,
-      tokenIssuedAt: checkoutSession?.issuedAt ?? null,
+      tokenId: checkoutSession?.tokenId ?? null,
+      // When the session's checkout page was served: the time floor.
+      tokenIssuedAt: checkoutSession?.startedAt ?? null,
       honeypot: typeof body.website === "string" && body.website ? body.website.slice(0, 200) : null,
       phoneCode: typeof body.phoneCode === "string" && body.phoneCode.trim() ? body.phoneCode.trim().slice(0, 12) : null,
       resendPhoneCode: body.resendPhoneCode === true,

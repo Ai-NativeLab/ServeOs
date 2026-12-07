@@ -442,4 +442,5 @@ export const en = {
   "checkout.phoneCodeLabel": "Code",
   "checkout.phoneCodeConfirm": "Confirm and place order",
   "checkout.phoneCodeResend": "Send a new code",
+  "checkout.tryAgainMoment": "Please wait a moment, then place your order again. Everything you entered is still here.",
 } as const;

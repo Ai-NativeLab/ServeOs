@@ -1,13 +1,15 @@
 import { and, count, gt, notInArray, sql } from "drizzle-orm";
-import type { Tx } from "@/db/with-tenant";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { phoneKey } from "@/lib/phone";
 import { localDateKey } from "@/server/branches/slots";
 import { orders } from "@/server/ordering/schema";
 import type { Locale } from "@/lib/i18n";
-import { canIssueCheckoutTokens } from "@/server/missed-orders/checkout-token";
+import { canIssueCheckoutTokens, checkoutTokenKeySource } from "@/server/missed-orders/checkout-token";
 import { preparePhoneConfirmation, type PhoneCodeGate } from "./phone-confirmation";
-import type { OrderProtection } from "./settings";
-import { OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
+import { getOrderProtection, type OrderProtection } from "./settings";
+import { CheckoutSessionExpiredError, OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
+import { RATE_RULES } from "@/server/customers/limits";
+import { isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "@/server/customers/rate-limits";
 
 /**
  * What the storefront's order route knows about the request, for the phone
@@ -67,6 +69,12 @@ export async function assertShopperMayOrder(tenantId: string, input: {
   locale: Locale;
   now: Date;
 }): Promise<PhoneCodeGate | null> {
+  const { storefront, protection } = input;
+  // Only a rule that relies on the token counts it: with the bot check and
+  // the phone code both off, checkout is exactly as before.
+  if (storefront?.sessionId && (protection.botCheck || protection.phoneConfirmation)) {
+    await claimCheckoutTokenUse(tenantId, { tokenId: storefront.tokenId ?? storefront.sessionId, ip: storefront.ip, now: input.now });
+  }
   if (input.protection.botCheck && input.storefront && looksAutomated(input.storefront, input.protection.minSecondsOnPage, input.now)) {
     throw new OrderNotAcceptedError("bot_suspected");
   }
@@ -74,6 +82,29 @@ export async function assertShopperMayOrder(tenantId: string, input: {
     return preparePhoneConfirmation(tenantId, { phone: input.phone, storefront: input.storefront, locale: input.locale, now: input.now });
   }
   return null;
+}
+
+/** Order submissions one checkout token may make (review fix). */
+export const MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN = RATE_RULES.checkout_token_use[0].max;
+
+/**
+ * Records one order submission against the checkout token's own id (review
+ * fix): a token from one page load is good for a few submissions — enough
+ * for a phone code, a wrong guess or two and a refusal to fix — not for a
+ * script's thousand. Past that the checkout starts a new session, whose time
+ * floor starts again. A silent refresh issues a new token id at most every
+ * 20 minutes, so refreshing cannot mint submissions faster than that.
+ * Anonymous, like the capture: bounded by the ledger, no audit event.
+ */
+async function claimCheckoutTokenUse(tenantId: string, input: { tokenId: string; ip: string | null; now: Date }): Promise<void> {
+  const ok = await withTenant(tenantId, async (tx) => {
+    await lockRateLimits(tx, tenantId);
+    const use: RateSubject = { tenantId, kind: "checkout_token_use", ip: input.ip, target: input.tokenId, customerId: null, now: input.now };
+    if (!(await isWithinLimits(tx, use, RATE_RULES.checkout_token_use))) return false;
+    await recordRateEvent(tx, use);
+    return true;
+  });
+  if (!ok) throw new CheckoutSessionExpiredError();
 }
 
 /**
@@ -114,4 +145,18 @@ export async function assertUnderDailyLimit(
     notInArray(orders.channel, ["pos"]),
   ));
   if ((row?.n ?? 0) >= input.limit) throw new PhoneOrderLimitError(input.limit);
+}
+
+export type BotCheckState = "off" | "no_token_secret" | "active";
+
+/**
+ * What the settings page says about the bot check (review fix). Without a
+ * real checkout token secret the check is weaker than it looks: in production
+ * no token is signed at all, so only the hidden field runs; in development the
+ * fixed key is in the source, so anyone can mint a token with any start time.
+ */
+export async function botCheckState(tenantId: string): Promise<BotCheckState> {
+  if (!(await getOrderProtection(tenantId)).botCheck) return "off";
+  const source = checkoutTokenKeySource();
+  return source === "own" || source === "derived" ? "active" : "no_token_secret";
 }

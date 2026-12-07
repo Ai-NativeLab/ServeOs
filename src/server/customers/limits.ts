@@ -117,6 +117,11 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
   checkout_phone_code_pair: [
     { by: "target", windowMs: HOUR, max: 2 },
   ],
+  // Order submissions per checkout token id (G6 review fix; see
+  // MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN in @/server/risk/enforce).
+  checkout_token_use: [
+    { by: "target", windowMs: DAY, max: 8 },
+  ],
   // One constant target per store: the store-wide allowance of codes sent.
   // Past it only a first code from a new address goes out (review fix).
   checkout_phone_code_store: [

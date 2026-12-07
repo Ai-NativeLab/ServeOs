@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { placeOrder } from "@/server/ordering/service";
 import { setOrderProtection } from "./settings";
-import { OrderNotAcceptedError, OrderProtectionConfigError } from "./errors";
+import { OrderNotAcceptedError, OrderProtectionConfigError, CheckoutSessionExpiredError } from "./errors";
+import { MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN, botCheckState } from "./enforce";
 import { blockPhone } from "./blocklist";
 import { seedProtectionStore } from "./test-helpers";
 import type { StorefrontContext } from "./enforce";
@@ -59,4 +60,45 @@ describe("bot check at checkout", () => {
     await expect(setOrderProtection(t.id, { minSecondsOnPage: 1 }, audit)).rejects.toBeInstanceOf(OrderProtectionConfigError);
     await expect(setOrderProtection(t.id, { minSecondsOnPage: 121 }, audit)).rejects.toBeInstanceOf(OrderProtectionConfigError);
   });
+
+  it("one checkout token is good for at most eight order submissions; then the page must start a new session (review fix)", async () => {
+    const { t, order, audit } = await seedProtectionStore("bot-overuse");
+    await setOrderProtection(t.id, { botCheck: true }, audit);
+    const junk = { lines: [{ productId: "00000000-0000-4000-8000-0000000000ff", quantity: 1, selectedOptionIds: [] }] };
+    const tk = ctx({ tokenId: "tok-overuse-aaaaaaaa" });
+    for (let i = 0; i < MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN; i++) {
+      await expect(placeOrder(t.id, order({ ...junk, storefront: tk }))).rejects.toMatchObject({ code: "order_validation" });
+    }
+    await expect(placeOrder(t.id, order({ storefront: tk }))).rejects.toBeInstanceOf(CheckoutSessionExpiredError);
+    // A refreshed token of the same session has its own allowance.
+    await expect(placeOrder(t.id, order({ storefront: ctx({ tokenId: "tok-overuse-bbbbbbbb" }) }))).resolves.toMatchObject({ orderNumber: 1 });
+  });
+
+  it("with every protection off, a token is never counted", async () => {
+    const { t, order } = await seedProtectionStore("bot-overuse-off");
+    const tk = ctx({ tokenId: "tok-off-aaaaaaaaaaaa" });
+    for (let i = 0; i < MAX_SUBMISSIONS_PER_CHECKOUT_TOKEN + 2; i++) {
+      await expect(placeOrder(t.id, order({ storefront: tk }))).resolves.toBeTruthy();
+    }
+  });
 });
+
+describe("the bot check's state on the settings page (review fix)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("says when the bot check runs without a checkout token secret", async () => {
+    const { t, audit } = await seedProtectionStore("bot-state");
+    expect(await botCheckState(t.id)).toBe("off");
+    await setOrderProtection(t.id, { botCheck: true }, audit);
+    vi.stubEnv("CHECKOUT_TOKEN_SECRET", "");
+    vi.stubEnv("SUPABASE_JWT_SECRET", "");
+    // Development: tokens are signed with a key anyone can read in the source.
+    expect(await botCheckState(t.id)).toBe("no_token_secret");
+    // Production with no secret: no token is signed, only the hidden field runs.
+    vi.stubEnv("NODE_ENV", "production");
+    expect(await botCheckState(t.id)).toBe("no_token_secret");
+    vi.stubEnv("CHECKOUT_TOKEN_SECRET", "a-real-secret-for-this-deployment");
+    expect(await botCheckState(t.id)).toBe("active");
+  });
+});
+

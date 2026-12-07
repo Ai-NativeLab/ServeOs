@@ -18,6 +18,7 @@ import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 import { groupAreas, OTHER_AREAS, type CheckoutArea } from "./area-choice";
 import { createMissedCapture, sendMissedSnapshot, type MissedSnapshot } from "./missed-capture";
+import { CHECKOUT_TOKEN_RENEW_EVERY_MS, renewCheckoutToken } from "./checkout-session";
 import { checkoutStoragePolicy } from "./restore/restored-checkout";
 import {
   resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail, COLUMN_FIELDS,
@@ -168,6 +169,24 @@ export function CheckoutForm({
   }
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // The checkout token (G6 review fix): two hours, bound to this browser's
+  // cookie, renewed silently while the page stays open.
+  const [sessionToken, setSessionToken] = useState<string | null>(checkoutToken);
+  const sessionTokenRef = useRef(sessionToken);
+  useEffect(() => { sessionTokenRef.current = sessionToken; }, [sessionToken]);
+  useEffect(() => {
+    if (checkoutToken === null) return; // this deployment signs no tokens
+    const renew = () => {
+      void renewCheckoutToken(slug, sessionTokenRef.current).then((next) => { if (next) setSessionToken(next); });
+    };
+    const timer = window.setInterval(renew, CHECKOUT_TOKEN_RENEW_EVERY_MS);
+    const onVisible = () => { if (document.visibilityState === "visible") renew(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [checkoutToken, slug]);
   // Order protection (G6, #236): the masked number a WhatsApp code went to
   // when the store asks for one, and the code the shopper types.
   const [codeAsk, setCodeAsk] = useState<{ phone: string; sentTo: string } | null>(null);
@@ -295,7 +314,7 @@ export function CheckoutForm({
 
   const phoneValid = isValidCustomerPhone(phone, country);
   const snapshot = (reason: MissedSnapshot["reason"], reasonDetail?: string): MissedSnapshot => ({
-    checkoutToken: checkoutToken ?? "", branchId, reason, reasonDetail, customerName: name, customerPhone: phone, whatsappConsent,
+    checkoutToken: sessionToken ?? "", branchId, reason, reasonDetail, customerName: name, customerPhone: phone, whatsappConsent,
     // Ids and quantities only: the server names and prices the cart from the catalogue.
     lines: cart.lines.map((l) => ({
       productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds, dimensions: l.dimensions,
@@ -313,7 +332,7 @@ export function CheckoutForm({
   // shopper stops typing, and one more when the page goes away. Never without
   // a valid phone or a checkout token; never once submit has started, never
   // after the order was placed (`capture`, review fix).
-  const canCapture = checkoutToken !== null && phoneValid && cart.lines.length > 0;
+  const canCapture = sessionToken !== null && phoneValid && cart.lines.length > 0;
   const snapshotRef = useRef<(() => MissedSnapshot) | null>(null);
   useEffect(() => {
     snapshotRef.current = canCapture ? () => snapshot("abandoned") : null;
@@ -435,7 +454,7 @@ export function CheckoutForm({
           // Missed orders (G5, #228): the server keeps a refused attempt under
           // this page's checkout token, and closes the shopper's missed orders
           // once the order is placed; a cart link's record becomes converted.
-          checkoutToken: checkoutToken ?? undefined,
+          checkoutToken: sessionToken ?? undefined,
           whatsappConsent,
           restoreToken: restoreToken ?? undefined,
           missedFormValues: snapshot("refused").formValues,
@@ -488,6 +507,14 @@ export function CheckoutForm({
           // Not a refusal: the store sent a code to the phone on WhatsApp.
           setCodeAsk({ phone, sentTo: data.sentTo ?? "" });
           setPhoneCode("");
+        } else if (data.code === "checkout_session_expired" && checkoutToken !== null) {
+          // This page's session is used up or gone (G6 review fix): start a
+          // new one, keep everything the shopper typed, and ask them to try
+          // again in a moment (a new session's time floor starts now).
+          const next = await renewCheckoutToken(slug, sessionTokenRef.current, true);
+          if (next) setSessionToken(next);
+          setCodeAsk(null);
+          setError(next ? t("checkout.tryAgainMoment") : apiErrorMessage({ t, locale }, data));
         } else if (data.code === "phone_code_locked" || data.code === "phone_code_rate_limited" || data.code === "phone_code_send_failed") {
           setCodeAsk(null);
           setError(apiErrorMessage({ t, locale }, data));

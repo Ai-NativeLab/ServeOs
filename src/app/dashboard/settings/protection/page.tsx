@@ -1,6 +1,6 @@
 import { requireCustomersPermission } from "../../customers-permission";
 import {
-  listBlockedPhones, getOrderProtection, phoneConfirmationState, BLOCK_NOTE_MAX, MAX_DAILY_LIMIT, MIN_SECONDS_RANGE,
+  listBlockedPhones, getOrderProtection, phoneConfirmationState, botCheckState, BLOCK_NOTE_MAX, MAX_DAILY_LIMIT, MIN_SECONDS_RANGE,
   type PhoneConfirmationState,
 } from "@/server/risk";
 import { getTenantById } from "@/server/tenancy";
@@ -24,8 +24,9 @@ const CONFIRMATION_NOTE: Record<PhoneConfirmationState, string> = {
 /** Settings → Order protection (G6, #236): limits, phone code, bot check, blocked numbers. customers:manage. */
 export default async function OrderProtectionPage() {
   const ctx = await requireCustomersPermission();
-  const [blocked, tenant, settings, confirmation] = await Promise.all([
+  const [blocked, tenant, settings, confirmation, botCheck] = await Promise.all([
     listBlockedPhones(ctx.tenantId), getTenantById(ctx.tenantId), getOrderProtection(ctx.tenantId), phoneConfirmationState(ctx.tenantId),
+    botCheckState(ctx.tenantId),
   ]);
   const tz = tenant?.timezone ?? "Africa/Cairo";
 
@@ -71,7 +72,14 @@ export default async function OrderProtectionPage() {
               <Input id="min-seconds" name="minSecondsOnPage" type="number" min={MIN_SECONDS_RANGE.min} max={MIN_SECONDS_RANGE.max}
                 defaultValue={settings.minSecondsOnPage} className="w-20" />
             </div>
-            <p className="ps-6 text-xs text-muted-foreground">Refuses a submit that fills a hidden field, does not come from your checkout page, or arrives faster than a person could fill the form. The shopper sees the same neutral message as a blocked number.</p>
+            <p className="ps-6 text-xs text-muted-foreground">Refuses a submit that does not come from your checkout page in the shopper&rsquo;s own browser. A submit that fills a hidden field or arrives faster than a person could fill the form is not lost: the shopper keeps everything they typed and is asked to try again in a moment, and the attempt appears in Missed orders.</p>
+            {botCheck === "no_token_secret" && (
+              <p className="ms-6 rounded-md border border-status-pending-fg/30 bg-status-pending/10 px-3 py-2 text-xs font-medium text-status-pending-fg" data-testid="bot-check-no-secret">
+                Running without a checkout token secret: this deployment has no CHECKOUT_TOKEN_SECRET (or SUPABASE_JWT_SECRET), so checkout
+                sessions cannot be signed securely and the check cannot reliably tell your checkout page from a script — in production only the
+                hidden field is checked. Ask your administrator to set the secret.
+              </p>
+            )}
           </fieldset>
           <div><SubmitButton size="sm">Save rules</SubmitButton></div>
         </ToastForm>
