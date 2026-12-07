@@ -3,7 +3,7 @@ import { currentCustomer } from "@/server/customers/require-customer";
 import { isTenantServable, getCheckoutPricing } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { listBranches } from "@/server/branches/service";
-import { getBranchOpenState, listSlots, localDateKey } from "@/server/branches/slots";
+import { getBranchOpenState, listSlots, localDateKey, storefrontHoursView } from "@/server/branches/slots";
 import { formatSlotLabel } from "@/lib/datetime";
 import { getI18n } from "@/lib/i18n/server";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
@@ -92,7 +92,8 @@ export default async function CheckoutPage({
   }
 
   const now = new Date();
-  const openState = getBranchOpenState(branch, tenant.timezone, now);
+  // S1: opening hours never close a store without premises (it only ships).
+  const openState = getBranchOpenState(storefrontHoursView(branch, caps.premises), tenant.timezone, now);
   const today = localDateKey(now, tenant.timezone);
   const slots: SlotOption[] = listSlots(branch, tenant.timezone, now).map((d) => ({
     iso: d.toISOString(),

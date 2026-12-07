@@ -159,8 +159,21 @@ offered beside pickup and delivery. Restaurants and timber never see it.
   so every existing screen shows the destination without change,
   `delivery_area_name_snapshot` = governorate and `delivery_address_text` = the
   flattened address.
-- With `premises` off, a **web** order for `pickup` or `delivery` is refused
-  (`fulfilment_not_offered`). POS and WhatsApp are not changed by this package.
+- With `premises` off, an order for `pickup` or `delivery` is refused
+  (`fulfilment_not_offered`) on **every** channel — web, WhatsApp and POS.
+- **WhatsApp bot.** With `premises` off the bot never asks "Pickup or delivery?":
+  checkout (and any fulfilment or confirm step left over in a conversation) mints the
+  existing storefront handoff, whose checkout offers shipping only and collects the
+  address. The bot never places an order for such a store itself.
+- **The implicit branch is fixed.** With `premises` off `createBranch` and
+  `deleteBranch` (which deactivates) refuse with `capability_not_enabled`, and the
+  branch pages redirect to the shipping settings. Renaming it and the pause switch
+  stay available.
+- **POS orders queue.** Shows `shipping` as "Shipping" and its `out_for_delivery` as
+  "Shipped". A ready shipped order gets no button: the server moves it only to
+  `out_for_delivery`, which the POS status endpoint does not take, so it is marked
+  shipped from the dashboard; the till completes it once shipped. Pickup and delivery
+  are unchanged.
 
 **State machine.** No new states (courier states come with S6). The only change:
 `ready → out_for_delivery` is allowed for `shipping` as it is for `delivery`. For a
@@ -179,7 +192,11 @@ shopper's language instead of the merchant's own spelling.
 `OnlineStoreStorefront` is built from the shop template (`StorefrontShell` +
 `ShopBrowser`): no branch selector, no opening-hours banner or label, the hero shows
 the shipping estimate across active zones ("Delivery in 2–5 days"). Paused stores
-show the existing paused state. The descriptor's `storefront.template` type widens to
+show the existing paused state. Opening hours never show the store "Closed": with
+`premises` off the storefront and checkout read the branch through
+`storefrontHoursView` (`src/server/branches/slots.ts`), which empties its hours —
+"always open" — so only the pause switch closes it, as only the pause switch stops a
+shipped order. The descriptor's `storefront.template` type widens to
 `"menu" | "shop" | "store"`.
 
 Checkout for shipping collects the full address and shows the zone fee (or "Free")
@@ -218,7 +235,9 @@ The demo band and screenshot matrix stay on the four trades that have demo tenan
 - Order protection (blocklist, limits, delivery score) — **G6**.
 - Per-order wallet pricing for online sellers — **E1** (decision T3).
 - An online-store demo tenant and marketing screenshots for it.
-- POS and WhatsApp-bot shipping: both keep today's pickup/delivery behaviour.
+- Taking a shipped order **in** the WhatsApp chat or at the POS (address capture,
+  zone choice): the bot hands off to the storefront and the POS only advances
+  orders placed elsewhere. Premises verticals keep today's pickup/delivery there.
 - Arabic dashboard copy: the merchant dashboard is English-only today.
 
 ## Testing

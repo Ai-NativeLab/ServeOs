@@ -6,7 +6,7 @@ import { getPublishedMenu } from "@/server/catalog/service";
 import { getActiveBanners } from "@/server/banners/service";
 import { listBranches, listDeliveryAreas } from "@/server/branches/service";
 import { hasFeature } from "@/server/entitlements/service";
-import { getBranchOpenState, isBranchOrderableAt } from "@/server/branches/slots";
+import { getBranchOpenState, isBranchOrderableAt, storefrontHoursView } from "@/server/branches/slots";
 import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { getPopularProductIds } from "@/server/catalog/popular";
 import { createI18n } from "@/lib/i18n";
@@ -60,10 +60,13 @@ export default async function Home({
     // our brand. The tenant comes from the host header, never from the token.
     const handoffToken = handoff ? await redeemHandoff(tenant.id, handoff) : null;
 
+    // S1: without premises the store ships around the clock, so opening hours
+    // never show it "Closed" — only the pause switch does (storefrontHoursView).
+    const caps = getCapabilities(selectStorefrontTemplate(tenant.vertical as VerticalId));
     const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet] = await Promise.all([
       getActiveBanners(tenant.id),
       getPublishedMenu(tenant.id, branchId),
-      listBranches(tenant.id),
+      listBranches(tenant.id).then((rows) => rows.map((b) => storefrontHoursView(b, caps.premises))),
       hasFeature(tenant.id, "online_ordering"),
       getWhatsappNumber(tenant.id),
       getPopularProductIds(tenant.id),
@@ -91,7 +94,6 @@ export default async function Home({
 
     // S1: a store without premises quotes its shipping estimate instead of a
     // delivery-area ETA — the widest range across its active zones.
-    const caps = getCapabilities(selectStorefrontTemplate(tenant.vertical as VerticalId));
     const zones = !caps.premises && caps.shipping ? await listActiveShippingZones(tenant.id) : [];
     const shipsInLabel = zones.length === 0
       ? undefined
