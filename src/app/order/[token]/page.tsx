@@ -17,6 +17,10 @@ import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
 import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
+import { OnlinePaymentPanel } from "./OnlinePaymentPanel";
+import { onlinePaymentState } from "./online-payment-state";
+import { expireIfOverdue } from "@/server/payments/gateway/expiry";
+import { paymentInFlight, paymentMayBeInProgress } from "@/server/payments/gateway/checkout";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -35,7 +39,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   }
 
   const tenant = await getRequestTenantBySlug(slug);
-  const order = tenant ? await getOrderByToken(tenant.id, token) : null;
+  let order = tenant ? await getOrderByToken(tenant.id, token) : null;
+  // #49: expire an overdue unpaid online order on read (stock released, shown as expired).
+  if (tenant && order && (await expireIfOverdue(tenant.id, order))) order = await getOrderByToken(tenant.id, token);
   if (!tenant || !order) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
@@ -73,6 +79,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   // gets the area's Arabic name when the area still exists and has one.
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
+  const onlinePayment = onlinePaymentState(order);
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
@@ -107,13 +114,25 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           </div>
         )}
 
+        {onlinePayment && (
+          <OnlinePaymentPanel
+            token={token}
+            slug={slug}
+            initialState={onlinePayment}
+            dueLabel={order.paymentDueAt ? formatDayTime(order.paymentDueAt, tenant.timezone, locale) : null}
+            initialInFlight={onlinePayment === "awaiting" ? await paymentInFlight(tenant.id, order.id) : false}
+          />
+        )}
+
         <StatusPoller
           token={token}
           slug={slug}
           initialStatus={order.status}
           steps={steps}
           terminal={["completed", "rejected", "cancelled"]}
-          cancellable={order.status === "pending"}
+          // #49 review: an online order is the shopper's to cancel only while no
+          // payment is confirmed or possibly in progress (the server enforces it too).
+          cancellable={order.status === "pending" && (!onlinePayment || (onlinePayment === "awaiting" && !(await paymentMayBeInProgress(tenant.id, order.id, order.paymentDueAt))))}
           statusLabels={statusLabels}
           // Scoped to the tenant whose storefront host served this page — a
           // customer cannot ask to listen anywhere else.

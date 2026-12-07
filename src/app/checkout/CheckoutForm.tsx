@@ -14,6 +14,11 @@ import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 
+/** https only — except on a plain-http local dev page, where the fake gateway's stand-in page is http too. */
+function isSafeCheckoutUrl(url: string): boolean {
+  return url.startsWith("https://") || (window.location.protocol === "http:" && url.startsWith("http://"));
+}
+
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
 
@@ -32,6 +37,9 @@ function loadCustomer(): SavedCustomer {
   }
 }
 
+/** #49: the online methods a connected gateway adds to checkout. */
+export type GatewayMethodOption = "card" | "wallet";
+
 export type OfflineMethodOption = {
   type: string;
   label: string;
@@ -44,6 +52,7 @@ export type OfflineMethodOption = {
 
 export function CheckoutForm({
   slug, branchId, branchName, pricing, currency, openNow, slots, methods,
+  gatewayMethods = [],
   country = "EG",
   initialName = "", initialPhone = "", initialAddress = "", initialEmail = "",
   fiscalEnabled = false,
@@ -60,6 +69,8 @@ export function CheckoutForm({
   openNow: boolean;
   slots: SlotOption[];
   methods: OfflineMethodOption[];
+  /** #49: card/wallet through the store's own Paymob account. Empty when none is connected — the form is then exactly what it was. */
+  gatewayMethods?: GatewayMethodOption[];
   country?: string;
   initialName?: string;
   initialPhone?: string;
@@ -158,6 +169,7 @@ export function CheckoutForm({
   const branchMismatch = cart.lines.length > 0 && cart.branchId !== null && cart.branchId !== branchId;
   const selectedMethod = methods.find((m) => m.type === payMethod) ?? null;
   const missingPaymentRef = selectedMethod !== null && !payRef.trim();
+  const payingOnline = gatewayMethods.includes(payMethod as GatewayMethodOption);
 
   async function submit() {
     setError(null);
@@ -199,9 +211,14 @@ export function CheckoutForm({
     // which for a mistyped email points the customer at the wrong field
     // entirely. The server check stays (this route is public and the form is
     // not the only caller); this one is what makes the message actionable.
-    const emailError = checkoutEmailError(fiscalEnabled, email);
+    const emailError = checkoutEmailError(fiscalEnabled || payingOnline, email);
     if (emailError) {
       setError(t("checkout.emailInvalid"));
+      return;
+    }
+    // Paying online needs an email (Paymob requires one); optional otherwise.
+    if (payingOnline && !email.trim()) {
+      setError(t("checkout.emailRequiredOnline"));
       return;
     }
     setSubmitting(true);
@@ -223,6 +240,9 @@ export function CheckoutForm({
           locale,
           customerName: name, customerPhone: phone, notes,
           ...checkoutEmailPayload(fiscalEnabled, email),
+          // Sent to the store's Paymob account for this payment only — a separate
+          // field from the fiscal email, whose use is restricted to tax receipts.
+          ...(payingOnline ? { payerEmail: email.trim() } : {}),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
           scheduledFor: when === "scheduled" ? slotIso : undefined,
@@ -280,6 +300,14 @@ export function CheckoutForm({
         placedAt: new Date().toISOString(), status: "pending",
       });
       clearCart();
+      // Online payment: off to the store's Paymob checkout. The server checked
+      // the host; this is the browser's own belt-and-braces. If the payment
+      // could not start, the order page offers "Pay now" until it expires.
+      const checkoutUrl = (data as { payment?: { checkoutUrl?: string } }).payment?.checkoutUrl;
+      if (payingOnline && checkoutUrl && isSafeCheckoutUrl(checkoutUrl)) {
+        window.location.href = checkoutUrl;
+        return;
+      }
       window.location.href = `/order/${placed.statusToken}`;
     } catch {
       setError(t("common.networkError"));
@@ -594,11 +622,26 @@ export function CheckoutForm({
             className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
           >
             <option value="cash">{t("checkout.cashOnDelivery")}</option>
+            {gatewayMethods.map((m) => (
+              <option key={m} value={m}>{t(m === "card" ? "checkout.payByCard" : "checkout.payByWallet")}</option>
+            ))}
             {methods.map((m) => (
               <option key={m.type} value={m.type}>{paymentMethodLabel({ t }, m)}</option>
             ))}
           </select>
         </div>
+        {payingOnline && (
+          <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
+            <p className="text-ink">{t("checkout.onlinePayHelp")}</p>
+            {/* The fiscal email field above already collects it when shown. */}
+            {!fiscalEnabled && (
+              <div className="mt-2 grid gap-1.5">
+                <Label htmlFor="co-payer-email">{t("checkout.payerEmail")}</Label>
+                <Input id="co-payer-email" type="email" dir="ltr" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+              </div>
+            )}
+          </div>
+        )}
         {selectedMethod && (
           <div className="rounded-lg border border-border bg-muted/40 p-3 text-sm">
             {selectedMethod.type === "bank" ? (
@@ -722,7 +765,9 @@ export function CheckoutForm({
       >
         {submitting
           ? t("checkout.placing")
-          : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
+          : payingOnline
+            ? t("checkout.placeAndPay", { total: money(totals.total, currency) })
+            : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
     </div>

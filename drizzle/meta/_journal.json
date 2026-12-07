@@ -428,6 +428,27 @@
       "when": 1796598464518,
       "tag": "0060_stale_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796604523530,
+      "tag": "0061_flawless_natasha_romanoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796654809319,
+      "tag": "0062_pink_star_brand",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796658573445,
+      "tag": "0063_lumpy_masked_marvel",
+      "breakpoints": true
     }
   ]
 }

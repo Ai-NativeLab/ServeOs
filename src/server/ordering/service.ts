@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
@@ -26,6 +26,10 @@ import { canTransition } from "./state-machine";
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
+import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
+import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway/schema";
+import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
+import { attemptInFlight } from "@/server/payments/gateway/timing";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
@@ -146,6 +150,12 @@ export type PlaceOrderInput = {
    * the resulting `pos.replay.price_drift` audit event for diagnosis only.
    */
   replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  /**
+   * #49 review: the store owner's preview of a TEST-mode gateway, proven by a
+   * verified preview token (`@/server/payments/gateway/preview`) — set by the
+   * order route only, never from a request body field.
+   */
+  gatewayPreview?: boolean;
   /** Runs inside the SAME transaction after the order is written. POS uses this
    *  to make tenders + receipt atomic with the order. Throwing rolls everything back. */
   onPlaced?: (tx: Parameters<Parameters<typeof withTenant>[1]>[0], placed: PlaceOrderResult) => Promise<void>;
@@ -219,7 +229,18 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const paymentMethod = input.paymentMethod ?? "cash";
   let paymentStatus: "unpaid" | "pending_verification" = "unpaid";
   let paymentReference: string | null = null;
-  if (paymentMethod !== "cash") {
+  // #49: card/wallet are paid online through the tenant's OWN gateway account.
+  // The order is created unpaid with a deadline; only the gateway's verified
+  // callback marks it paid (`@/server/payments/gateway/webhook`). Web only — the
+  // till records card tenders itself, and WhatsApp has no checkout page.
+  const isGatewayPaid = paymentMethod === "card" || paymentMethod === "wallet";
+  let gatewayWindowMinutes = 0;
+  if (isGatewayPaid) {
+    if ((input.channel ?? "web") !== "web") throw new PaymentMethodNotEnabledError(paymentMethod);
+    const terms = await getGatewayCheckoutTerms(tenantId, { preview: input.gatewayPreview === true });
+    if (!terms.methods.includes(paymentMethod)) throw new PaymentMethodNotEnabledError(paymentMethod);
+    gatewayWindowMinutes = terms.windowMinutes;
+  } else if (paymentMethod !== "cash") {
     if (!(await isMethodEnabled(tenantId, paymentMethod))) throw new PaymentMethodNotEnabledError(paymentMethod);
     if (!input.paymentReference?.trim()) throw new InvalidProofError();
     paymentStatus = "pending_verification";
@@ -596,7 +617,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
 
     // The shopper's payment receipt, claimed by id inside this transaction
     // (row-locked, so two orders cannot share one). Offline methods only.
-    const proof = paymentMethod !== "cash" ? await findClaimableProof(tx, input.paymentProofId, now) : null;
+    const proof = paymentMethod !== "cash" && !isGatewayPaid ? await findClaimableProof(tx, input.paymentProofId, now) : null;
 
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
@@ -625,6 +646,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       total: money(totals.total),
       statusToken,
       scheduledFor,
+      paymentDueAt: isGatewayPaid ? new Date(now.getTime() + gatewayWindowMinutes * 60_000) : null,
       // Replay: the till's own clock, not whenever the reconnect happened to
       // flush this event — see the `replay` field's doc comment.
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
@@ -763,6 +785,80 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   return result;
 }
 
+/**
+ * #49: cancels ONE card/wallet order whose payment deadline passed with no
+ * confirmed payment, and gives its stock back — the same reversal a cancel
+ * does. Guarded: only `pending` + `unpaid` + overdue moves, so a payment that
+ * landed a moment earlier wins and this returns false. A payment arriving
+ * AFTER this is flagged `paid_after_cancel` by the webhook, never applied.
+ */
+export async function expireUnpaidOnlineOrder(tenantId: string, orderId: string, now: Date = new Date()): Promise<boolean> {
+  const tenant = await getTenantById(tenantId);
+  const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
+  const expired = await withTenant(tenantId, async (tx) => {
+    // Serialized with startOrderPayment (which locks the same row) so a retry
+    // cannot start between the in-flight check below and the cancel.
+    const [current] = await tx.select({ paymentDueAt: orders.paymentDueAt }).from(orders).where(eq(orders.id, orderId)).for("update").limit(1);
+    if (!current) return null;
+    // #49 review: never while a payment may still be landing — an attempt whose
+    // gateway window has not ended PAYMENT_GRACE_MS ago. The deadline alone is
+    // not enough: the shopper may have paid in the window's last seconds.
+    const open = await tx.select({ status: paymentAttempts.status, expiresAt: paymentAttempts.expiresAt })
+      .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, orderId), eq(paymentAttempts.status, "created")));
+    if (open.some((a) => attemptInFlight(a, current.paymentDueAt, now))) return null;
+    // Nor while a success callback for it waits to be confirmed with the
+    // gateway (the payments worker keeps asking; it gives up after 72 hours).
+    const [unverified] = await tx.select({ id: paymentGatewayEvents.id }).from(paymentGatewayEvents)
+      .where(and(eq(paymentGatewayEvents.orderId, orderId), eq(paymentGatewayEvents.outcome, "unverified"))).limit(1);
+    if (unverified) return null;
+    const [updated] = await tx.update(orders)
+      .set({ status: "cancelled", cancelReason: "payment_expired", updatedAt: now })
+      .where(and(
+        eq(orders.id, orderId), eq(orders.status, "pending"), eq(orders.paymentStatus, "unpaid"),
+        inArray(orders.paymentMethod, ["card", "wallet"]), lt(orders.paymentDueAt, now),
+      ))
+      .returning();
+    if (!updated) return null;
+    await restockOrderItems(tx, tenantId, orderId, caps);
+    await tx.update(paymentAttempts).set({ status: "expired", updatedAt: now })
+      .where(and(eq(paymentAttempts.orderId, orderId), inArray(paymentAttempts.status, ["created", "failed"])));
+    await tx.insert(orderStatusEvents).values({
+      tenantId, orderId, fromStatus: "pending", toStatus: "cancelled", changedByUserId: null, reason: "payment_expired",
+    });
+    await recordAuditEvent(
+      { tenantId, branchId: updated.branchId, actorUserId: null, fingerprint: emptyFingerprint() },
+      { action: "order.payment_expired", entityType: "order", entityId: orderId,
+        summary: `Order #${updated.orderNumber} cancelled: online payment not received in time`,
+        metadata: { paymentMethod: updated.paymentMethod, paymentDueAt: updated.paymentDueAt?.toISOString() ?? null, total: updated.total },
+        actorType: "system" },
+      tx,
+    );
+    return updated;
+  });
+  if (!expired) return false;
+  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
+  await publishTenantEvent(tenantId, { type: "stock.changed", entityIds: [orderId] });
+  return true;
+}
+
+/** Every overdue unpaid online order of one tenant, oldest first. Returns how many expired. */
+export async function expireOverdueOnlineOrders(tenantId: string, now: Date = new Date(), limit = 50): Promise<number> {
+  const due = await withTenant(tenantId, (tx) => tx.select({ id: orders.id }).from(orders)
+    .where(and(
+      lt(orders.paymentDueAt, now), eq(orders.status, "pending"), eq(orders.paymentStatus, "unpaid"),
+      inArray(orders.paymentMethod, ["card", "wallet"]),
+    ))
+    .orderBy(asc(orders.paymentDueAt)).limit(limit));
+  let n = 0;
+  for (const o of due) if (await expireUnpaidOnlineOrder(tenantId, o.id, now)) n++;
+  return n;
+}
+
+/** A card/wallet order the gateway has not (yet) confirmed payment for. */
+export function isAwaitingOnlinePayment(order: Pick<Order, "paymentMethod" | "paymentStatus">): boolean {
+  return (order.paymentMethod === "card" || order.paymentMethod === "wallet") && order.paymentStatus === "unpaid";
+}
+
 export async function getOrderByToken(tenantId: string, token: string): Promise<OrderWithItems | null> {
   return withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.statusToken, token)).limit(1);
@@ -868,6 +964,15 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
     if (!order) throw new OrderNotFoundError();
     if (order.status !== "pending" || !canTransition(order.status, "cancelled", order.fulfillmentType)) {
       throw new InvalidTransitionError(order.status, "cancelled");
+    }
+    // #49 review: once an online payment is confirmed — or may be happening at
+    // the gateway right now — the shopper cannot walk away from it here: the
+    // store cancels it, which refunds the payment through the gateway.
+    if (order.paymentMethod === "card" || order.paymentMethod === "wallet") {
+      if (order.paymentStatus !== "unpaid") throw new OnlinePaymentNotCancellableError("paid");
+      const open = await tx.select({ status: paymentAttempts.status, expiresAt: paymentAttempts.expiresAt })
+        .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")));
+      if (open.some((a) => attemptInFlight(a, order.paymentDueAt, new Date()))) throw new OnlinePaymentNotCancellableError("in_flight");
     }
     // The status guard in the WHERE makes the UPDATE itself the serialization
     // point: under READ COMMITTED it re-evaluates against the latest committed
@@ -976,6 +1081,12 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     // in the payments queue. Cancelling/rejecting stays exempt so a blocked
     // order is never stuck; COD (`unpaid`) is unaffected — unpaid by design,
     // not unverified.
+    // #49: an online (card/wallet) order nobody has paid for must not enter
+    // the kitchen at all — the shopper may still walk away, and expiry would
+    // then cancel an order the kitchen had started. Cancel/reject stay open.
+    if (isAwaitingOnlinePayment(order) && to !== "cancelled" && to !== "rejected") {
+      throw new AwaitingOnlinePaymentError(to);
+    }
     const RELEASE_TARGETS: readonly OrderStatus[] = ["ready", "out_for_delivery", "completed"];
     if (order.paymentStatus === "pending_verification" && RELEASE_TARGETS.includes(to)) {
       throw new PaymentNotVerifiedError(to);
@@ -1006,6 +1117,15 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   // are watching refetch on this, so a status the dashboard just set is on the
   // storefront within a second instead of on the next poll.
   await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
+  // #49 review: a cancelled/rejected order that was paid online gives the money
+  // back through the gateway — or, if the gateway does not confirm, alerts the
+  // owner. Never fails the cancel itself: the order IS cancelled either way.
+  if ((to === "cancelled" || to === "rejected") && (updated.paymentMethod === "card" || updated.paymentMethod === "wallet")
+    && (updated.paymentStatus === "paid" || updated.paymentStatus === "partially_refunded")) {
+    // Imported lazily: the gateway refund module imports this one.
+    const { refundCancelledOnlineOrder } = await import("@/server/payments/gateway/refunds");
+    await refundCancelledOnlineOrder(tenantId, orderId, userId);
+  }
   return updated;
 }
 
@@ -1024,6 +1144,8 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
     if (order.paymentStatus === "pending_verification") {
       throw new InvalidTransitionError(order.paymentStatus, "paid");
     }
+    // #49: only the gateway's verified callback can pay an online order.
+    if (isAwaitingOnlinePayment(order)) throw new AwaitingOnlinePaymentError("paid");
     const [updated] = await tx.update(orders)
       .set({ paymentStatus: "paid", updatedAt: new Date() })
       .where(eq(orders.id, orderId)).returning();

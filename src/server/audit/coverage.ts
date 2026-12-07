@@ -62,6 +62,13 @@ export const AUDITED_SERVICE_FILES = [
   // The scheduled purge emits one summary event per store.
   "src/server/payments/offline/proof-upload.ts",
   "src/server/payments/offline/proof-cleanup.ts",
+  // Online payment gateway (#49): every connection change, payment, flag,
+  // expiry and gateway refund emits on its own transaction.
+  "src/server/payments/gateway/config.ts",
+  "src/server/payments/gateway/checkout.ts",
+  "src/server/payments/gateway/webhook.ts",
+  "src/server/payments/gateway/refunds.ts",
+  "src/server/payments/gateway/worker.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",
@@ -262,6 +269,15 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // and audited only when it is attached to an order: placeOrder emits
   // payment.proof_attached on the same transaction as markProofAttached.
   "proof-upload.uploadPaymentProof": "anonymous upload recorded in payment_proof_uploads; payment.proof_attached emitted by placeOrder when it joins an order",
+  // A callback whose signature failed changes no state; the row is evidence
+  // (capped per tenant per hour). Auditing it would let anyone with a junk
+  // signature append to the tamper-evident chain — a flood vector, not a record.
+  "webhook.storeInvalid": "rejected-signature evidence row in payment_gateway_events, capped; no state change to audit",
+  // #49 review: the event row is the webhook's dedupe key and evidence; what
+  // happens because of it (paid, flagged, failed) is audited by `decide` /
+  // `flag` on the same transaction. `finisher` only stamps that outcome on it.
+  "webhook.apply": "stores the dedupe/evidence event; the decision on it is audited by decide/flag on the same transaction",
+  "webhook.finisher": "stamps the decided outcome on the stored event; the decision itself is audited by decide/flag",
   "proof-upload.markProofAttached": "payment.proof_attached emitted by its only caller, placeOrder, on the same transaction",
   // Session primitives are not domain actions; auth.login / auth.logout are
   // emitted at the action boundary (loginAction / registerAction / signOutAction).

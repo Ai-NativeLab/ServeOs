@@ -6,7 +6,7 @@ import { isMessageKey, type I18n, type MessageKey } from "./index";
  * is missing. The route words these itself, in the language the request
  * declared, so its text is used as sent.
  */
-const SERVER_WORDED = new Set(["out_of_stock", "minimum_order_not_met", "invalid_phone", "rx_required", "quota_exceeded"]);
+const SERVER_WORDED = new Set(["out_of_stock", "minimum_order_not_met", "invalid_phone", "rx_required", "quota_exceeded", "payment_not_startable"]);
 
 /**
  * What to show a shopper when an API call is refused.

@@ -7,6 +7,8 @@ import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
 import { transitionOrderAction, markPaidAction } from "./actions";
 import { RefundForm } from "./RefundForm";
+import { orderRefundsViaGateway, listUnsettledGatewayRefunds } from "@/server/payments/gateway/refunds";
+import { resolveGatewayRefundAction } from "./refund-actions";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
 import { can } from "@/server/rbac/authorize";
 import { recordCustomerPiiView } from "@/server/audit/read-events";
@@ -38,6 +40,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // PII — log that it was viewed (the storefront's own-order view does not qualify).
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
+  // #49: an online-paid order is refunded back through the store's gateway.
+  const onlineRefund = await orderRefundsViaGateway(tenantId, id);
+  // #49 review: gateway refunds whose outcome is not settled yet block further refunds — say so, and let the owner settle them.
+  const unsettledRefunds = onlineRefund ? await listUnsettledGatewayRefunds(tenantId, id) : [];
+  const canResolveRefunds = can(ctx.roleKeys, "payments:manage");
   const tenant = await getTenantById(tenantId);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
@@ -251,12 +258,47 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         )}
       </div>
 
-      {canRefund && netPaidRemaining > 0.001 && order.status !== "cancelled" && order.status !== "rejected" && (
+      {unsettledRefunds.length > 0 && (
+        <Card className="mb-4 border-amber-500/40 bg-amber-500/10 p-4" data-testid="unsettled-gateway-refunds">
+          <h2 className="eyebrow text-amber-800 dark:text-amber-200">Refund outcome not confirmed</h2>
+          {unsettledRefunds.map((a) => (
+            <div key={a.id} className="mt-2 text-sm">
+              <p>
+                {a.kind === "void" ? "Void" : "Refund"} of <span className="font-mono">{Number(a.amount).toFixed(2)}</span>{" "}
+                {a.status === "unknown"
+                  ? "— Paymob did not answer, so it may or may not have gone through. ServeOS checks with Paymob every 15 minutes; until it is settled, no other refund can be made on this order."
+                  : "— confirmed by Paymob but not recorded yet. Submit the same refund again to finish recording it."}
+              </p>
+              {a.status === "unknown" && canResolveRefunds && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <ToastForm action={resolveGatewayRefundAction} successMessage="Recorded as refunded">
+                    <input type="hidden" name="orderId" value={id} />
+                    <input type="hidden" name="attemptId" value={a.id} />
+                    <input type="hidden" name="outcome" value="refunded" />
+                    <SubmitButton size="sm" variant="outline">Paymob shows it refunded</SubmitButton>
+                  </ToastForm>
+                  <ToastForm action={resolveGatewayRefundAction} successMessage="Released — you can refund again">
+                    <input type="hidden" name="orderId" value={id} />
+                    <input type="hidden" name="attemptId" value={a.id} />
+                    <input type="hidden" name="outcome" value="not_refunded" />
+                    <SubmitButton size="sm" variant="outline">Paymob shows no refund</SubmitButton>
+                  </ToastForm>
+                </div>
+              )}
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {/* #49 review: a cancelled/rejected order paid online still holds the customer's money — it stays refundable through the gateway. */}
+      {canRefund && netPaidRemaining > 0.001 && ((order.status !== "cancelled" && order.status !== "rejected") || onlineRefund) && (
         <RefundForm
           orderId={id}
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
+          onlineMethod={onlineRefund?.method ?? null}
+          voidable={onlineRefund?.method === "card" && sale.refunds.length === 0}
         />
       )}
 

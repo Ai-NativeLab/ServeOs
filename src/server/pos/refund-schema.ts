@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, uuid, text, timestamp, integer, numeric, boolean, pgEnum, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
@@ -5,7 +6,8 @@ import { users } from "@/server/auth/schema";
 import { orders, orderItems } from "@/server/ordering/schema";
 
 export const refundKindEnum = pgEnum("refund_kind", ["full", "partial"]);
-export const refundMethodEnum = pgEnum("refund_method", ["cash", "card", "store_credit", "other"]);
+/** `wallet` is written only by a gateway refund of an online wallet payment (#49). */
+export const refundMethodEnum = pgEnum("refund_method", ["cash", "card", "store_credit", "other", "wallet"]);
 
 /**
  * The header of one return against one completed order. An order may accrue many
@@ -70,9 +72,14 @@ export const refundPayments = pgTable("refund_payments", {
   amount: numeric("amount").notNull(),
   reference: text("reference"),
   takenByUserId: uuid("taken_by_user_id").notNull().references(() => users.id),
+  /** Set when the money went back through a gateway (#49): the refund's own gateway transaction id. */
+  gatewayProvider: text("gateway_provider"),
+  processorTxnId: text("processor_txn_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   index("refund_payments_refund").on(t.refundId),
+  // Settlement matching (#49, Part B later) joins a gateway's refund lines on this.
+  index("refund_payments_processor_txn").on(t.gatewayProvider, t.processorTxnId).where(sql`processor_txn_id IS NOT NULL`),
   index("refund_payments_tenant_created").on(t.tenantId, t.createdAt),
 ]);
 

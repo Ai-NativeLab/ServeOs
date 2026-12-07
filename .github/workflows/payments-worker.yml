@@ -1,0 +1,53 @@
+# Expires unpaid online (card/wallet) orders whose payment time ran out and
+# releases their stock (GET /api/payments/worker), every 15 minutes (#49).
+#
+# A GitHub schedule for the same reason as fiscal-worker.yml: the Vercel Hobby
+# plan rejects sub-daily crons. The shopper's order page and every new web order
+# also expire overdue orders on the spot; this catches the rest.
+#
+# Configuration (repo settings; until both exist every run warns and exits 0):
+#   - variable PAYMENTS_WORKER_URL: https://<prod host>/api/payments/worker
+#   - secret   CRON_SECRET: the same value as the production Vercel env var.
+name: payments-worker
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never let two sweeps overlap; a late run waits for the current one instead of
+# cancelling it mid-submission.
+concurrency:
+  group: payments-worker
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the payments worker
+        env:
+          PAYMENTS_WORKER_URL: ${{ vars.PAYMENTS_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAYMENTS_WORKER_URL:-}" ]; then
+            echo "::warning::repo variable PAYMENTS_WORKER_URL is not set; skipping the online-payment expiry sweep"
+            exit 0
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::warning::repo secret CRON_SECRET is not set; skipping the online-payment expiry sweep"
+            exit 0
+          fi
+          # The header is passed via a file descriptor so the secret never
+          # appears in the process list or the log (GitHub also masks it).
+          # No --retry: a timed-out sweep may still be running server-side, and
+          # the next scheduled run (15 min) is the retry.
+          curl --silent --show-error --fail-with-body --max-time 280 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$PAYMENTS_WORKER_URL"
+          echo
