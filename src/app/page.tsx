@@ -3,6 +3,8 @@ import { headers } from "next/headers";
 import { buildHomeAlternates } from "@/server/seo/metadata";
 import { storefrontRequest } from "./_components/storefront/storefront-request";
 import { notFound, permanentRedirect } from "next/navigation";
+import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
+import { isTenantServable } from "@/server/tenancy";
 import { publishedProductSlugById } from "@/server/seo/slugs";
 import { productPath, redirectSearch } from "@/lib/seo/urls";
 import { isUuid } from "@/lib/uuid";
@@ -31,15 +33,17 @@ export default async function Home({
     const branch = one("branch");
     const handoff = one("handoff");
     const product = one("product");
-    const req = await storefrontRequest();
     // G2: an old `?product=<id>` link (and the branch picker's hand-off) moves
     // to the product's own URL, keeping the language, branch and campaign
     // parameters — only for a servable store and a product that is a page
     // (published, active category), so an unpublished item's slug never leaks.
-    if (req && product && isUuid(product)) {
-      const productSlug = await publishedProductSlugById(req.tenant.id, product);
+    // The tenant read is the request-cached one the layout already made.
+    if (product && isUuid(product)) {
+      const tenant = await getRequestTenantBySlug(slug);
+      const productSlug = tenant && isTenantServable(tenant) ? await publishedProductSlugById(tenant.id, product) : null;
       if (productSlug) permanentRedirect(`${productPath(productSlug)}${redirectSearch(query)}`);
     }
+    const req = await storefrontRequest();
     return renderStorefront({ slug, locale, branchId: branch, handoff, origin: req?.origin ?? null });
   }
 
