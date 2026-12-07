@@ -196,7 +196,22 @@ Data Protection Law first. Design for when it is cleared:
 - **Ready in this package without collecting anything cross-tenant:** the per-tenant
   history already keys by `phoneKey` (what the hash will be taken over) and classifies
   each order with `classifyOrderOutcome` → `delivered | refused | cancelled | open`, the
-  §6.5 vocabulary. A future contribution job reads exactly that, per store, after opt-in.
+  §6.5 vocabulary (`src/server/risk/history.ts`). A future contribution job reads exactly
+  that, per store, after opt-in. This package adds **no** platform-level table, no hash
+  of any phone, no opt-in flag and no storefront notice: all four arrive with the score
+  itself, after the legal review. `customerHistory` reads only the viewing store's
+  orders under its own RLS scope (tested: another store's order with the same number is
+  not counted).
+- **Build order once cleared:** (1) the storefront privacy notice in both languages and
+  the merchant opt-in settings; (2) the platform table and salt (an environment secret,
+  rotated by re-hashing); (3) a contribution job per opted-in store, incremental by
+  order `updated_at`, writing only counts; (4) the read path on the order page, beside
+  the per-store history, showing the band and count only above a minimum count;
+  (5) withdrawal: an opted-out store's contribution is subtracted and its reading stops.
+- **Open legal questions for the review:** lawful basis for processing (legitimate
+  interest vs consent) under the PDPL; whether a salted hash of a phone number is still
+  personal data (assume yes); retention period; data-subject access and erasure for a
+  number's aggregate; cross-border hosting of the platform table.
 
 ## 9. Dashboard (English) and storefront strings
 
