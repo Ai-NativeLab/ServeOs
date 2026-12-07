@@ -1,0 +1,1 @@
+ALTER TYPE "public"."vertical" ADD VALUE 'online_store';

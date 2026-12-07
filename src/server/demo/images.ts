@@ -1,4 +1,4 @@
-import type { VerticalId } from "@/server/verticals";
+import type { DemoTrade } from "./entry";
 
 const IMG = (id: string) => `https://images.unsplash.com/photo-${id}?w=800&q=80&auto=format&fit=crop`;
 
@@ -92,10 +92,10 @@ export const DEMO_IMAGES = {
     TIMBER_COVER: IMG("1583947581924-860bda6a26df"),
     TIMBER_LOGO: IMG("1584017911766-d451b3d0e843"),
   },
-} as const satisfies Record<VerticalId, Record<string, string>>;
+} as const satisfies Record<DemoTrade, Record<string, string>>;
 
 /** Every image a trade is allowed to use. */
-export function imagesFor(trade: VerticalId): string[] {
+export function imagesFor(trade: DemoTrade): string[] {
   return Object.values(DEMO_IMAGES[trade]);
 }
 

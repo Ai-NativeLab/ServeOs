@@ -30,7 +30,15 @@ export const HEADLINE_HIGHLIGHT: Localized<string> = {
 
 export const SOON: Localized<string> = { ar: "قريبًا", en: "Soon" };
 
-export const TRADE_CONTENT: Record<VerticalId, Localized<TradeContent>> = {
+/**
+ * The trades the marketing page presents, in switcher order. The online-store
+ * trade (S1) joins once its page copy exists; until then the switcher shows
+ * the four premises trades.
+ */
+export const MARKETED_TRADES = ["restaurant", "retail", "pharmacy", "timber"] as const satisfies readonly VerticalId[];
+export type MarketedTrade = (typeof MARKETED_TRADES)[number];
+
+export const TRADE_CONTENT: Record<MarketedTrade, Localized<TradeContent>> = {
   restaurant,
   retail,
   pharmacy,

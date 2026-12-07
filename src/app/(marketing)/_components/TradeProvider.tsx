@@ -3,25 +3,25 @@ import { createContext, useContext, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import gsap from "gsap";
 import { useGSAP } from "@gsap/react";
-import { VERTICAL_ACCENTS, VERTICAL_IDS, type VerticalId } from "@/server/verticals";
+import { VERTICAL_ACCENTS } from "@/server/verticals";
 import type { Locale } from "@/shared/errors";
-import { TRADE_CONTENT, type TradeContent } from "../_content/trades";
+import { MARKETED_TRADES, TRADE_CONTENT, type MarketedTrade, type TradeContent } from "../_content/trades";
 import "../_motion/trade.css";
 
 type TradeContextValue = {
-  id: VerticalId;
-  setTrade: (id: VerticalId) => void;
+  id: MarketedTrade;
+  setTrade: (id: MarketedTrade) => void;
   /** The active trade, resolved to the current locale. */
   trade: TradeContent;
   accent: string;
   locale: Locale;
-  all: Record<VerticalId, TradeContent>;
+  all: Record<MarketedTrade, TradeContent>;
 };
 
 const TradeContext = createContext<TradeContextValue | null>(null);
 
-function isTrade(value: string | null): value is VerticalId {
-  return value !== null && (VERTICAL_IDS as readonly string[]).includes(value);
+function isTrade(value: string | null): value is MarketedTrade {
+  return value !== null && (MARKETED_TRADES as readonly string[]).includes(value);
 }
 
 /**
@@ -46,12 +46,12 @@ export function TradeProvider({ locale, children }: { locale: Locale; children: 
   const switching = useRef(false);
 
   const fromUrl = params.get("trade");
-  const [id, setId] = useState<VerticalId>(isTrade(fromUrl) ? fromUrl : "restaurant");
+  const [id, setId] = useState<MarketedTrade>(isTrade(fromUrl) ? fromUrl : "restaurant");
 
   const all = useMemo(
     () =>
-      Object.fromEntries(VERTICAL_IDS.map((t) => [t, TRADE_CONTENT[t][locale]])) as Record<
-        VerticalId,
+      Object.fromEntries(MARKETED_TRADES.map((t) => [t, TRADE_CONTENT[t][locale]])) as Record<
+        MarketedTrade,
         TradeContent
       >,
     [locale],
@@ -92,7 +92,7 @@ export function TradeProvider({ locale, children }: { locale: Locale; children: 
     { scope: root, dependencies: [id], revertOnUpdate: true },
   );
 
-  function setTrade(next: VerticalId) {
+  function setTrade(next: MarketedTrade) {
     if (next === id || switching.current) return;
 
     const commit = () => {

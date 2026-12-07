@@ -12,7 +12,7 @@ import {
   shotPath,
 } from "./shots";
 import { SURFACE_KEYS } from "../_content/surfaces";
-import { VERTICAL_IDS } from "@/server/verticals";
+import { DEMO_TRADES } from "@/server/demo/entry";
 
 describe("shotPath", () => {
   it("builds a public path from trade and surface", () => {
@@ -35,8 +35,8 @@ describe("SHOT_MATRIX", () => {
     expect(SHOT_MATRIX).toHaveLength(8);
   });
 
-  it("captures every automated surface for every trade", () => {
-    for (const trade of VERTICAL_IDS) {
+  it("captures every automated surface for every trade with a demo tenant", () => {
+    for (const trade of DEMO_TRADES) {
       for (const surface of CAPTURED_SURFACES) {
         expect(SHOT_MATRIX).toContainEqual({ trade, surface });
       }

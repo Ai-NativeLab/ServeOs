@@ -3,6 +3,15 @@ import type { VerticalId } from "@/server/verticals";
 export type DemoEntry = { storefrontUrl: string; dashboardUrl: string };
 
 /**
+ * The trades that have a demo tenant (scripts/seed-demo-tenants.ts) and
+ * marketing screenshots. Deliberately NOT `VERTICAL_IDS`: `online_store` (S1)
+ * is a registered vertical with no demo tenant, no demo photography and no
+ * captures yet, and a demo door that leads nowhere is worse than none.
+ */
+export const DEMO_TRADES = ["restaurant", "retail", "pharmacy", "timber"] as const satisfies readonly VerticalId[];
+export type DemoTrade = (typeof DEMO_TRADES)[number];
+
+/**
  * The tenant slug behind each demo door, and the ONLY slug shape the demo
  * login will ever sign anyone into.
  *

@@ -8,7 +8,8 @@ export const tenantStatus = pgEnum("tenant_status", [
   "rejected",
 ]);
 
-export const vertical = pgEnum("vertical", ["restaurant", "retail", "pharmacy", "timber"]);
+// Must equal VERTICAL_IDS (src/server/verticals/types.ts) — vertical-enum.test.ts holds them together.
+export const vertical = pgEnum("vertical", ["restaurant", "retail", "pharmacy", "timber", "online_store"]);
 
 export const tenants = pgTable("tenants", {
   id: uuid("id").defaultRandom().primaryKey(),

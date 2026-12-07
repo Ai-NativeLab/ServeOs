@@ -1,4 +1,4 @@
-export const VERTICAL_IDS = ["restaurant", "retail", "pharmacy", "timber"] as const;
+export const VERTICAL_IDS = ["restaurant", "retail", "pharmacy", "timber", "online_store"] as const;
 export type VerticalId = (typeof VERTICAL_IDS)[number];
 
 export type VerticalCapabilities = {
@@ -24,12 +24,23 @@ export type VerticalCapabilities = {
   pharmacistReview: boolean;
   /** P3 fast-follow: per-line tax classes (VAT-exempt medicines). */
   taxClasses: boolean;
+  /** S1: orders can ship to an address through a tenant's shipping zones.
+   *  Offered at checkout only once the tenant has an active zone. */
+  shipping: boolean;
+  /** S1 (declared; S4 gives it behaviour): single-product landing pages. */
+  landingPages: boolean;
+  /** S1 (declared; G6 gives it behaviour): refused-order protection. */
+  orderProtection: boolean;
+  /** S1: the business has physical premises — branches, opening hours, pickup
+   *  and branch delivery areas. Off means one implicit, always-open branch is
+   *  created at registration and the branch screens are hidden. */
+  premises: boolean;
 };
 
 export type LocalizedLabel = { en: string; ar: string };
 
 export type VerticalTerms = {
-  businessNoun: LocalizedLabel;      // "restaurant" / "store" / "pharmacy" / "yard"
+  businessNoun: LocalizedLabel;      // "restaurant" / "store" / "pharmacy" / "yard" / "store"
   catalogNoun: LocalizedLabel;       // dashboard nav: "Menu" / "Products" / "Products" / "Yard"
   storefrontHeading: LocalizedLabel; // storefront section: "Menu" / "Shop" / "Shop" / "Yard"
   businessTypeLabel: LocalizedLabel; // "Cuisine" / "Store type" / "Store type" / "Yard type"
@@ -48,7 +59,7 @@ export type VerticalDescriptor = {
   accent: string; // hex, shared with the marketing landing tokens
   capabilities: VerticalCapabilities;
   terminology: VerticalTerms;
-  storefront: { template: "menu" | "shop"; showWhatsapp: boolean };
+  storefront: { template: "menu" | "shop" | "store"; showWhatsapp: boolean };
   checkout: { adjustments: AdjustmentKind[] };
 };
 

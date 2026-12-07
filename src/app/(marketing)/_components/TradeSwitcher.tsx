@@ -1,14 +1,14 @@
 "use client";
-import { VERTICAL_IDS } from "@/server/verticals";
 import { CHROME } from "../_content/chrome";
 import { useTrade } from "./TradeProvider";
+import { MARKETED_TRADES } from "../_content/trades";
 
 export function TradeSwitcher() {
   const { id, setTrade, all, locale } = useTrade();
 
   return (
     <div role="tablist" aria-label={CHROME[locale].a11y.tradeSwitcher} className="flex flex-wrap items-center gap-2">
-      {VERTICAL_IDS.map((tradeId) => {
+      {MARKETED_TRADES.map((tradeId) => {
         const selected = tradeId === id;
         return (
           <button

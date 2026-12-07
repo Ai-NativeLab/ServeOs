@@ -115,6 +115,7 @@ export default async function Home({
       retail: RetailStorefront,
       pharmacy: PharmacyStorefront,
       timber: TimberStorefront,
+      online_store: RetailStorefront,
     }[resolvedVertical];
 
     // Resolve the handed-off id-only lines against the published menu NOW, so

@@ -2,19 +2,19 @@ import { describe, it, expect } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DEMO_IMAGES, imagesFor, photoId } from "./images";
-import { VERTICAL_IDS } from "@/server/verticals";
+import { DEMO_TRADES } from "./entry";
 
 const SEED = readFileSync(path.join(process.cwd(), "scripts/seed-demo-tenants.ts"), "utf8");
 
 describe("DEMO_IMAGES", () => {
-  it("covers every registered trade", () => {
-    for (const trade of VERTICAL_IDS) {
+  it("covers every trade that has a demo tenant", () => {
+    for (const trade of DEMO_TRADES) {
       expect(Object.keys(DEMO_IMAGES[trade]).length).toBeGreaterThan(0);
     }
   });
 
   it("is either a committed local file or an Unsplash photo, nothing else", () => {
-    for (const trade of VERTICAL_IDS) {
+    for (const trade of DEMO_TRADES) {
       for (const url of imagesFor(trade)) {
         const local = url.startsWith("/marketing/demo/");
         const unsplash = url.startsWith("https://images.unsplash.com/photo-");
@@ -28,7 +28,7 @@ describe("DEMO_IMAGES", () => {
   // images bypass next/image so nothing else would catch it.
   it("every committed file actually exists on disk", () => {
     const missing: string[] = [];
-    for (const trade of VERTICAL_IDS) {
+    for (const trade of DEMO_TRADES) {
       for (const url of imagesFor(trade)) {
         if (!url.startsWith("/")) continue;
         if (!existsSync(path.join(process.cwd(), "public", url))) missing.push(url);
@@ -43,7 +43,7 @@ describe("DEMO_IMAGES", () => {
     const owner = new Map<string, string>();
     const clashes: string[] = [];
 
-    for (const trade of VERTICAL_IDS) {
+    for (const trade of DEMO_TRADES) {
       for (const url of imagesFor(trade)) {
         const id = photoId(url)!;
         const existing = owner.get(id);
@@ -58,7 +58,7 @@ describe("DEMO_IMAGES", () => {
   });
 
   it("gives every photo a name, so nobody has to guess what an id shows", () => {
-    for (const trade of VERTICAL_IDS) {
+    for (const trade of DEMO_TRADES) {
       for (const key of Object.keys(DEMO_IMAGES[trade])) {
         expect(key).toMatch(/^[A-Z][A-Z0-9_]*$/);
       }
@@ -77,12 +77,12 @@ describe("the demo seed's photography", () => {
 
   it("only references image names belonging to the trade being seeded", () => {
     const allNames = new Map<string, string>();
-    for (const trade of VERTICAL_IDS) {
+    for (const trade of DEMO_TRADES) {
       for (const key of Object.keys(DEMO_IMAGES[trade])) allNames.set(key, trade);
     }
 
     const violations: string[] = [];
-    for (const trade of VERTICAL_IDS) {
+    for (const trade of DEMO_TRADES) {
       // Each tenant config is a top-level `const NAME: TenantSeedConfig = {…};`
       const block = SEED.match(
         new RegExp(`const ${trade.toUpperCase()}: TenantSeedConfig = \\{([\\s\\S]*?)\\n\\};`),
