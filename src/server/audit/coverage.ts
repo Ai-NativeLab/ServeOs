@@ -116,6 +116,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
+  // Tracking (G1, #223): the owner's settings write emits `tracking.settings_updated`.
+  "src/server/tracking/settings.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
