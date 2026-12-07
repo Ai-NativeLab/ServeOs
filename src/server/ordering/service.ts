@@ -35,6 +35,7 @@ import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import { recordOrderAttribution, type OrderAttributionInput } from "@/server/tracking/attribution";
 import { enqueuePurchaseRelay } from "@/server/tracking/relay";
+import { orderAttribution } from "@/server/tracking/schema";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -926,13 +927,22 @@ export async function getOrder(tenantId: string, orderId: string): Promise<Order
   });
 }
 
-export type ListOrdersOpts = { branchId?: string; status?: OrderStatus; limit?: number };
+export type ListOrdersOpts = {
+  branchId?: string;
+  status?: OrderStatus;
+  limit?: number;
+  /** G1: only web orders attributed to this source (see `order_attribution`). */
+  source?: string;
+};
 
 export async function listOrders(tenantId: string, opts: ListOrdersOpts): Promise<Order[]> {
   return withTenant(tenantId, (tx) => {
     const conds = [];
     if (opts.branchId) conds.push(eq(orders.branchId, opts.branchId));
     if (opts.status) conds.push(eq(orders.status, opts.status));
+    if (opts.source) {
+      conds.push(inArray(orders.id, tx.select({ id: orderAttribution.orderId }).from(orderAttribution).where(eq(orderAttribution.source, opts.source))));
+    }
     const base = tx.select().from(orders);
     const q = conds.length > 0 ? base.where(and(...conds)) : base;
     return q.orderBy(desc(orders.placedAt)).limit(opts.limit ?? 100);
@@ -949,6 +959,8 @@ export async function listAwaitingPaymentOrders(tenantId: string): Promise<Order
 /** The compact order shape the dashboard list (SSR + polling endpoint) renders. */
 export type OrderRow = Pick<Order, "id" | "orderNumber" | "customerName" | "fulfillmentType" | "total" | "status" | "paymentStatus"> & {
   scheduledFor: string | null;
+  /** G1: where a web order came from; null for POS/WhatsApp and older orders. */
+  source?: string | null;
 };
 
 export function toOrderRow(o: Order): OrderRow {

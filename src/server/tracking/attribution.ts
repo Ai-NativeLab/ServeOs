@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { deriveSource, sanitizeAttribution, type Attribution } from "@/lib/tracking/attribution";
 import { orderAttribution } from "./schema";
@@ -102,4 +102,28 @@ export function relayContextFromRequest(input: {
     ttp: cookieShaped(input.ttp),
     eventSourceUrl: sourceUrl ? sourceUrl.split("#")[0].slice(0, 500) : null,
   };
+}
+
+/** A source as the orders filter accepts it; anything else is "no filter". */
+export function parseSourceFilter(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim().toLowerCase();
+  return /^[a-z0-9._-]{1,50}$/.test(s) ? s : null;
+}
+
+/** The source of each listed order that has one (web orders). */
+export async function getOrderSources(tenantId: string, orderIds: string[]): Promise<Map<string, string>> {
+  if (orderIds.length === 0) return new Map();
+  const rows = await withTenant(tenantId, (tx) =>
+    tx.select({ orderId: orderAttribution.orderId, source: orderAttribution.source })
+      .from(orderAttribution).where(inArray(orderAttribution.orderId, orderIds)));
+  return new Map(rows.map((r) => [r.orderId, r.source]));
+}
+
+/** Every source this store has seen, most orders first — the filter's options. */
+export async function listOrderSources(tenantId: string): Promise<{ source: string; orders: number }[]> {
+  const rows = await withTenant(tenantId, (tx) =>
+    tx.select({ source: orderAttribution.source, orders: sql<number>`count(*)::int` })
+      .from(orderAttribution).groupBy(orderAttribution.source)
+      .orderBy(sql`count(*) desc`, asc(orderAttribution.source)).limit(50));
+  return rows;
 }

@@ -1,9 +1,9 @@
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { requireOrdersPermission } from "@/app/dashboard/orders-permission";
-import { listOrders, toOrderRow } from "@/server/ordering/service";
+import { listOrderRows } from "@/app/dashboard/orders/order-rows";
+import { parseSourceFilter } from "@/server/tracking/attribution";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const { tenantId } = await requireOrdersPermission();
-  const orders = await listOrders(tenantId, { limit: 100 });
-  return NextResponse.json(orders.map(toOrderRow));
+  return NextResponse.json(await listOrderRows(tenantId, parseSourceFilter(req.nextUrl.searchParams.get("source"))));
 }
