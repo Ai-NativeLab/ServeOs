@@ -306,11 +306,13 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const channel = input.channel ?? "web";
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
 
-  // S1 fulfilment rules, by capability. A business without premises takes web
-  // orders by shipping only (POS and WhatsApp keep today's behaviour). A
-  // shipped order needs the capability, an address, and no slot — it ships, it
-  // is not timed to an opening-hours window.
-  if (!caps.premises && channel === "web" && input.fulfillmentType !== "shipping") {
+  // S1 fulfilment rules, by capability. A business without premises has no
+  // counter to collect from and no branch area to deliver to, so it takes
+  // orders by shipping only — on every channel (the WhatsApp bot hands such a
+  // basket to the storefront instead of placing a pickup). A shipped order
+  // needs the capability, an address, and no slot — it ships, it is not timed
+  // to an opening-hours window.
+  if (!caps.premises && input.fulfillmentType !== "shipping") {
     throw new FulfilmentNotOfferedError(input.fulfillmentType);
   }
   let shippingAddress: ShippingAddress | null = null;

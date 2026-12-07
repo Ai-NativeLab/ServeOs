@@ -22,6 +22,12 @@ export type ReducerInput = {
   customerName: string | null;
   /** This number's last WhatsApp order, supplied by the runner in idle only. */
   lastCart?: CartLine[] | null;
+  /**
+   * The vertical's `premises` capability. Absent = true. Without premises the
+   * business only ships (S1), and a shipping address cannot be collected from
+   * a list, so checkout always finishes on the storefront.
+   */
+  premises?: boolean;
 };
 
 export type Effect = { kind: "placeOrder" } | { kind: "mintHandoff" };
@@ -124,6 +130,17 @@ function cartSummary(input: ReducerInput, cart: CartLine[]): OutboundMessage {
       { id: actionId("checkout", v, "x"), title: "Checkout" },
     ],
   };
+}
+
+/**
+ * A business without premises (S1) offers neither pickup nor branch delivery,
+ * so the chat never asks — the basket goes to the storefront checkout, which
+ * offers shipping only and collects the address.
+ */
+function shipViaStorefront(input: ReducerInput): ReducerOutput {
+  return keep(input, [{ kind: "text", body: "I'll send you a link with your basket ready — you can add your shipping address there." }], {
+    nextState: "cart", effects: [{ kind: "mintHandoff" }],
+  });
 }
 
 /**
@@ -261,6 +278,7 @@ export function reduce(input: ReducerInput): ReducerOutput {
       if (!tap) return reprompt(input, 'Tap "Checkout" when you\'re ready.');
       if (tap.action === "more") return keep(input, [categoryList(input)], { nextState: "categories" });
       if (tap.action === "checkout") {
+        if (input.premises === false) return shipViaStorefront(input);
         const v = nextVersion(input);
         return keep(input, [{
           kind: "buttons", body: "Pickup or delivery?",
@@ -274,6 +292,9 @@ export function reduce(input: ReducerInput): ReducerOutput {
     }
 
     case "fulfillment": {
+      // A conversation that reached this step before the business lost its
+      // premises must not finish as a pickup.
+      if (input.premises === false) return shipViaStorefront(input);
       if (!tap || tap.action !== "ful") return reprompt(input, "Pickup or delivery?");
       if (tap.payload === "delivery") {
         // placeOrder requires deliveryAddressText; no list can produce an
@@ -315,6 +336,8 @@ export function reduce(input: ReducerInput): ReducerOutput {
       if (!tap || tap.action !== "confirm") return reprompt(input, 'Tap "Confirm" to place the order.');
       if (tap.payload !== "yes") return keep(input, [cartSummary(input, input.cart)], { nextState: "cart" });
       if (input.cart.length === 0) return reprompt(input, "Your basket is empty.");
+      // The chat only ever places pickup orders; without premises it ships instead.
+      if (input.premises === false) return shipViaStorefront(input);
       return keep(input, [], { effects: [{ kind: "placeOrder" }] });
     }
 

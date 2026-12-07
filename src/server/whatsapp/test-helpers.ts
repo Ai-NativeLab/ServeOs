@@ -5,25 +5,37 @@ import { tenants } from "@/server/tenancy/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
 import { createBranch, updateBranchOrdering } from "@/server/branches/service";
+import { branches } from "@/server/branches/schema";
+import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { createCategory, createProduct, updateProduct } from "@/server/catalog/service";
 import { whatsappAccounts, whatsappConversations, type WhatsappAccount } from "./schema";
 import type { InboundMessage } from "./payload";
 
 let n = 0;
 
-/** A tenant with one branch, one published product, and a linked WhatsApp number. */
-export async function seedWhatsappContext(): Promise<{
+/**
+ * A tenant with one branch, one published product, and a linked WhatsApp number.
+ * A vertical without premises gets its one implicit branch the way registration
+ * creates it, since createBranch refuses such a tenant.
+ */
+export async function seedWhatsappContext(vertical: VerticalId = "restaurant"): Promise<{
   account: WhatsappAccount; tenantId: string; branchId: string; categoryId: string; productId: string;
 }> {
   const i = n++;
   const [t] = await db.insert(tenants).values({
-    slug: `wa-run-${i}`, name: "T", country: "EG", vertical: "restaurant", status: "active",
+    slug: `wa-run-${i}`, name: "T", country: "EG", vertical, status: "active",
   }).returning();
   await seedDefaultPlans();
   await startTrial(t.id, "pro");
 
-  const branch = await createBranch(t.id, { name: "Main" });
-  await updateBranchOrdering(t.id, branch.id, { acceptingOrders: true, openingHours: [] });
+  let branch: { id: string };
+  if (getCapabilities(vertical).premises) {
+    branch = await createBranch(t.id, { name: "Main" });
+    await updateBranchOrdering(t.id, branch.id, { acceptingOrders: true, openingHours: [] });
+  } else {
+    [branch] = await withTenant(t.id, (tx) => tx.insert(branches)
+      .values({ tenantId: t.id, name: "Main", openingHours: [], acceptingOrders: true }).returning());
+  }
   const category = await createCategory(t.id, { nameEn: "Pizza", nameAr: "بيتزا" });
   const product = await createProduct(t.id, {
     categoryId: category.id, nameEn: "Margherita", nameAr: "مارغريتا", basePrice: "100",

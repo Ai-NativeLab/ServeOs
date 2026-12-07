@@ -14,6 +14,7 @@ import type { VerticalId } from "@/server/verticals";
 import { getCheckoutPricing } from "@/server/tenancy/settings";
 import { computeOrderTotals } from "@/lib/order-totals";
 import { placeOrder, getOrder, type PlaceOrderInput } from "./service";
+import { orders } from "./schema";
 import { AreaNotShippedError, FulfilmentNotOfferedError, InvalidShippingAddressError, OrderValidationError } from "./errors";
 
 const address = { governorate: "Giza", city: "Dokki", street: "12 Tahrir St", building: "Floor 3, Apt 7", landmark: "Next to the bank" };
@@ -159,6 +160,19 @@ describe("placeOrder — shipping (S1)", () => {
         lines: [{ productId: shirt.id, quantity: 1, selectedOptionIds: [] }],
       })).rejects.toBeInstanceOf(FulfilmentNotOfferedError);
     }
+  });
+
+  it("refuses pickup and branch delivery on every channel for a store without premises", async () => {
+    const { tenantId, branch, shirt } = await onlineStore("ship-nopickup-any");
+    for (const channel of ["whatsapp", "pos"] as const) {
+      for (const fulfillmentType of ["pickup", "delivery"] as const) {
+        await expect(placeOrder(tenantId, {
+          branchId: branch.id, fulfillmentType, customerName: "Ahmed", customerPhone: "01012345678", channel,
+          lines: [{ productId: shirt.id, quantity: 1, selectedOptionIds: [] }],
+        })).rejects.toBeInstanceOf(FulfilmentNotOfferedError);
+      }
+    }
+    expect(await withTenant(tenantId, (tx) => tx.select().from(orders))).toHaveLength(0);
   });
 
   it("is refused for a vertical without the shipping capability", async () => {

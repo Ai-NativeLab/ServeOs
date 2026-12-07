@@ -11,6 +11,7 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { computeCartTotals } from "@/lib/order-totals";
 import { getCheckoutPricing } from "@/server/tenancy/settings";
+import { getCapabilities, selectStorefrontTemplate } from "@/server/verticals";
 import { reduce, type CatalogSlice } from "./reducer";
 import { whatsappConversations, whatsappOrderReceipts, type WhatsappAccount, type CartLine } from "./schema";
 import type { InboundMessage } from "./payload";
@@ -60,6 +61,10 @@ export async function handleInbound(
     const catalog = await loadCatalogSlice(tenantId, conv.branchId);
     // Only idle offers "same as last time" — no reason to pay for the query mid-order.
     const lastCart = conv.state === "idle" ? await lastWhatsappCart(tenantId, msg.waId) : null;
+    // Without premises the chat never takes a pickup: checkout hands off to the
+    // storefront, which ships (S1).
+    const tenant = await getTenantById(tenantId);
+    const premises = getCapabilities(selectStorefrontTemplate(tenant?.vertical)).premises;
 
     const out = reduce({
       state: conv.state,
@@ -72,6 +77,7 @@ export async function handleInbound(
       profileName: msg.profileName ?? conv.profileName,
       customerName: conv.customerName,
       lastCart,
+      premises,
     });
 
     // Effects run before the state write so a failure rolls the whole turn back.
@@ -84,7 +90,6 @@ export async function handleInbound(
         );
       }
       if (effect.kind === "mintHandoff") {
-        const tenant = await getTenantById(tenantId);
         // A vanished tenant can't host a handoff — pushing a blank link would
         // be worse than staying silent (nit from the #175 review).
         if (!tenant) continue;
