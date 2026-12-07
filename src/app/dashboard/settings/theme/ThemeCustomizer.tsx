@@ -179,13 +179,13 @@ export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draf
               ? <>Live: <strong>{published.name}</strong>{published.at ? ` · published ${published.at}` : ""}</>
               : <>Not published — your storefront shows its original look.</>}
           </p>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p className="mt-1 text-xs text-muted-foreground" data-testid="theme-draft-status">
             {dirty
               ? "Unsaved changes — visible only in the preview."
-              : draftSaved
-                ? "Draft saved."
-                : changes.length === 0
-                  ? "Editing your current look."
+              : changes.length === 0
+                ? "Editing your current look."
+                : draftSaved
+                  ? `Draft saved, not published. Publishing it would change ${changes.length} thing${changes.length === 1 ? "" : "s"} on your storefront (listed below).`
                   : `Starting from ${presetName}, the closest preset to your current look. Publishing it would change ${changes.length} thing${changes.length === 1 ? "" : "s"} on your storefront (listed below).`}
           </p>
         </Card>

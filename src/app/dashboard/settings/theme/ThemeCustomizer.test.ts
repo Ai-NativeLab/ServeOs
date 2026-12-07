@@ -71,6 +71,13 @@ describe("ThemeCustomizer compared with what shoppers see today", () => {
     expect(html).toContain("Secondary text: #948676 → #7c7063");
   });
 
+  it("a saved draft that is what shoppers already see (just published) is the current look; one that differs says it is unpublished", () => {
+    expect(render({ draftSaved: true })).toContain("Editing your current look.");
+    const html = render({ draftSaved: true, initial: classic, live: originalLook(null, "#F0522B") });
+    expect(html).toContain("Draft saved, not published");
+    expect(html).not.toContain("Editing your current look");
+  });
+
   it("offers the original look back once a theme is live", () => {
     expect(render({ published: { name: "Dark Luxe", at: null } })).toContain("Return to original look");
     expect(render({ published: null })).not.toContain("Return to original look");
