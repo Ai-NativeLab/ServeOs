@@ -50,7 +50,8 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 - Channels: storefront (`POST /api/orders`), POS (`POST /api/pos/v1/sales`, offline replay via sync events) and the WhatsApp bot.
 - Order statuses: `pending → confirmed → preparing → ready → (out_for_delivery →) completed`, with `rejected` / `cancelled`. See [state-machines.md](../flows/state-machines.md).
 - Customers track and cancel orders with an opaque status token.
-- Branch opening hours, accepting-orders switch, scheduled orders, delivery areas (fee, minimum order, ETA minutes).
+- Branch opening hours, accepting-orders switch, scheduled orders, delivery areas (fee, minimum order, ETA minutes) grouped under governorates (Egypt) or regions (Saudi Arabia), importable from a built-in list and edited per branch.
+- Checkout fields per store (Settings → Checkout): name and phone always; optional second phone, email, notes, Saudi national address and three custom text fields, each relabelled in English and Arabic, made required, and reordered. The order API enforces the same rules; answers are stored on the order and shown on the dashboard order page.
 - Totals from one implementation (`src/lib/order-totals.ts`): VAT, restaurant service charge, delivery fee, trade discount.
 - Payment methods: cash, plus offline methods (InstaPay, Vodafone Cash, mobile wallet) that the tenant enables; these start at `pending_verification` and are confirmed or rejected by a user with `payments:confirm`. There is no card payment gateway (roadmap D3 is parked).
 
