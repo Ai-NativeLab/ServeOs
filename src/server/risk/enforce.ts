@@ -18,6 +18,11 @@ import { OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
 export type StorefrontContext = {
   /** From a valid checkout token for this store; null without one. */
   sessionId: string | null;
+  /**
+   * The token's own id (review fix): a silent refresh keeps the session and
+   * issues a new token. Absent: the session id stands in for it.
+   */
+  tokenId?: string | null;
   /** When that token was issued (ms since epoch); null without one. */
   tokenIssuedAt: number | null;
   /** The hidden honeypot field's value. */

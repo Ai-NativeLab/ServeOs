@@ -97,6 +97,14 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
     { by: "target", windowMs: DAY, max: 10 },
     { by: "ip", windowMs: HOUR, max: 10, maxWithoutAddress: 5 },
   ],
+  // Per checkout token and per checkout session (G6 review fix): what one page
+  // load — however often it refreshes its token — can make the store send.
+  checkout_phone_code_token: [
+    { by: "target", windowMs: DAY, max: 3 },
+  ],
+  checkout_phone_code_session: [
+    { by: "target", windowMs: DAY, max: 5 },
+  ],
   // One constant target per store: the store-wide ceiling on codes sent.
   checkout_phone_code_store: [
     { by: "target", windowMs: HOUR, max: 500 },

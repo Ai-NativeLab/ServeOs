@@ -217,3 +217,41 @@ describe("a failed send (review fix)", () => {
     expect(fake.sent).toHaveLength(1);
   });
 });
+
+/** Lets the one-minute resend pause pass for every code of this store. */
+const pauseOver = (tenantId: string) =>
+  withTenant(tenantId, (tx) => tx.update(checkoutPhoneCodes).set({ createdAt: sql`now() - interval '2 minutes'` }));
+
+describe("sends are bounded per checkout token and per checkout session (review fix)", () => {
+  it("one checkout token causes at most three sends", async () => {
+    const { t, fake, web } = await confirmingStore("pc-token-cap");
+    const tk = { tokenId: "tok-aaaaaaaaaaaaaaaa" };
+    await expect(web(tk)).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    for (let i = 0; i < 2; i++) {
+      await pauseOver(t.id);
+      await expect(web({ ...tk, resendPhoneCode: true })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    }
+    expect(fake.sent).toHaveLength(3);
+    await pauseOver(t.id);
+    await expect(web({ ...tk, resendPhoneCode: true })).rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
+    expect(fake.sent).toHaveLength(3);
+  });
+
+  it("one checkout session causes at most five sends, whatever its tokens and numbers", async () => {
+    const { t, fake, web } = await confirmingStore("pc-session-cap");
+    const phones = ["01012345678", "01112345678", "01212345678"];
+    let n = 0;
+    for (const [i, phone] of phones.entries()) {
+      for (let j = 0; j < 2 && n < 5; j++, n++) {
+        await pauseOver(t.id);
+        await expect(web({ tokenId: `tok-${i}-aaaaaaaaaaaa`, resendPhoneCode: j > 0 }, { customerPhone: phone }))
+          .rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+      }
+    }
+    expect(fake.sent).toHaveLength(5);
+    await pauseOver(t.id);
+    await expect(web({ tokenId: "tok-9-aaaaaaaaaaaa", resendPhoneCode: true }, { customerPhone: "01212345678" }))
+      .rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
+    expect(fake.sent).toHaveLength(5);
+  });
+});

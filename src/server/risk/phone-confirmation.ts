@@ -164,7 +164,7 @@ export async function sendPhoneCode(gate: PhoneCodeGate): Promise<never> {
     throw new PhoneConfirmationRequiredError(mask(key));
   }
 
-  const issued = await issueCode(tenantId, { sessionId, key, ip: storefront.ip, now });
+  const issued = await issueCode(tenantId, { sessionId, tokenId: storefront.tokenId ?? sessionId, key, ip: storefront.ip, now });
   const [store] = await db.select({ name: tenants.name, country: tenants.country }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   try {
     await sender.send({
@@ -183,7 +183,7 @@ export async function sendPhoneCode(gate: PhoneCodeGate): Promise<never> {
 
 /** Stores a new code for this session and phone (retiring earlier unconfirmed ones), within the limits. */
 async function issueCode(
-  tenantId: string, input: { sessionId: string; key: string; ip: string | null; now: Date },
+  tenantId: string, input: { sessionId: string; tokenId: string; key: string; ip: string | null; now: Date },
 ): Promise<{ id: string; code: string }> {
   const code = generateOtpCode();
   const codeHash = await hashOtpCode(code);
@@ -191,10 +191,13 @@ async function issueCode(
     await lockRateLimits(tx, tenantId);
     const byPhone: RateSubject = { tenantId, kind: "checkout_phone_code", ip: input.ip, target: input.key, customerId: null, now: input.now };
     const byStore: RateSubject = { tenantId, kind: "checkout_phone_code_store", ip: null, target: STORE_TARGET, customerId: null, now: input.now };
+    const byToken: RateSubject = { tenantId, kind: "checkout_phone_code_token", ip: input.ip, target: input.tokenId, customerId: null, now: input.now };
+    const bySession: RateSubject = { tenantId, kind: "checkout_phone_code_session", ip: input.ip, target: input.sessionId, customerId: null, now: input.now };
+    if (!(await isWithinLimits(tx, byToken, RATE_RULES.checkout_phone_code_token))) return null;
+    if (!(await isWithinLimits(tx, bySession, RATE_RULES.checkout_phone_code_session))) return null;
     if (!(await isWithinLimits(tx, byPhone, RATE_RULES.checkout_phone_code))) return null;
     if (!(await isWithinLimits(tx, byStore, RATE_RULES.checkout_phone_code_store))) return null;
-    await recordRateEvent(tx, byPhone);
-    await recordRateEvent(tx, byStore);
+    for (const subject of [byToken, bySession, byPhone, byStore]) await recordRateEvent(tx, subject);
     await tx.delete(checkoutPhoneCodes).where(and(
       eq(checkoutPhoneCodes.sessionId, input.sessionId), eq(checkoutPhoneCodes.phoneKey, input.key), isNull(checkoutPhoneCodes.confirmedAt),
     ));
