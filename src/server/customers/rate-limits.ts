@@ -28,7 +28,7 @@ import { customerRateEvents } from "./schema";
 
 export type RateKind = "registration" | "email_verification" | "password_reset" | "phone_code" | "login_failed" | "coupon_check"
   | "missed_order_capture" | "missed_order_store" | "checkout_phone_code" | "checkout_phone_code_store"
-  | "checkout_phone_code_token" | "checkout_phone_code_session";
+  | "checkout_phone_code_token" | "checkout_phone_code_session" | "checkout_phone_code_session_phone" | "checkout_phone_code_pair";
 
 export type RateRule = {
   by: "target" | "ip" | "customer";

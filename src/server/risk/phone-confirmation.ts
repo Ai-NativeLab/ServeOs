@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { withTenant } from "@/db/with-tenant";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { phoneKey, toWhatsappId } from "@/lib/phone";
 import type { Locale } from "@/lib/i18n";
 import { tenants } from "@/server/tenancy/schema";
@@ -43,6 +43,7 @@ export const CONFIRMATION_VALID_MS = 30 * 60_000;
 /** Codes are deleted a day after they are issued. */
 export const CHECKOUT_CODE_RETENTION_MS = 24 * 60 * 60_000;
 const STORE_TARGET = "checkout-phone-code:store";
+const STORE_WINDOW_MS = 60 * 60_000;
 
 /** The delivery seam. An object so tests can replace `resolve`. */
 export const checkoutCodeSender = {
@@ -181,6 +182,53 @@ export async function sendPhoneCode(gate: PhoneCodeGate): Promise<never> {
   throw new PhoneConfirmationRequiredError(mask(key));
 }
 
+/**
+ * Whether one more code may be sent, under the store's rate lock (spec §5,
+ * review fixes). In order:
+ *
+ *  1. per checkout token (3) and per checkout session (5): what one page load
+ *     can make the store send, however often it refreshes its token;
+ *  2. a session's FIRST code to a number is what the number's own allowance
+ *     counts (5 an hour, 10 a day; 10 first codes an hour per address) — a
+ *     session's resends are bounded by (1) and never use up the number;
+ *  3. one address may start at most 2 of a number's sessions an hour, so a
+ *     single client cannot use up a shopper's allowance and lock them out;
+ *  4. the store-wide hourly allowance: past it, only a first code from an
+ *     address that has had none this hour is sent — a flood from a few
+ *     addresses cannot crowd out shoppers still waiting for their first code.
+ *
+ * Records every counted event on success. False when any rule says no.
+ */
+async function claimSendAllowance(
+  tx: Tx, tenantId: string, input: { sessionId: string; tokenId: string; key: string; ip: string | null; now: Date },
+): Promise<boolean> {
+  const subject = (kind: RateSubject["kind"], target: string, ip: string | null = input.ip): RateSubject =>
+    ({ tenantId, kind, ip, target, customerId: null, now: input.now });
+  const byToken = subject("checkout_phone_code_token", input.tokenId);
+  const bySession = subject("checkout_phone_code_session", input.sessionId);
+  const sessionPhone = subject("checkout_phone_code_session_phone", `${input.sessionId}|${input.key}`);
+  const byPhone = subject("checkout_phone_code", input.key);
+  const byPair = subject("checkout_phone_code_pair", `${input.key}|${input.ip ?? "-"}`);
+  const byStore = subject("checkout_phone_code_store", STORE_TARGET);
+
+  await lockRateLimits(tx, tenantId);
+  if (!(await isWithinLimits(tx, byToken, RATE_RULES.checkout_phone_code_token))) return false;
+  if (!(await isWithinLimits(tx, bySession, RATE_RULES.checkout_phone_code_session))) return false;
+  const first = await isWithinLimits(tx, sessionPhone, RATE_RULES.checkout_phone_code_session_phone);
+  if (first) {
+    if (!(await isWithinLimits(tx, byPhone, RATE_RULES.checkout_phone_code))) return false;
+    if (!(await isWithinLimits(tx, byPair, RATE_RULES.checkout_phone_code_pair))) return false;
+  }
+  if (!(await isWithinLimits(tx, byStore, RATE_RULES.checkout_phone_code_store))) {
+    const newcomer = first && input.ip !== null && await isWithinLimits(tx, byStore, [{ by: "ip", windowMs: STORE_WINDOW_MS, max: 1 }]);
+    if (!newcomer) return false;
+  }
+  for (const s of first ? [byToken, bySession, sessionPhone, byPhone, byPair, byStore] : [byToken, bySession, byStore]) {
+    await recordRateEvent(tx, s);
+  }
+  return true;
+}
+
 /** Stores a new code for this session and phone (retiring earlier unconfirmed ones), within the limits. */
 async function issueCode(
   tenantId: string, input: { sessionId: string; tokenId: string; key: string; ip: string | null; now: Date },
@@ -188,16 +236,7 @@ async function issueCode(
   const code = generateOtpCode();
   const codeHash = await hashOtpCode(code);
   const id = await withTenant(tenantId, async (tx) => {
-    await lockRateLimits(tx, tenantId);
-    const byPhone: RateSubject = { tenantId, kind: "checkout_phone_code", ip: input.ip, target: input.key, customerId: null, now: input.now };
-    const byStore: RateSubject = { tenantId, kind: "checkout_phone_code_store", ip: null, target: STORE_TARGET, customerId: null, now: input.now };
-    const byToken: RateSubject = { tenantId, kind: "checkout_phone_code_token", ip: input.ip, target: input.tokenId, customerId: null, now: input.now };
-    const bySession: RateSubject = { tenantId, kind: "checkout_phone_code_session", ip: input.ip, target: input.sessionId, customerId: null, now: input.now };
-    if (!(await isWithinLimits(tx, byToken, RATE_RULES.checkout_phone_code_token))) return null;
-    if (!(await isWithinLimits(tx, bySession, RATE_RULES.checkout_phone_code_session))) return null;
-    if (!(await isWithinLimits(tx, byPhone, RATE_RULES.checkout_phone_code))) return null;
-    if (!(await isWithinLimits(tx, byStore, RATE_RULES.checkout_phone_code_store))) return null;
-    for (const subject of [byToken, bySession, byPhone, byStore]) await recordRateEvent(tx, subject);
+    if (!(await claimSendAllowance(tx, tenantId, input))) return null;
     await tx.delete(checkoutPhoneCodes).where(and(
       eq(checkoutPhoneCodes.sessionId, input.sessionId), eq(checkoutPhoneCodes.phoneKey, input.key), isNull(checkoutPhoneCodes.confirmedAt),
     ));

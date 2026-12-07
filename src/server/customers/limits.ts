@@ -92,6 +92,8 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
   // Order protection phone codes at checkout (G6, #236): the target is the
   // shopper's phone key, so every checkout session claiming one number shares
   // its allowance and nobody's handset can be flooded through the storefront.
+  // Counts a session's FIRST code to the number only (review fix): resends
+  // are bounded per token and per session instead, so they cannot use it up.
   checkout_phone_code: [
     { by: "target", windowMs: HOUR, max: 5 },
     { by: "target", windowMs: DAY, max: 10 },
@@ -105,7 +107,18 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
   checkout_phone_code_session: [
     { by: "target", windowMs: DAY, max: 5 },
   ],
-  // One constant target per store: the store-wide ceiling on codes sent.
+  // Target `<session>|<phone key>`: present once that session sent the number
+  // a code — the next one is a repeat, not a first.
+  checkout_phone_code_session_phone: [
+    { by: "target", windowMs: DAY, max: 1 },
+  ],
+  // Target `<phone key>|<address>`: one client address starts at most two of a
+  // number's sessions an hour, so it cannot use up the number's allowance.
+  checkout_phone_code_pair: [
+    { by: "target", windowMs: HOUR, max: 2 },
+  ],
+  // One constant target per store: the store-wide allowance of codes sent.
+  // Past it only a first code from a new address goes out (review fix).
   checkout_phone_code_store: [
     { by: "target", windowMs: HOUR, max: 500 },
   ],

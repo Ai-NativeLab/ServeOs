@@ -4,6 +4,8 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { placeOrder, type PlaceOrderInput } from "@/server/ordering/service";
 import { whatsappAccounts } from "@/server/whatsapp/schema";
+import { customerRateEvents } from "@/server/customers/schema";
+import { hashTarget } from "@/server/customers/rate-limits";
 import type { OtpMessage, OtpProvider } from "@/server/auth/otp";
 import { checkoutPhoneCodes } from "./schema";
 import { setOrderProtection } from "./settings";
@@ -143,10 +145,12 @@ describe("placeOrder with phone confirmation on", () => {
 
   it("limits codes per number: the sixth in an hour is refused and kept as phone_unconfirmed", async () => {
     const { fake, web } = await confirmingStore("pc-rate");
+    // Each session from its own address: one address may start only two of a
+    // number's sessions an hour (review fix), which is tested on its own.
     for (let i = 0; i < 5; i++) {
-      await expect(web({ sessionId: `sess-rate-${i}-aaaaaaaaaa` })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+      await expect(web({ sessionId: `sess-rate-${i}-aaaaaaaaaa`, ip: `10.5.0.${i}` })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
     }
-    const err = await web({ sessionId: "sess-rate-6-aaaaaaaaaa" }).catch((e) => e);
+    const err = await web({ sessionId: "sess-rate-6-aaaaaaaaaa", ip: "10.5.0.6" }).catch((e) => e);
     expect(err).toBeInstanceOf(PhoneCodeRateLimitedError);
     expect(err.missedReason).toBe("phone_unconfirmed");
     expect(fake.sent).toHaveLength(5);
@@ -253,5 +257,47 @@ describe("sends are bounded per checkout token and per checkout session (review 
     await expect(web({ tokenId: "tok-9-aaaaaaaaaaaa", resendPhoneCode: true }, { customerPhone: "01212345678" }))
       .rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
     expect(fake.sent).toHaveLength(5);
+  });
+});
+
+describe("nobody can lock a shopper out of phone codes (review fix)", () => {
+  it("repeat sends within one session count once toward the number's hourly allowance", async () => {
+    const { t, fake, web } = await confirmingStore("pc-distinct");
+    await expect(web({ ip: "10.9.0.1" })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    for (let i = 0; i < 2; i++) {
+      await pauseOver(t.id);
+      await expect(web({ ip: "10.9.0.1", resendPhoneCode: true })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    }
+    // Four more sessions, each a first send: five distinct sessions in all.
+    for (let i = 2; i <= 5; i++) {
+      await expect(web({ sessionId: `sess-distinct-${i}-aaaaaaaa`, ip: `10.9.0.${i}` })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    }
+    expect(fake.sent).toHaveLength(7);
+    await expect(web({ sessionId: "sess-distinct-6-aaaaaaaa", ip: "10.9.0.6" })).rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
+  });
+
+  it("one address cannot use up a number's allowance: the shopper on their own phone still gets a code", async () => {
+    const { fake, web } = await confirmingStore("pc-pair");
+    for (let i = 1; i <= 2; i++) {
+      await expect(web({ sessionId: `sess-attacker-${i}-aaaaaaa`, ip: "10.66.0.1" })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    }
+    await expect(web({ sessionId: "sess-attacker-3-aaaaaaa", ip: "10.66.0.1" })).rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
+    await expect(web({ sessionId: "sess-victim-aaaaaaaaaaa", ip: "10.1.2.3" })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    expect(fake.sent).toHaveLength(3);
+  });
+
+  it("past the store-wide allowance, a first code for a new shopper is still sent; repeats wait", async () => {
+    const { t, fake, web } = await confirmingStore("pc-store-cap");
+    await expect(web({ sessionId: "sess-repeat-aaaaaaaaaaa", ip: "10.3.3.3" })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    // An attacker has used the whole hourly allowance from one address.
+    const flood = Array.from({ length: 500 }, () => ({
+      tenantId: t.id, kind: "checkout_phone_code_store", ip: "10.66.6.6", targetHash: hashTarget("checkout-phone-code:store"), createdAt: new Date(),
+    }));
+    await withTenant(t.id, (tx) => tx.insert(customerRateEvents).values(flood));
+    await pauseOver(t.id);
+    await expect(web({ sessionId: "sess-repeat-aaaaaaaaaaa", ip: "10.3.3.3", resendPhoneCode: true })).rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
+    await expect(web({ sessionId: "sess-attack-new-aaaaaaa", ip: "10.66.6.6" }, { customerPhone: "01112345678" })).rejects.toBeInstanceOf(PhoneCodeRateLimitedError);
+    await expect(web({ sessionId: "sess-newcomer-aaaaaaaaa", ip: "10.4.4.4" }, { customerPhone: "01212345678" })).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    expect(fake.sent).toHaveLength(2);
   });
 });
