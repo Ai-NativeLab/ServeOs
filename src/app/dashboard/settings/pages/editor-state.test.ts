@@ -39,6 +39,13 @@ describe("section list editing", () => {
     expect(addableTypes("policy", [])).not.toContain("catalog");
     expect(addableTypes("policy", [])).not.toContain("banners");
     expect(addableTypes("home", home)).toContain("video");
+    expect(addableTypes("home", home)).not.toContain("order_form");
+  });
+
+  it("offers landing blocks on a landing page, one order form and one buy bar", () => {
+    const form = { id: "form01", type: "order_form", hidden: false, settings: {} } as unknown as Section;
+    expect(addableTypes("landing", [])).toEqual(["gallery_hero", "benefits", "video", "faq", "text_image", "order_form", "buy_bar"]);
+    expect(addableTypes("landing", [form])).not.toContain("order_form");
   });
 });
 

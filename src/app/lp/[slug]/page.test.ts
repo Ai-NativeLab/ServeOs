@@ -1,0 +1,98 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createLandingPage, getLandingForEditor, publishLanding, saveLandingDraft, listLandingPages } from "@/server/landing";
+import { landingStore } from "@/server/landing/test-helpers";
+import { issueThemePreviewToken } from "@/server/themes";
+import { updateProduct } from "@/server/catalog/service";
+
+let requestHeaders = new Headers();
+vi.mock("next/headers", () => ({ headers: async () => requestHeaders, cookies: async () => ({ get: () => undefined }) }));
+vi.mock("next/navigation", () => ({
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
+  useRouter: () => ({ push() {}, replace() {}, refresh() {}, prefetch() {} }),
+  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => "/",
+}));
+// next/font only runs under the Next compiler.
+vi.mock("@/app/_components/storefront/StorefrontThemeFonts", () => ({ StorefrontThemeFonts: () => null }));
+
+const { default: LandingRoute, generateMetadata } = await import("./page");
+
+function on(slug: string, extra: Record<string, string> = {}) {
+  requestHeaders = new Headers({ "x-surface": "storefront", "x-tenant-slug": slug, "x-locale": "en", ...extra });
+}
+async function render(slug: string): Promise<string> {
+  return renderToStaticMarkup(await LandingRoute({ params: Promise.resolve({ slug }), searchParams: Promise.resolve({}) }));
+}
+async function published() {
+  const s = await landingStore();
+  const id = await createLandingPage(s.tenantId, { productId: s.productId, slug: "clay-mug" }, s.audit);
+  const { draft } = await getLandingForEditor(s.tenantId, id);
+  const doc = {
+    ...draft,
+    sections: draft.sections.map((b) => b.type === "benefits"
+      ? { ...b, settings: { ...b.settings, items: [{ textEn: "Hand-thrown", textAr: "" }] } }
+      : b),
+  };
+  await publishLanding(s.tenantId, id, s.audit, doc);
+  return { ...s, id };
+}
+
+beforeEach(() => {
+  requestHeaders = new Headers();
+});
+
+describe("/lp/[slug] — landing pages", () => {
+  it("renders the product's page: hero, benefits, the order form and the phone buy bar", async () => {
+    const s = await published();
+    on(s.slug);
+    const html = await render("clay-mug");
+    expect(html).toContain("Clay mug");
+    expect(html).toContain("Hand-thrown");
+    expect(html).toContain('id="order"');
+    expect(html).toMatch(/data-testid="buy-bar"[^>]*class="[^"]*sm:hidden/);
+    expect(html).toContain('href="#order"');
+    expect((await generateMetadata({ params: Promise.resolve({ slug: "clay-mug" }) })).title).toBe("Clay mug · Mugs");
+  });
+
+  it("counts a shopper's view, never a preview's", async () => {
+    const s = await published();
+    on(s.slug);
+    await render("clay-mug");
+    const { token } = await issueThemePreviewToken(s.tenantId);
+    on(s.slug, { "x-theme-preview": token });
+    await render("clay-mug");
+    expect((await listLandingPages(s.tenantId))[0].views).toBe(1);
+  });
+
+  it("a verified preview shows the saved draft, marked noindex", async () => {
+    const s = await published();
+    const { draft } = await getLandingForEditor(s.tenantId, s.id);
+    await saveLandingDraft(s.tenantId, s.id, {
+      ...draft,
+      sections: draft.sections.map((b) => (b.type === "gallery_hero" ? { ...b, settings: { ...b.settings, headlineEn: "Draft mug headline" } } : b)),
+    }, s.audit);
+    const { token } = await issueThemePreviewToken(s.tenantId);
+    on(s.slug, { "x-theme-preview": token });
+    expect(await render("clay-mug")).toContain("Draft mug headline");
+    expect((await generateMetadata({ params: Promise.resolve({ slug: "clay-mug" }) })).robots).toEqual({ index: false, follow: false });
+    on(s.slug);
+    expect(await render("clay-mug")).not.toContain("Draft mug headline");
+  });
+
+  it("is a 404 when unpublished, unknown, off the storefront, or its product is no longer on sale", async () => {
+    const s = await landingStore();
+    await createLandingPage(s.tenantId, { productId: s.productId, slug: "draft-only" }, s.audit);
+    on(s.slug);
+    await expect(render("draft-only")).rejects.toThrow("NEXT_NOT_FOUND");
+    await expect(render("nope")).rejects.toThrow("NEXT_NOT_FOUND");
+    const p = await published();
+    await updateProduct(p.tenantId, p.productId, { isPublished: false });
+    on(p.slug);
+    await expect(render("clay-mug")).rejects.toThrow("NEXT_NOT_FOUND");
+    requestHeaders = new Headers({ "x-surface": "dashboard" });
+    await expect(render("clay-mug")).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+});

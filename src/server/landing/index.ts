@@ -1,0 +1,9 @@
+/** Single-product landing pages (#239). Server-only. */
+export { landingPages, type LandingPageRow } from "./schema";
+export {
+  landingPagesEnabled, defaultLandingDocument, createLandingPage, getLandingForEditor, saveLandingDraft, publishLanding,
+  revertLanding, unpublishLanding, duplicateLanding, listLandingPages, getPublishedLanding, getLandingDraftBySlug,
+  recordLandingView,
+  type LandingSummary, type LandingEditorState, type ServedLanding, type LandingStatus,
+} from "./service";
+export { LandingNotFoundError, InvalidLandingError, LandingSlugTakenError, LandingPagesUnavailableError } from "./errors";

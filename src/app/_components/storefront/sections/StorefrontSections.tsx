@@ -23,7 +23,7 @@ type MenuProduct = PublishedMenu["categories"][number]["products"][number];
 type T = ReturnType<typeof createI18n>;
 
 export function StorefrontSections({
-  doc, data, banners, catalog,
+  doc, data, banners, catalog, renderExtra,
 }: {
   doc: PageDocument;
   data: SectionData;
@@ -31,12 +31,14 @@ export function StorefrontSections({
   banners?: ReactNode;
   /** The template's own catalog block (home page). */
   catalog?: ReactNode;
+  /** Renders the block types this component does not know (the landing page's own, #239). */
+  renderExtra?: (section: Section) => ReactNode;
 }) {
   const i18n = createI18n(data.locale);
   return (
     <>
       {doc.sections.filter((s) => !s.hidden).map((s) => {
-        const body = renderSection(s, data, i18n, { banners, catalog });
+        const body = renderSection(s, data, i18n, { banners, catalog }) ?? renderExtra?.(s) ?? null;
         if (body === null) return null;
         return (
           <div key={s.id} data-section-id={s.id} data-section-type={s.type} className="scroll-mt-24">
@@ -79,7 +81,7 @@ function ProductTile({ p, i18n, currency }: { p: MenuProduct; i18n: T; currency:
 
 function renderSection(
   s: Section, data: SectionData, i18n: T, slots: { banners?: ReactNode; catalog?: ReactNode },
-): ReactNode | null {
+): ReactNode | null | undefined {
   switch (s.type) {
     case "catalog":
       return slots.catalog || null;
@@ -276,5 +278,8 @@ function renderSection(
         </section>
       );
     }
+    default:
+      // Landing-page blocks (#239) are rendered by the landing page itself.
+      return undefined;
   }
 }

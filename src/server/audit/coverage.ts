@@ -120,6 +120,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/themes/service.ts",
   // Storefront sections and pages (#238): every exported writer emits page.* on its tx.
   "src/server/pages/service.ts",
+  // Landing pages (#239): every writer emits landing.* on its tx; the view counter is allowlisted.
+  "src/server/landing/service.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -472,6 +474,7 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // Publish, discard, revert and restore are what the theme trail records.
   "service.issueThemePreviewToken": "preview-link credential (sha-256 only, ≤ 1 h, bounded per store); changes no storefront state — theme.* events cover publish, discard, revert and restore",
   "service.renewThemePreviewToken": "extends an existing preview-link credential; changes no storefront state",
+  "service.recordLandingView": "a landing page's view counter (#239): a tally a shopper's visit bumps, not a merchant action or a change to what shoppers see — landing.* events cover create, save, publish, revert, unpublish and duplicate",
   "service.lockRow": "private helper of src/server/themes/service.ts: creates an EMPTY theme row (no draft, nothing published) only so publish can lock it; runs on publishTheme's transaction beside theme.published",
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",
   // Forward references — land with later specs; the guardrail enforces they emit then.

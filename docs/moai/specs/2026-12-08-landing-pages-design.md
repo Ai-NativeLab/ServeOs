@@ -39,7 +39,7 @@ Plain text and URL rules are #238's, unchanged.
 
 ## 4. Storage
 
-`landing_pages` (FORCE RLS): `id`, `tenant_id`, `product_id` (fk products, cascade),
+`landing_pages` (FORCE RLS): `id`, `tenant_id`, `product_id` (fk products, cascade — a page goes with its product),
 `slug` (unique per tenant, same rules as custom pages), `draft`, `published`,
 `previous`, `published_at`, `published_by`, `view_count integer default 0`,
 `created_at`, `updated_at`. New small table.
@@ -48,8 +48,8 @@ Plain text and URL rules are #238's, unchanged.
 this base (no UTM / source column), so the id is stored on the order. Added as a
 nullable column with no default (a catalog-only change in Postgres, no rewrite) and
 deliberately **without** a foreign key or index: either would scan or lock `orders`
-during the deploy. Landing pages are never hard-deleted (unpublish only), so the id
-never dangles; the per-page order count filters by `tenant_id` first.
+during the deploy. Merchants never delete landing pages (unpublish only), so the id
+only dangles if the product itself is deleted; the per-page order count filters by `tenant_id` first.
 
 ## 5. One-page checkout — the same path
 

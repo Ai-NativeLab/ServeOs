@@ -228,3 +228,41 @@ describe("sectionChanges", () => {
     expect(sectionChanges(d([]), { ...d([]), titleEn: "About" })).toEqual([{ kind: "title" }]);
   });
 });
+
+describe("landing page blocks (#239)", () => {
+  const landing = { kind: "landing" as const, mediaBase: MEDIA };
+  const form = { id: "form01", type: "order_form", hidden: false, settings: { headingEn: "Order now" } };
+  const ok = (blocks: unknown[]) => parsePageDocument(doc(blocks, { titleEn: "Mug" }), landing);
+
+  it("accepts the landing blocks with their settings", () => {
+    const r = ok([
+      { id: "hero01", type: "gallery_hero", hidden: false, settings: { headlineEn: "The mug", imageUrls: [`${MEDIA}section/a.jpg`] } },
+      { id: "ben001", type: "benefits", hidden: false, settings: { items: [{ textEn: "Dishwasher safe", textAr: "" }] } },
+      { id: "vid001", type: "video", hidden: false, settings: { url: "https://vimeo.com/76979871" } },
+      { id: "faq001", type: "faq", hidden: false, settings: {} },
+      form,
+      { id: "bar001", type: "buy_bar", hidden: false, settings: { labelEn: "Buy now" } },
+    ]);
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.sections.map((s) => s.type)).toEqual(["gallery_hero", "benefits", "video", "faq", "order_form", "buy_bar"]);
+  });
+
+  it("needs exactly one visible order form and at most one buy bar", () => {
+    expect(ok([]).ok).toBe(false);
+    expect(ok([{ ...form, hidden: true }]).ok).toBe(false);
+    expect(ok([form, { ...form, id: "form02" }]).ok).toBe(false);
+    const bar = { id: "bar001", type: "buy_bar", hidden: false, settings: {} };
+    expect(ok([form, bar, { ...bar, id: "bar002" }]).ok).toBe(false);
+  });
+
+  it("refuses page-only sections on a landing page, and landing blocks on store pages", () => {
+    expect(ok([form, { id: "cata01", type: "catalog", hidden: false, settings: {} }]).ok).toBe(false);
+    expect(ok([form, { id: "grid01", type: "product_grid", hidden: false, settings: {} }]).ok).toBe(false);
+    expect(parsePageDocument(doc([form], titled), page).ok).toBe(false);
+  });
+
+  it("checks gallery images like any other image", () => {
+    expect(ok([form, { id: "hero01", type: "gallery_hero", hidden: false, settings: { imageUrls: ["https://evil.example/a.jpg"] } }]).ok).toBe(false);
+    expect(ok([form, { id: "hero01", type: "gallery_hero", hidden: false, settings: { imageUrls: Array(7).fill(`${MEDIA}a.jpg`) } }]).ok).toBe(false);
+  });
+});

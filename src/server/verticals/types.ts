@@ -24,6 +24,12 @@ export type VerticalCapabilities = {
   pharmacistReview: boolean;
   /** P3 fast-follow: per-line tax classes (VAT-exempt medicines). */
   taxClasses: boolean;
+  /**
+   * #239: single-product landing pages at /lp/<slug> with an inline one-page
+   * checkout. On for every vertical; a vertical that should not sell this way
+   * switches it off here alone (service and storefront route both check it).
+   */
+  landingPages: boolean;
 };
 
 export type LocalizedLabel = { en: string; ar: string };
