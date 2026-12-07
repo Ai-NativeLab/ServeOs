@@ -86,6 +86,23 @@ quarterly). Repo secrets:
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | R2 token scoped to `serveos-backups` |
 | `VERCEL_TOKEN` | Vercel API token from the account above (deploy watchdog; full-account scope — Vercel has no read-only tokens) |
 
+Scheduled workers outside Vercel (Hobby allows only daily crons, see Pitfall 1):
+`fiscal-worker.yml` (every 15 min, repo variable `FISCAL_WORKER_URL`) and
+`tracking-worker.yml` (every 5 min, repo variable `TRACKING_WORKER_URL` =
+`https://<prod host>/api/tracking/worker`). Both send the repo secret
+`CRON_SECRET`, which must equal the Vercel project's `CRON_SECRET`.
+`tracking-worker.yml` **fails** (red run) while either value is missing.
+
+## Application environment variables — tracking (G1, #223)
+
+Set on each Vercel project (prod and QA) that should relay purchases.
+
+| Variable | What |
+|---|---|
+| `TRACKING_SECRET_KEY` | Base64 of 32 random bytes (`openssl rand -base64 32`). Encrypts the Meta Conversions API and TikTok Events API tokens merchants save (AES-256-GCM). Without it a token cannot be saved and queued purchases wait with `secret_key_missing`. **Rotating it makes every saved token unreadable**: queued events stop with `credentials_unreadable` and owners must re-enter their tokens. Use a different value per environment. |
+| `TRACKING_RELAY_DISABLED` | `1` swaps Meta and TikTok for recording fakes: local development, end-to-end runs and any deployment that must never reach a vendor (QA unless deliberately testing with a vendor's test event code). |
+| `CRON_SECRET` | Already required by the workers; `/api/tracking/worker` uses it too. |
+
 ## Pitfalls (each of these cost us real time)
 
 1. **Vercel Hobby silently rejects entire deployments over plan limits.** A
