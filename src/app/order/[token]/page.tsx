@@ -20,7 +20,7 @@ import { StatusPoller } from "./StatusPoller";
 import { OnlinePaymentPanel } from "./OnlinePaymentPanel";
 import { onlinePaymentState } from "./online-payment-state";
 import { expireIfOverdue } from "@/server/payments/gateway/expiry";
-import { paymentInFlight } from "@/server/payments/gateway/checkout";
+import { paymentInFlight, paymentMayBeInProgress } from "@/server/payments/gateway/checkout";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -130,7 +130,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           initialStatus={order.status}
           steps={steps}
           terminal={["completed", "rejected", "cancelled"]}
-          cancellable={order.status === "pending"}
+          // #49 review: an online order is the shopper's to cancel only while no
+          // payment is confirmed or possibly in progress (the server enforces it too).
+          cancellable={order.status === "pending" && (!onlinePayment || (onlinePayment === "awaiting" && !(await paymentMayBeInProgress(tenant.id, order.id, order.paymentDueAt))))}
           statusLabels={statusLabels}
           // Scoped to the tenant whose storefront host served this page — a
           // customer cannot ask to listen anywhere else.

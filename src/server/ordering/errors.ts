@@ -133,6 +133,29 @@ export class AwaitingOnlinePaymentError extends DomainError {
   }
 }
 
+/**
+ * #49 review: a shopper may not cancel an online order once money is involved
+ * — the payment is confirmed, or the shopper may be paying at the gateway right
+ * now. The store can still cancel it, which refunds the payment.
+ */
+export class OnlinePaymentNotCancellableError extends DomainError {
+  readonly code = "online_payment_not_cancellable";
+  constructor(public readonly reason: "paid" | "in_flight") {
+    super(`Online order cannot be cancelled by the customer: ${reason}`);
+    this.name = "OnlinePaymentNotCancellableError";
+  }
+  messageFor(locale: Locale): string {
+    if (this.reason === "paid") {
+      return locale === "ar"
+        ? "تم دفع هذا الطلب إلكترونياً، لذا لا يمكن إلغاؤه من هنا. تواصل مع المتجر لإلغائه واسترداد المبلغ."
+        : "This order is paid online, so it can't be cancelled here. Contact the store to cancel it and get your money back.";
+    }
+    return locale === "ar"
+      ? "قد يكون الدفع جارياً الآن، لذا لا يمكن إلغاء الطلب حتى يتأكد. حاول بعد قليل أو تواصل مع المتجر."
+      : "A payment for this order may be in progress, so it can't be cancelled until that is settled. Try again shortly or contact the store.";
+  }
+}
+
 export class OrderNotFoundError extends DomainError {
   readonly code = "order_not_found";
   constructor() { super("Order not found"); this.name = "OrderNotFoundError"; }

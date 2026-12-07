@@ -68,7 +68,73 @@ export async function refundOrder(actor: RefundActor, input: RefundInput): Promi
     }
   }
   const total = round2(payments.reduce((s, p) => s + p.amount, 0));
-  return runGatewayReversal(actor, input, tender, "refund", total);
+  // A cancelled/rejected order whose online payment was captured still holds
+  // the customer's money: refunding it is exactly what the owner must be able
+  // to do (e.g. after the automatic refund on cancel was declined).
+  return runGatewayReversal(actor, input, tender, "refund", total, { allowClosedOrder: true });
+}
+
+/**
+ * #49 review: the store cancelled or rejected an order that was paid online.
+ * The remaining paid amount goes back through the gateway, authorized by the
+ * user who cancelled (cancelling is the decision; there is no separate refund
+ * grant to ask for). If the gateway does not confirm — declined, no answer,
+ * or no longer connected — the order stays cancelled and the owner is alerted
+ * and audited: the money is still captured and someone has to act.
+ *
+ * Never throws: the cancel has already committed.
+ */
+export async function refundCancelledOnlineOrder(tenantId: string, orderId: string, userId: string): Promise<"refunded" | "nothing_to_refund" | "flagged"> {
+  let order: { branchId: string; orderNumber: number } | undefined;
+  try {
+    const tender = await gatewayTender(tenantId, orderId);
+    if (!tender) return "nothing_to_refund";
+    const facts = await withTenant(tenantId, async (tx) => {
+      const [o] = await tx.select({ branchId: orders.branchId, orderNumber: orders.orderNumber }).from(orders).where(eq(orders.id, orderId)).limit(1);
+      const paid = await tx.select({ amount: orderPayments.amount }).from(orderPayments).where(eq(orderPayments.orderId, orderId));
+      const back = await tx.select({ amount: refunds.totalAmount }).from(refunds).where(eq(refunds.orderId, orderId));
+      return { o, remaining: round2(paid.reduce((n, r) => n + Number(r.amount), 0) - back.reduce((n, r) => n + Number(r.amount), 0)) };
+    });
+    order = facts.o;
+    if (!order || facts.remaining <= 0.001) return "nothing_to_refund";
+    const method: "card" | "wallet" = tender.method === "wallet" ? "wallet" : "card";
+    await runGatewayReversal(
+      { tenantId, branchId: order.branchId, actorUserId: userId, permissions: [] },
+      {
+        orderId, kind: "full", lines: [], payments: [{ method: method as "card", amount: facts.remaining }],
+        reasonCode: "other", reasonText: "Order cancelled after online payment — refunded automatically",
+        clientRefundId: `cancel:${orderId}`,
+      },
+      tender, "refund", facts.remaining, { allowClosedOrder: true, authorizer: userId },
+    );
+    return "refunded";
+  } catch (e) {
+    const why = e instanceof GatewayRefundError ? e.kind : e instanceof PosRefundError ? "refused" : "error";
+    console.error(`[payments] automatic refund of cancelled order ${orderId} did not complete (${why})`);
+    try {
+      await withTenant(tenantId, async (tx) => {
+        await recordAuditEvent(
+          { tenantId, branchId: order?.branchId ?? null, actorUserId: userId, fingerprint: emptyFingerprint() },
+          {
+            action: "payment.gateway_cancel_refund_failed", entityType: "order", entityId: orderId,
+            summary: `Order${order ? ` #${order.orderNumber}` : ""} cancelled after online payment; automatic refund not completed (${why})`,
+            metadata: { reason: why, message: e instanceof Error ? e.message.slice(0, 300) : null },
+          },
+          tx,
+        );
+        await notify({ tenantId }, {
+          type: "system_alert", severity: "critical",
+          title: `Refund needed — cancelled order${order ? ` #${order.orderNumber}` : ""} was paid online`,
+          body: `This order was cancelled after the customer paid online, and the automatic refund through Paymob did not complete${why === "unknown" ? " (Paymob did not answer — it may still have gone through)" : ""}. The customer's money is still with you. Open the order to refund it, or refund it in your Paymob dashboard.`,
+          entityType: "order", entityId: orderId, branchId: order?.branchId,
+          targets: [{ role: "owner" }], channels: ["in_app"],
+        }, tx);
+      });
+    } catch (alertErr) {
+      console.error(`[payments] cancel-refund alert failed for order ${orderId}`, alertErr instanceof Error ? alertErr.name : "error");
+    }
+    return "flagged";
+  }
 }
 
 /**

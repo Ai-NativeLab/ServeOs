@@ -68,6 +68,6 @@ describe("gateway tables RLS", () => {
     // And it carries no column that could hold a secret.
     const { rows } = await db.execute<{ column_name: string }>(sql`
       select column_name from information_schema.columns where table_name = 'payment_gateway_accounts' order by column_name`);
-    expect(rows.map((r) => r.column_name)).toEqual(["created_at", "id", "merchant_account_id", "provider", "tenant_id"]);
+    expect(rows.map((r) => r.column_name)).toEqual(["created_at", "disconnected_at", "id", "merchant_account_id", "provider", "tenant_id"]);
   });
 });

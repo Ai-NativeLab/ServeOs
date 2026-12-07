@@ -28,7 +28,8 @@ import { canTransition } from "./state-machine";
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
 import { paymentAttempts } from "@/server/payments/gateway/schema";
-import { AwaitingOnlinePaymentError } from "./errors";
+import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
+import { attemptInFlight } from "@/server/payments/gateway/timing";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
@@ -948,6 +949,15 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
     if (order.status !== "pending" || !canTransition(order.status, "cancelled", order.fulfillmentType)) {
       throw new InvalidTransitionError(order.status, "cancelled");
     }
+    // #49 review: once an online payment is confirmed — or may be happening at
+    // the gateway right now — the shopper cannot walk away from it here: the
+    // store cancels it, which refunds the payment through the gateway.
+    if (order.paymentMethod === "card" || order.paymentMethod === "wallet") {
+      if (order.paymentStatus !== "unpaid") throw new OnlinePaymentNotCancellableError("paid");
+      const open = await tx.select({ status: paymentAttempts.status, expiresAt: paymentAttempts.expiresAt })
+        .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")));
+      if (open.some((a) => attemptInFlight(a, order.paymentDueAt, new Date()))) throw new OnlinePaymentNotCancellableError("in_flight");
+    }
     // The status guard in the WHERE makes the UPDATE itself the serialization
     // point: under READ COMMITTED it re-evaluates against the latest committed
     // row version after any blocking writer commits, so exactly one concurrent
@@ -1091,6 +1101,15 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   // are watching refetch on this, so a status the dashboard just set is on the
   // storefront within a second instead of on the next poll.
   await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
+  // #49 review: a cancelled/rejected order that was paid online gives the money
+  // back through the gateway — or, if the gateway does not confirm, alerts the
+  // owner. Never fails the cancel itself: the order IS cancelled either way.
+  if ((to === "cancelled" || to === "rejected") && (updated.paymentMethod === "card" || updated.paymentMethod === "wallet")
+    && (updated.paymentStatus === "paid" || updated.paymentStatus === "partially_refunded")) {
+    // Imported lazily: the gateway refund module imports this one.
+    const { refundCancelledOnlineOrder } = await import("@/server/payments/gateway/refunds");
+    await refundCancelledOnlineOrder(tenantId, orderId, userId);
+  }
   return updated;
 }
 

@@ -12,6 +12,7 @@ import { gatewayWebhookUrl, orderReturnUrl } from "./urls";
 import { GatewayNotConnectedError, GatewayPaymentStartError, PaymentNotStartableError } from "./errors";
 import { DomainError, type Locale } from "@/shared/errors";
 import type { GatewayMethod, GatewayProvider } from "./types";
+import { attemptInFlight } from "./timing";
 
 /**
  * Sends the shopper to pay for ONE order: on first checkout and on every retry
@@ -162,4 +163,15 @@ export async function paymentInFlight(tenantId: string, orderId: string, now = n
   const [last] = await withTenant(tenantId, (tx) => tx.select({ status: paymentAttempts.status, createdAt: paymentAttempts.createdAt })
     .from(paymentAttempts).where(eq(paymentAttempts.orderId, orderId)).orderBy(desc(paymentAttempts.createdAt)).limit(1));
   return !!last && last.status === "created" && now.getTime() - last.createdAt.getTime() < IN_FLIGHT_MS;
+}
+
+/**
+ * #49 review: whether a payment for this order may be happening at the
+ * gateway right now (or was made with its callback not yet here). While it
+ * is, the shopper cannot cancel and the order does not expire.
+ */
+export async function paymentMayBeInProgress(tenantId: string, orderId: string, orderDueAt: Date | null, now = new Date()): Promise<boolean> {
+  const open = await withTenant(tenantId, (tx) => tx.select({ status: paymentAttempts.status, expiresAt: paymentAttempts.expiresAt })
+    .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, orderId), eq(paymentAttempts.status, "created"))));
+  return open.some((a) => attemptInFlight(a, orderDueAt, now));
 }

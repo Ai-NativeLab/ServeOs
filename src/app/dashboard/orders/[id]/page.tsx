@@ -254,7 +254,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         )}
       </div>
 
-      {canRefund && netPaidRemaining > 0.001 && order.status !== "cancelled" && order.status !== "rejected" && (
+      {/* #49 review: a cancelled/rejected order paid online still holds the customer's money — it stays refundable through the gateway. */}
+      {canRefund && netPaidRemaining > 0.001 && ((order.status !== "cancelled" && order.status !== "rejected") || onlineRefund) && (
         <RefundForm
           orderId={id}
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
