@@ -1,13 +1,80 @@
 import { DomainError, type Locale } from "@/shared/errors";
+import type { OrderLimitedField, OrderLimitedList } from "@/lib/order-limits";
 
 export class OrderValidationError extends DomainError {
-  readonly code = "order_validation";
+  // `string`, not the literal: OrderFieldTooLongError below narrows it to its own code.
+  readonly code: string = "order_validation";
   constructor(public readonly detail: string) {
     super(`Order validation failed: ${detail}`);
     this.name = "OrderValidationError";
   }
   messageFor(locale: Locale): string {
     return locale === "ar" ? "تعذّر إتمام الطلب، يرجى مراجعة عناصر السلة" : "We couldn't place the order — please review your cart";
+  }
+}
+
+const FIELD_LABELS: Record<OrderLimitedField, { en: string; ar: string }> = {
+  customerName: { en: "Name", ar: "الاسم" },
+  customerPhone: { en: "Phone number", ar: "رقم الهاتف" },
+  customerEmail: { en: "Email", ar: "البريد الإلكتروني" },
+  notes: { en: "Notes", ar: "الملاحظات" },
+  addressText: { en: "Address", ar: "العنوان" },
+  paymentReference: { en: "Payment reference", ar: "مرجع الدفع" },
+  paymentProofUrl: { en: "Payment proof link", ar: "رابط إثبات الدفع" },
+  orderDiscountReason: { en: "Discount reason", ar: "سبب الخصم" },
+  lineNote: { en: "Item note", ar: "ملاحظة الصنف" },
+  lineDiscountReason: { en: "Item discount reason", ar: "سبب خصم الصنف" },
+};
+
+/**
+ * #177: a free-text order field is longer than `ORDER_FIELD_LIMITS` allows.
+ * Refused, never truncated. Its own `code` so a client can tell "shorten this
+ * field" from the generic "review your cart", and the message names the field
+ * and the maximum for the same reason.
+ *
+ * A SUBCLASS of OrderValidationError deliberately: every existing handler —
+ * the POS sales route (400), the offline-sync dispatcher (`order_invalid`) and
+ * `/api/orders` (422 + code) — already treats that class as "the order was
+ * refused for its content", which is exactly what this is. A sibling class
+ * would have reached the POS route's `throw e` and answered 500.
+ */
+export class OrderFieldTooLongError extends OrderValidationError {
+  override readonly code = "field_too_long";
+  constructor(public readonly field: OrderLimitedField, public readonly max: number) {
+    super(`${field} exceeds ${max} characters`);
+    this.name = "OrderFieldTooLongError";
+  }
+  override messageFor(locale: Locale): string {
+    const label = FIELD_LABELS[this.field];
+    return locale === "ar"
+      ? `النص طويل جدًا في حقل «${label.ar}» — الحد الأقصى ${this.max} حرفًا`
+      : `${label.en} is too long — please keep it to ${this.max} characters or fewer`;
+  }
+}
+
+/**
+ * #177: a list in the order holds more entries than `ORDER_LIST_LIMITS` allows
+ * — more lines than an order may have, or more option ids on one line than a
+ * line may have. Refused like an over-long field, and a subclass of
+ * OrderValidationError for the same reason: every handler already maps that
+ * class to "the order was refused for its content".
+ */
+export class OrderListTooLongError extends OrderValidationError {
+  override readonly code: "too_many_lines" | "too_many_options";
+  constructor(public readonly list: OrderLimitedList, public readonly max: number) {
+    super(`${list} exceeds ${max} entries`);
+    this.name = "OrderListTooLongError";
+    this.code = list === "lines" ? "too_many_lines" : "too_many_options";
+  }
+  override messageFor(locale: Locale): string {
+    if (this.list === "lines") {
+      return locale === "ar"
+        ? `عدد الأصناف في الطلب كبير جدًا — الحد الأقصى ${this.max} صنفًا`
+        : `This order has too many items — the maximum is ${this.max} lines`;
+    }
+    return locale === "ar"
+      ? `عدد الإضافات على الصنف الواحد كبير جدًا — الحد الأقصى ${this.max}`
+      : `One item has too many options — the maximum is ${this.max}`;
   }
 }
 

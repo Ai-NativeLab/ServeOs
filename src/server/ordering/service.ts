@@ -27,6 +27,7 @@ import { canTransition } from "./state-machine";
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
+import { assertOrderFieldLengths, assertOrderListSizes, truncateOrderTextForReplay } from "./field-limits";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -198,6 +199,21 @@ function isEmailShaped(email: string): boolean {
 export async function placeOrder(tenantId: string, input: PlaceOrderInput): Promise<PlaceOrderResult> {
   if (!input.lines || input.lines.length === 0) throw new OrderValidationError("empty cart");
   if (!input.customerName.trim() || !input.customerPhone.trim()) throw new OrderValidationError("missing customer details");
+  // #177: bounded before anything is queried or stored. All three channels
+  // (storefront, POS, WhatsApp) place orders through here.
+  if (input.replay) {
+    // A replayed till sale is NEVER refused for length — it already happened,
+    // and a refused event halts every sale queued behind it. Its text is cut
+    // instead; list sizes are not applied (a line cannot be dropped from a
+    // sale that happened). `recordSale`, the only caller that replays, has
+    // already cut the fields it carries and put the cut on the audit trail
+    // (`truncatedAtReplay`), so this is the backstop that keeps the rule true
+    // of this function whoever calls it.
+    input = truncateOrderTextForReplay(input).input;
+  } else {
+    assertOrderListSizes(input);
+    assertOrderFieldLengths(input);
+  }
 
   const tenant = await getTenantById(tenantId);
   const country = tenant?.country ?? "EG";

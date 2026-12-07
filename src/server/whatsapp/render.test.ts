@@ -27,4 +27,20 @@ describe("truncateTitle", () => {
   it("leaves a short title untouched", () => {
     expect(truncateTitle("Margherita")).toBe("Margherita");
   });
+
+  // #177 review: the rows the reducer renders are cut too, and a product name
+  // or description can end in an emoji just as a customer's name can.
+  it("never cuts a title through an emoji", () => {
+    const title = truncateTitle(`${"a".repeat(22)}🍕 Family Size`);
+    expect(title).toBe(`${"a".repeat(22)}…`);
+    expect(title.isWellFormed()).toBe(true);
+  });
+});
+
+describe("renderRows descriptions", () => {
+  it("never cuts a description through an emoji", () => {
+    const { rows } = renderRows([{ id: "x", name: "X", description: `${"d".repeat(71)}🍕 extra` }], 0, "pick", 1);
+    expect(rows[0].description).toBe("d".repeat(71));
+    expect(rows[0].description!.isWellFormed()).toBe(true);
+  });
 });

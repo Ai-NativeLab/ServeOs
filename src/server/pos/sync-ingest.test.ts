@@ -414,6 +414,66 @@ describe("ingestEvents — drawer addressing", () => {
     expect(recorded.metadata).toMatchObject({ shiftUnresolvedAtReplay: true });
   });
 
+  // #177 review: the length bounds refuse an order — right for a live request,
+  // wrong for a sale that already happened. A refused event is sticky: it
+  // halts every sale queued behind it on that till. So on replay an over-long
+  // field is CUT (never through a character) and the cut is put on the record.
+  it("a replayed sale with over-long text is recorded with the text cut, never refused", async () => {
+    const { ctx, productId, total } = await seedPosContext("owner");
+    const shift = await openShiftForCtx(ctx);
+    // 499 letters, then an emoji straddling the 500-unit limit, then far more.
+    const notes = `${"n".repeat(499)}😀${"x".repeat(20_000)}`;
+    const sale = (seq: number, clientOrderId: string, over: Record<string, unknown> = {}) =>
+      event(ctx.cashierUserId, seq, "sale.recorded", {
+        clientOrderId, shiftId: shift.id,
+        lines: [{ productId, quantity: 1, selectedOptionIds: [], note: "extra ".repeat(1_000) }],
+        lineSnapshots: [{ productId, productNameEn: "M", productNameAr: "م", unitPrice: 100, quantity: 1, lineTotal: 100 }],
+        expectedTotal: total,
+        payments: [{ clientPaymentId: `p-${seq}`, method: "cash", amount: total, tenderedAmount: total }],
+        ...over,
+      });
+
+    const results = await ingestEvents(toDevice(ctx), [
+      sale(1, "long-notes-1", { notes }),
+      sale(2, "after-it"), // …and the sale queued behind it is not held up
+    ]);
+    expect(results.map((r) => r.status)).toEqual(["applied", "applied"]);
+
+    const placed = await withTenant(ctx.tenantId, (tx) => tx.select().from(orders).orderBy(orders.orderNumber));
+    expect(placed).toHaveLength(2);
+    expect(placed[0].notes).toBe("n".repeat(499)); // the straddling emoji dropped whole
+    expect(placed[0].notes!.isWellFormed()).toBe(true);
+
+    const recorded = await withTenant(ctx.tenantId, (tx) =>
+      tx.select().from(auditEvents).where(eq(auditEvents.action, "sale.recorded")).orderBy(auditEvents.seq));
+    expect(recorded[0].metadata).toMatchObject({
+      truncatedAtReplay: [
+        { field: "notes", max: 500, length: notes.length },
+        { field: "lines[0].note", max: 200, length: 5_999 },
+      ],
+    });
+    // The second sale's own line note was over-long too; its order note was not.
+    expect(recorded[1].metadata).toMatchObject({ truncatedAtReplay: [{ field: "lines[0].note", max: 200 }] });
+  });
+
+  it("a replayed sale within the limits carries no truncation note", async () => {
+    const { ctx, productId, total } = await seedPosContext("owner");
+    const shift = await openShiftForCtx(ctx);
+    const results = await ingestEvents(toDevice(ctx), [
+      event(ctx.cashierUserId, 1, "sale.recorded", {
+        clientOrderId: "fits-1", shiftId: shift.id, notes: "n".repeat(500),
+        lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+        lineSnapshots: [{ productId, productNameEn: "M", productNameAr: "م", unitPrice: 100, quantity: 1, lineTotal: 100 }],
+        expectedTotal: total,
+        payments: [{ clientPaymentId: "p1", method: "cash", amount: total, tenderedAmount: total }],
+      }),
+    ]);
+    expect(results[0].status).toBe("applied");
+    const [recorded] = await withTenant(ctx.tenantId, (tx) =>
+      tx.select().from(auditEvents).where(eq(auditEvents.action, "sale.recorded")));
+    expect(recorded.metadata).not.toHaveProperty("truncatedAtReplay");
+  });
+
   it("a replayed cash movement whose drawer closed out of band is tolerated", async () => {
     const { ctx } = await seedPosContext("owner");
     const shift = await openShiftForCtx(ctx);

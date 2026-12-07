@@ -6,6 +6,7 @@ import { submitCheckoutOrder } from "./submit-order";
 import { formatMoney } from "@/lib/money";
 import { computeOrderTotals, type CheckoutPricing } from "@/lib/order-totals";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
+import { ORDER_FIELD_LIMITS } from "@/lib/order-limits";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -438,7 +439,7 @@ export function CheckoutForm({
       <div className="card-lift space-y-3 rounded-2xl border border-border bg-card p-4">
         <div className="grid gap-1.5">
           <Label htmlFor="co-name">Name</Label>
-          <Input id="co-name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input id="co-name" placeholder="Name" maxLength={ORDER_FIELD_LIMITS.customerName} value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="grid gap-1.5">
           <div className="flex items-center justify-between">
@@ -449,6 +450,7 @@ export function CheckoutForm({
             id="co-phone"
             placeholder={getPhoneFormatHint(country)}
             inputMode="tel"
+            maxLength={ORDER_FIELD_LIMITS.customerPhone}
             value={phone}
             onChange={(e) => setPhone(e.target.value)}
           />
@@ -491,13 +493,13 @@ export function CheckoutForm({
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="co-address">Address</Label>
-              <Input id="co-address" placeholder="Street / building details" value={address} onChange={(e) => setAddress(e.target.value)} />
+              <Input id="co-address" placeholder="Street / building details" maxLength={ORDER_FIELD_LIMITS.addressText} value={address} onChange={(e) => setAddress(e.target.value)} />
             </div>
           </>
         )}
         <div className="grid gap-1.5">
           <Label htmlFor="co-notes">Notes (optional)</Label>
-          <Input id="co-notes" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
+          <Input id="co-notes" placeholder="Notes (optional)" maxLength={ORDER_FIELD_LIMITS.notes} value={notes} onChange={(e) => setNotes(e.target.value)} />
         </div>
       </div>
 
@@ -559,6 +561,7 @@ export function CheckoutForm({
               )}
             </p>
             <Input
+              maxLength={ORDER_FIELD_LIMITS.paymentReference}
               value={payRef}
               onChange={(e) => setPayRef(e.target.value)}
               placeholder="Transaction reference"

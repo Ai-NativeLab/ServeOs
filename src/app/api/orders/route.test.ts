@@ -38,6 +38,7 @@ vi.mock("next/headers", () => ({
 }));
 
 import { POST } from "./route";
+import { OrderFieldTooLongError, OrderListTooLongError } from "@/server/ordering/errors";
 
 
 const req = (body: Record<string, unknown>) =>
@@ -79,3 +80,27 @@ describe("/api/orders prescriptionId (#187 review)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] ?? {}).prescriptionId).toBe(id);
   });
 });
+
+describe("/api/orders field length bounds (#177)", () => {
+  it("answers 422 with a code and a localized message when placeOrder refuses an over-long field", async () => {
+    placeOrderMock.mockRejectedValueOnce(new OrderFieldTooLongError("customerName", 120));
+    const res = await POST(req({ customerName: "A".repeat(20_000), locale: "ar" }));
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body.code).toBe("field_too_long");
+    expect(body.error).toContain("120");
+    // The full value reaches the service untruncated — it refuses, the route never trims.
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).customerName).toHaveLength(20_000);
+  });
+
+  it.each([
+    ["lines", "too_many_lines"],
+    ["selectedOptionIds", "too_many_options"],
+  ] as const)("answers 422 with its own code when placeOrder refuses too many %s", async (list, code) => {
+    placeOrderMock.mockRejectedValueOnce(new OrderListTooLongError(list, 200));
+    const res = await POST(req({ customerName: "Ahmed" }));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ code, error: expect.stringContaining("200") });
+  });
+});
+

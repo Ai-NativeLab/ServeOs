@@ -3,6 +3,7 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { placeOrder, money, type PlaceOrderLine, type LineSnapshot } from "@/server/ordering/service";
 import { orders } from "@/server/ordering/schema";
+import { truncateOrderTextForReplay, type ReplayTruncation } from "@/server/ordering/field-limits";
 import { users } from "@/server/auth/schema";
 import type { Permission } from "@/server/rbac/permissions";
 import { posOrderReceipts, posSyncEventReceipts } from "./schema";
@@ -188,6 +189,27 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
   // replayed sale that carried no reference fell through to findOpenShift and
   // landed in whichever drawer happened to be open at ingest time.
   const isReplay = Boolean(input.replay || input.syncReceipt);
+  // A replayed sale is never refused for the length of its text (#177): the
+  // sale happened, and a refused event is sticky — it freezes every sale
+  // queued behind it. Over-long text is cut here, ONCE, before anything reads
+  // it (the order, the adjustment rows and the audit rows below all take the
+  // cut value), and what was cut is noted on `sale.recorded`. A live sale is
+  // untouched: `placeOrder` refuses it, as it does the web and WhatsApp.
+  let truncatedAtReplay: ReplayTruncation[] = [];
+  if (isReplay) {
+    const cut = truncateOrderTextForReplay({
+      notes: input.notes, orderDiscountReason: input.orderDiscountReason, lines: input.lines,
+    });
+    truncatedAtReplay = cut.truncated;
+    if (truncatedAtReplay.length > 0) {
+      input = {
+        ...input,
+        notes: cut.input.notes,
+        orderDiscountReason: cut.input.orderDiscountReason as ReasonCode | undefined,
+        lines: cut.input.lines,
+      };
+    }
+  }
   const namesShift = Boolean(input.clientShiftId || input.shiftId);
   const byName = isReplay || namesShift;
   const shift = byName
@@ -377,6 +399,9 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           ...(shiftClosedAtReplay ? { shiftClosedAtReplay: true } : {}),
           ...(shiftUnresolvedAtReplay ? { shiftUnresolvedAtReplay: true } : {}),
           ...(overpaidAtReplay > 0 ? { overpaidAtReplay: money(overpaidAtReplay) } : {}),
+          // Which fields arrived over their limit and were cut, with the limit
+          // and the original length — never the original text.
+          ...(truncatedAtReplay.length > 0 ? { truncatedAtReplay } : {}),
         }, actorType: "user",
       }, tx);
 
