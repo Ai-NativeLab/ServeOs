@@ -1,0 +1,188 @@
+# Loyalty points and store credit — design (G13, issue #251)
+
+**Status:** decided. **Date:** 2026-12-08. **Plan:** `docs/moai/plans/2026-12-08-loyalty-store-credit.md`.
+**Builds on:** coupons and promotions (`2026-12-07-coupons-promotions-design.md`) — its stacking
+order, its POS claim model and its "replay is never refused" rule are reused, not restated.
+
+Today a refund can name `store_credit` as its method, but nothing is issued: the row is a label.
+There are no points. This document fixes every rule a reviewer could otherwise ask about; where a
+choice existed, one was made.
+
+## 1. Decisions
+
+| Question | Decision |
+|---|---|
+| Who owns a balance | **The handset.** One wallet per tenant per normalised phone (`phoneKey()`, the key migration 0059 groups guests by). See §2. |
+| Points are earned on | What the customer paid **in money for the order, after every discount** (promotions, coupon, manual, trade), **VAT and service charge included, delivery fee excluded, credit and points used excluded**: `earnBase = total − deliveryFee − creditUsed − pointsValueUsed`. `points = floor(earnBase / earnPerAmount) × earnPoints`. |
+| Why that base | It is the number the shopper sees and pays for the goods, whichever VAT mode the tenant prices in (a VAT-exclusive base would make "1 point per 10 EGP" mean different things in inclusive and exclusive tenants). Delivery is a pass-through cost. Paying with points or credit earns nothing — no earning on money the merchant already gave back. |
+| When points become usable | **On completion, never on placement.** Web/WhatsApp: when the order moves to `completed`. POS: when the sale is recorded paid at the till (the goods leave the counter with the customer), including a replayed offline sale. |
+| Points expiry | Each earning is a lot that expires `expiryMonths` after it was credited (merchant-set, **default 12**, 1–60). Spending consumes the **oldest-earned lots first** (FIFO by credit time). Expired remainders are written to the ledger as `expire` entries, lazily, under the wallet lock, before any balance is read for a spend and by a sweep. |
+| Store credit expiry | **Never.** It is the customer's money (it comes from refunds and merchant goodwill). |
+| Redemption in the stacking order | **After everything** — promotions, coupon, manual/trade order discount, service charge, VAT, delivery — i.e. on the final `total`. Points first (capped by the programme's minimum and maximum share), then store credit for what remains. Points go first because they expire and are capped; credit is cash-like and does not. |
+| Tender or discount | **Both are tenders (payment methods), never discounts.** See §5. |
+| Points rules | Merchant sets: earn `earnPoints` (default 1) per `earnPerAmount` (default 10.00); each point is worth `pointValue` (default 0.10, so 1% back); minimum redemption `minRedeemPoints` (default 100); maximum share of an order `maxRedeemPercent` (default 50%). |
+| Refund-to-credit identity | The sale's phone. A walk-in till sale (no phone) needs the customer's phone entered on the refund (`creditPhone`); without one a `store_credit` refund is refused when the programme is on. |
+| Negative balances | A spend never takes a balance below zero. A points **reversal** on a refund may (the customer spent points earned on the order they then returned); the deficit is netted against future earning. Store credit never goes negative. |
+| Permission | New `loyalty:manage` (owner, manager): programme settings and goodwill adjustments. Reading balances and ledgers: `customers:manage`. |
+| Default | **Both programmes off.** A tenant that never enables one sees no change: no rows, no fields, the `store_credit` refund method behaves exactly as before (recorded on the refund, no balance). |
+
+## 2. Identity — one wallet per handset
+
+`loyalty_wallets (tenant_id, phone_key)` is unique. A balance belongs to the phone number, the same
+key every channel already produces:
+
+- **Guests** (web guest checkout, WhatsApp, the till) earn into the wallet of the order's phone.
+- **A registered account** reaches the wallet of its own phone **only once that phone is verified**
+  (`customers.phone_verified_at` — proof of the handset; the column's own contract says a loyalty
+  balance reads it and no other). A signed-in customer with a verified phone earns into that wallet
+  whatever number they typed at checkout; an unverified account earns into the order's phone wallet
+  and is told on the account page to verify the number to see and spend it.
+- **Merging** therefore needs no step: a guest who later registers and verifies the number sees
+  everything earned under it. Changing an account's phone clears its verification (existing rule),
+  so it loses access to the old wallet until it verifies a number — the balance stays with the
+  handset that earned it. Two accounts that verify the same handset see the same wallet.
+- **Spending online** requires a signed-in account with a verified phone. A typed phone is never
+  enough to spend.
+- **Spending at the till** requires an online claim (§6) against a phone the customer states in
+  person. OTP confirmation at the till is out of scope (§12).
+
+## 3. The ledger
+
+`loyalty_ledger` is **append-only** (a trigger refuses `UPDATE`; nothing in the code deletes). A
+balance is always `Σ amount` over the wallet's entries of one currency minus the uses tills are
+holding; there is no stored balance column to drift.
+
+| `currency` | `entry_type` | sign | notes |
+|---|---|---|---|
+| credit | `issue` | + | refund-to-credit (`refund_id`) |
+| credit | `adjust` | ± | goodwill, permission-gated, reason required, audited; a debit is capped at the balance |
+| credit | `redeem` | − | spent on an order (`order_id`) |
+| credit | `return` | + | a cancelled order or a refund gives back what it spent |
+| points | `earn` | + | `expires_at` set; one per order (unique) |
+| points | `reverse` | − | refund reversal, pro rata (§7) |
+| points | `redeem` | − | `value_amount` = the money it paid |
+| points | `return` | + | given back by a cancel/refund; expires one period after the original spend, so a cancel never extends a lot's life by more than that |
+| points | `adjust` | ± | as credit; a credit adjustment gets a fresh expiry |
+| points | `expire` | − | written lazily (§1) |
+
+Amounts are numeric strings: credit in money (2 dp), points as whole numbers. Arithmetic is done in
+integer piastres / whole points (`src/lib/loyalty.ts`, pure and client-safe so the till uses it
+through `@shared/*`).
+
+Idempotency is in the schema: one `earn` and one `redeem` per order per currency (partial unique
+indexes), one entry per refund per currency per type.
+
+## 4. Atomic spend
+
+Every write to a wallet first takes the wallet's row lock
+(`INSERT … ON CONFLICT DO NOTHING` then `SELECT … FOR UPDATE`), then expires due lots, then sums
+the ledger and the held claims, then appends. Two checkouts racing for one balance therefore
+serialise on the wallet row; the second re-reads after the first commits and is refused
+(`loyalty_balance_changed`, nothing written). Lock order is fixed everywhere — tenant advisory lock
+(placement) → order row (refunds, transitions) → promotion rows → wallet row — so no path can
+deadlock against another. Tests race two spends with `Promise.all` against a real Postgres.
+
+## 5. Tender, not discount — and what ETA sees
+
+ETA treats the two differently: a **discount** reduces the line's taxable base (ServeOS already
+pushes every discount onto the lines, never `extraReceiptDiscountData`); a **payment method** is
+one code on the document (`C`, `V`, …, `GC` Gift Card, `P` Points, `O`) and changes no amount.
+
+- **Store credit is money already settled**: it was issued by a refund whose return receipt already
+  reversed the original VAT, or given by the merchant. Spending it is paying, so it is a tender —
+  `GC` (stored value) on the receipt. Charging VAT again on what it buys is correct.
+- **Points are also a tender** — `P`, a code ETA publishes for exactly this. Treating them as a
+  discount would lower the VAT base, re-split every line, and make refunds, refund VAT and the
+  fiscal identities (`total = taxable + VAT + delivery`) depend on a balance the customer held; as
+  a tender none of that moves. VAT is declared on the full price, which can over-declare and never
+  under-declares. A merchant whose adviser wants points as a price reduction needs a follow-up
+  (§12), not a different reading of these rows.
+- The receipt carries one payment method: the largest tender wins (existing rule). POS tenders are
+  `order_payments` rows with the new methods `store_credit` and `points`; web orders have no
+  `order_payments` rows, so their loyalty tenders are read from the ledger and compared with the
+  remainder paid by `orders.payment_method`.
+- Return receipts are unchanged (`O`).
+
+The order's figures (`subtotal`, `vat_amount`, `total`, line amounts) are identical with and
+without a loyalty tender; only who paid changes. The amount still to collect on a web order is
+`total − loyalty tenders`; an order fully covered is placed `paid`.
+
+## 6. POS — online claim, offline never spends
+
+Every till sale is replayed and a replay is never refused, so a balance can only be protected
+**before** the sale (same reasoning as coupon claims).
+
+- `GET /api/pos/v1/loyalty/lookup?phone=` — the wallet's spendable balances, the programme rules
+  and a display name (the registered account's, else the latest order's). Read-only.
+- `POST /api/pos/v1/loyalty/claim` `{phone, credit, points}` — under the wallet lock, checks the
+  amounts against the balance less other held claims and the programme rules (minimum, maximum
+  share of the ticket total sent), then **holds** them (`loyalty_claims`). A hold has no time
+  limit: it counts against the balance until the sale redeems it or the till releases it, so an
+  outage between claim and sync can never let the balance be spent twice.
+- The sale carries `loyalty: {phone, claimId}` and tenders `store_credit` / `points` equal to the
+  claim. Recording the sale redeems the claim (only the device that holds it, once) and appends
+  the `redeem` entries without re-checking. Live: a loyalty tender without a matching claim is
+  refused. Replay: recorded and audited (`loyalty.tender_unclaimed`), never refused.
+- `POST /api/pos/v1/loyalty/claims/{id}/release` when the cashier removes it or clears the ticket.
+  A hold the till never redeemed nor released (a crashed till) is released by the sweep after 24
+  hours; a sale replaying a released claim is still recorded, debits the wallet (it may go below
+  zero) and is audited as `loyalty.claim_late`.
+- **Offline** the till shows the last balances it looked up but cannot spend: the claim call is
+  the gate. **Earning** works offline: the sale event carries the phone, and points are credited
+  when the event replays.
+- Applying a balance needs no extra permission (it is the customer's money); every claim, redeem
+  and release is audited with the cashier.
+
+## 7. Cancellations and refunds
+
+- **Cancel / reject** (web, WhatsApp, POS void) returns everything the order spent (`return`) and
+  reverses everything it earned (POS earns at the sale), on the transition's transaction.
+- **Refunds** (POS sales; web orders have no refund path today) are pro rata to the order total,
+  computed cumulatively so rounding never drifts: after a refund, the order has returned
+  `round(spent × refundedSoFar / total)` of each tender and reversed `round(earned × refundedSoFar /
+  total)` points; a refund that leaves nothing refundable returns and reverses the rest. The
+  loyalty share of a refund must go back to its source: the refund's payments must include
+  `store_credit` and `points` rows of at least / exactly that share (the till and the dashboard
+  prefill it; the server refuses a different split with `refund_loyalty_split`). Points cannot be
+  refunded as cash.
+- **Refund to credit**: every `store_credit` refund payment (the loyalty share and any money the
+  merchant chooses to give back as credit) is issued to the wallet in the same transaction as the
+  refund.
+
+## 8. Storefront and account
+
+- Account page: credit and points balances (and points value, next expiry) when the phone is
+  verified; otherwise a line asking to verify the number (the verification panel already exists).
+- Checkout (signed-in, verified phone, programme on, balance > 0): "Use my points" and "Use my
+  credit" switches. The browser computes the plan with `src/lib/loyalty.ts`; the order POST sends
+  `useCredit`, `usePoints` and the amounts shown; the server recomputes under the wallet lock and
+  refuses `loyalty_balance_changed` if they differ. Every string in English and Arabic.
+
+## 9. Reports
+
+`/dashboard/loyalty`: outstanding store credit (Σ credit ledger), outstanding points and their value
+at today's point value (the liability), and per period: credit issued / redeemed / returned /
+adjusted, points earned / redeemed / reversed / expired. Wallet list with balances, a wallet's
+ledger, adjustments.
+
+## 10. Dashboard
+
+Programme settings and adjustments need `loyalty:manage` (owner, manager); every mutation emits an
+audit event (`loyalty.settings_updated`, `loyalty.adjusted`, `loyalty.credit_issued`,
+`loyalty.redeemed`, `loyalty.returned`, `loyalty.earned`, `loyalty.reversed`, `loyalty.expired`,
+`loyalty.claimed`, `loyalty.claim_released`, `loyalty.claim_late`, `loyalty.tender_unclaimed`).
+The orders refund form prefills the loyalty share and asks for the customer's phone when a walk-in
+sale is refunded to credit.
+
+## 11. Existing behaviour
+
+With both programmes off: no wallet, ledger or claim row is written; checkout, the till, refunds and
+fiscal documents are byte-identical; existing ordering, POS, refund and fiscal tests pass unchanged.
+
+## 12. Out of scope
+
+OTP confirmation of the customer's phone at the till; points as a price reduction (discount) for
+VAT; earning or spending in the WhatsApp chat (WhatsApp orders do earn on completion); refunds of
+web orders (no refund path exists); expiring store credit; tiers, birthday bonuses, referral points;
+points on delivery fees; transferring balances between phones; a customer-facing ledger history
+(the account shows balances and next expiry only); purging released claims.
