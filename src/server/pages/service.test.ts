@@ -10,11 +10,13 @@ import { auditEvents } from "@/server/audit/schema";
 import { verifyChain } from "@/server/audit/verifier";
 import type { AuditActorInput } from "@/server/audit/service";
 import { storefrontPages } from "./schema";
+import { plans, subscriptions } from "@/server/subscription/schema";
+import { FeatureNotAvailableError } from "@/server/entitlements";
 import {
   ensureHomePage, ensurePolicyPage, createCustomPage, savePageDraft, discardPageDraft, publishPage, revertPage,
   unpublishPage, deleteCustomPage, getPageForEditor, listPages, getPublishedHome, getPublishedPage, listFooterPages,
   getPageDraft, InvalidPageError, NoPageDraftError, NothingToRevertPageError, PageSlugTakenError, InvalidPageSlugError,
-  PageNotFoundError, NotACustomPageError,
+  PageNotFoundError, NotACustomPageError, CustomPageLimitError,
 } from "./index";
 import { defaultDocument, type PageDocument } from "./sections";
 
@@ -236,5 +238,44 @@ describe("storefront_pages RLS", () => {
     const b = await setup();
     await expect(withTenant(a.tenantId, (tx) => tx.insert(storefrontPages).values({ tenantId: b.tenantId, kind: "home", slug: "home" })))
       .rejects.toThrow();
+  });
+});
+
+describe("plan gating (via entitlements)", () => {
+  async function toPlan(tenantId: string, key: string) {
+    const [plan] = await db.select().from(plans).where(eq(plans.key, key));
+    await db.update(subscriptions).set({ planId: plan.id }).where(eq(subscriptions.tenantId, tenantId));
+  }
+
+  it("on Free, the home layout and policy pages publish; custom pages are refused", async () => {
+    const { tenantId, audit } = await setup("basic");
+    const home = await ensureHomePage(tenantId, audit);
+    await publishPage(tenantId, home, audit, defaultDocument("home"));
+    const returns = await ensurePolicyPage(tenantId, "returns", audit);
+    await publishPage(tenantId, returns, audit, (await getPageForEditor(tenantId, returns)).draft);
+    await expect(createCustomPage(tenantId, { slug: "story", titleEn: "Story", titleAr: "" }, audit)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    expect(await listPages(tenantId)).toHaveLength(2);
+  });
+
+  it("caps custom pages at the plan's limit", async () => {
+    const { tenantId, audit } = await setup();
+    await withTenant(tenantId, (tx) => tx.insert(storefrontPages).values(
+      Array.from({ length: 20 }, (_, i) => ({ tenantId, kind: "custom", slug: `page-${i}` }))));
+    await expect(createCustomPage(tenantId, { slug: "one-more", titleEn: "X", titleAr: "" }, audit)).rejects.toBeInstanceOf(CustomPageLimitError);
+  });
+
+  it("after a downgrade a published custom page keeps rendering, but cannot be edited or republished; it can be taken down", async () => {
+    const { tenantId, audit } = await setup();
+    const id = await createCustomPage(tenantId, { slug: "story", titleEn: "Story", titleAr: "" }, audit);
+    const { draft } = await getPageForEditor(tenantId, id);
+    await publishPage(tenantId, id, audit, draft);
+    await toPlan(tenantId, "basic");
+    expect((await getPublishedPage(tenantId, "story"))?.doc.titleEn).toBe("Story");
+    await expect(savePageDraft(tenantId, id, { ...draft, titleEn: "New" }, audit)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    await expect(publishPage(tenantId, id, audit, draft)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    await expect(revertPage(tenantId, id, audit)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    await unpublishPage(tenantId, id, audit);
+    expect(await getPublishedPage(tenantId, "story")).toBeNull();
+    await deleteCustomPage(tenantId, id, audit);
   });
 });

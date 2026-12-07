@@ -2,6 +2,7 @@ import Link from "next/link";
 import { requireStorefrontDesignPermission } from "../theme-permission";
 import { listPages, POLICY_SLUGS, type PageStatus, type PageSummary } from "@/server/pages";
 import { createI18n } from "@/lib/i18n";
+import { getPageEntitlements } from "@/server/entitlements";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +36,7 @@ function Row({ title, address, page, target }: { title: string; address: string;
 
 export default async function PagesSettingsPage() {
   const { tenantId } = await requireStorefrontDesignPermission();
-  const pages = await listPages(tenantId);
+  const [pages, entitlements] = await Promise.all([listPages(tenantId), getPageEntitlements(tenantId)]);
   const home = pages.find((p) => p.kind === "home");
   const custom = pages.filter((p) => p.kind === "custom");
   const { t } = createI18n("en");
@@ -78,9 +79,19 @@ export default async function PagesSettingsPage() {
             {custom.map((p) => <Row key={p.id} title={p.titleEn || p.titleAr || p.slug} address={`/p/${p.slug}`} page={p} />)}
           </ul>
         )}
-        <div className="mt-4">
-          <CreateCustomPageForm />
-        </div>
+        {entitlements.customPages ? (
+          custom.length < entitlements.maxCustomPages ? (
+            <div className="mt-4">
+              <CreateCustomPageForm />
+            </div>
+          ) : (
+            <p className="mt-2 text-sm text-muted-foreground">You have reached {entitlements.maxCustomPages} pages, the most a store can have.</p>
+          )
+        ) : (
+          <p className="mt-2 text-sm text-muted-foreground" data-testid="custom-pages-locked">
+            Pages of your own are included from the Starter plan. Your home page and store policies are included on every plan.
+          </p>
+        )}
       </Card>
     </>
   );

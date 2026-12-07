@@ -1,4 +1,5 @@
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull } from "drizzle-orm";
+import { getPageEntitlements, FeatureNotAvailableError } from "@/server/entitlements";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -9,7 +10,7 @@ import {
 } from "./sections";
 import {
   InvalidPageError, InvalidPageSlugError, NoPageDraftError, NotACustomPageError, NothingToRevertPageError,
-  PageNotFoundError, PageNotPublishedError, PageSlugTakenError,
+  PageNotFoundError, PageNotPublishedError, PageSlugTakenError, CustomPageLimitError,
 } from "./errors";
 
 /** Custom page addresses: lower-case words joined by dashes, 1–48 characters. */
@@ -51,6 +52,17 @@ export function mediaBaseFor(tenantId: string): string | null {
 
 function kindOf(row: StorefrontPageRow): PageKind {
   return row.kind === "home" || row.kind === "policy" ? row.kind : "custom";
+}
+
+/**
+ * Custom pages need the plan's `customPages` entitlement to be created,
+ * edited, published or reverted. Taking one down (unpublish, delete) is
+ * always allowed, and a published one keeps rendering after a downgrade.
+ * Home sections and policy pages are on every plan.
+ */
+async function assertKindAllowed(tenantId: string, kind: PageKind): Promise<void> {
+  if (kind !== "custom") return;
+  if (!(await getPageEntitlements(tenantId)).customPages) throw new FeatureNotAvailableError("custom_pages");
 }
 
 function validate(tenantId: string, kind: PageKind, input: unknown): PageDocument {
@@ -166,12 +178,17 @@ export async function ensurePolicyPage(tenantId: string, slug: PolicySlug, audit
 export type CustomPageInput = { slug: string; titleEn: string; titleAr: string };
 
 export async function createCustomPage(tenantId: string, input: CustomPageInput, audit?: AuditActorInput): Promise<string> {
+  const entitlements = await getPageEntitlements(tenantId);
+  if (!entitlements.customPages) throw new FeatureNotAvailableError("custom_pages");
   const slug = typeof input.slug === "string" ? input.slug.trim() : "";
   if (!isValidCustomSlug(slug)) throw new InvalidPageSlugError(slug);
   const draft = validate(tenantId, "custom", { ...defaultDocument("custom"), titleEn: input.titleEn, titleAr: input.titleAr });
   const taken = await withTenant(tenantId, (tx) =>
     tx.select({ id: storefrontPages.id }).from(storefrontPages).where(eq(storefrontPages.slug, slug)).limit(1));
   if (taken.length > 0) throw new PageSlugTakenError(slug);
+  const [{ n }] = await withTenant(tenantId, (tx) =>
+    tx.select({ n: count() }).from(storefrontPages).where(eq(storefrontPages.kind, "custom")));
+  if (n >= entitlements.maxCustomPages) throw new CustomPageLimitError(entitlements.maxCustomPages);
   return ensurePage(tenantId, "custom", slug, audit, draft);
 }
 
@@ -180,6 +197,7 @@ export async function savePageDraft(tenantId: string, id: string, input: unknown
   guardId(id);
   return withTenant(tenantId, async (tx) => {
     const row = await readRow(tx, id);
+    await assertKindAllowed(tenantId, kindOf(row));
     const doc = validate(tenantId, kindOf(row), input);
     await tx.update(storefrontPages).set({ draft: doc, updatedAt: new Date() }).where(eq(storefrontPages.id, id));
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -217,6 +235,7 @@ export async function publishPage(tenantId: string, id: string, audit?: AuditAct
   return withTenant(tenantId, async (tx) => {
     const row = await lockRow(tx, id);
     const kind = kindOf(row);
+    await assertKindAllowed(tenantId, kind);
     const given = input === undefined ? null : validate(tenantId, kind, input);
     const draft = given ?? storedPageDocument(row.draft, kind);
     if (!draft) throw new NoPageDraftError();
@@ -248,6 +267,7 @@ export async function revertPage(tenantId: string, id: string, audit?: AuditActo
   guardId(id);
   return withTenant(tenantId, async (tx) => {
     const row = await lockRow(tx, id);
+    await assertKindAllowed(tenantId, kindOf(row));
     const target = revertTargetOf(row);
     if (!target) throw new NothingToRevertPageError();
     const before = storedPageDocument(row.published, kindOf(row));

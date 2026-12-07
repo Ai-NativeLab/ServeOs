@@ -4,6 +4,8 @@ import { db } from "@/db/client";
 import { tenants } from "@/server/tenancy/schema";
 import { ensurePolicyPage, ensureHomePage, publishPage, savePageDraft, getPageForEditor, createCustomPage } from "@/server/pages";
 import { issueThemePreviewToken } from "@/server/themes";
+import { seedDefaultPlans } from "@/server/subscription/plans.seed";
+import { startTrial } from "@/server/subscription/service";
 
 let requestHeaders = new Headers();
 vi.mock("next/headers", () => ({ headers: async () => requestHeaders }));
@@ -25,6 +27,8 @@ let n = 0;
 async function store() {
   const slug = `ppage-${n++}`;
   const [t] = await db.insert(tenants).values({ slug, name: "Roma", country: "EG", status: "active" }).returning();
+  await seedDefaultPlans();
+  await startTrial(t.id, "pro"); // custom pages need a plan with them
   return { tenantId: t.id, slug };
 }
 function on(slug: string, extra: Record<string, string> = {}) {
