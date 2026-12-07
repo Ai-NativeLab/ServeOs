@@ -69,12 +69,16 @@ export default async function OrdersPage({
       />
 
       <div className="space-y-4">
-        <nav aria-label="Order status" className="inline-flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+        {/* Tabs that navigate: each is a link carrying the current filters with
+            a different status set. ARIA tab roles are kept so the control reads
+            (and is tested) as the status tabs it has always been. */}
+        <div role="tablist" aria-label="Order status" className="inline-flex flex-wrap gap-1 rounded-lg bg-muted p-1">
           {VIEW_TABS.map((t) => (
             <Link
               key={t.key}
               href={tabHref(t.key)}
-              aria-current={view === t.key ? "page" : undefined}
+              role="tab"
+              aria-selected={view === t.key}
               className={cn(
                 "inline-flex items-center rounded-md px-3 py-1 text-sm font-medium",
                 view === t.key ? "bg-background text-ink shadow-sm" : "text-muted-foreground hover:text-ink",
@@ -86,7 +90,7 @@ export default async function OrdersPage({
               )}
             </Link>
           ))}
-        </nav>
+        </div>
 
         <OrderFilters filters={filters} branches={branches.map((b) => ({ id: b.id, name: b.name }))} staff={staff} />
 
