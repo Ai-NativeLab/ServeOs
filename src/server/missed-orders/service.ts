@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, gte, ilike, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gte, ilike, inArray, isNotNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { placeOrder, type PlaceOrderResult } from "@/server/ordering/service";
+import { orders } from "@/server/ordering/schema";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { phoneSearchFragments } from "@/lib/phone";
@@ -153,4 +154,23 @@ export async function findByRestoreToken(tenantId: string, token: string, now = 
     sql`${missedOrders.restoreExpiresAt} > ${now}`,
   )).limit(1));
   return row ?? null;
+}
+
+/** Spec §4: conversion with and without recovered missed orders, last 30 days, web. */
+export async function missedOrderFunnel(tenantId: string, now = new Date(), days = 30) {
+  const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+  return withTenant(tenantId, async (tx) => {
+    const [{ webOrders }] = await tx.select({ webOrders: count() }).from(orders)
+      .where(and(eq(orders.channel, "web"), gte(orders.placedAt, since)));
+    const [{ captured }] = await tx.select({ captured: count() }).from(missedOrders).where(gte(missedOrders.createdAt, since));
+    const [{ recovered }] = await tx.select({ recovered: count() }).from(missedOrders)
+      .where(and(eq(missedOrders.status, "converted"), isNotNull(missedOrders.convertedOrderId), gte(missedOrders.convertedAt, since)));
+    const organic = Math.max(0, Number(webOrders) - Number(recovered));
+    const attempts = organic + Number(captured);
+    const rate = (n: number) => (attempts === 0 ? null : Math.round((n / attempts) * 1000) / 10);
+    return {
+      days, organic, recovered: Number(recovered), captured: Number(captured), attempts,
+      withoutRecovery: rate(organic), withRecovery: rate(organic + Number(recovered)),
+    };
+  });
 }

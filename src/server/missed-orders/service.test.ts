@@ -10,11 +10,11 @@ import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
 import { createBranch, updateBranchOrdering, createDeliveryArea } from "@/server/branches/service";
 import { createCategory, createProduct, updateProduct } from "@/server/catalog/service";
-import { getOrder } from "@/server/ordering/service";
+import { getOrder, placeOrder } from "@/server/ordering/service";
 import { missedOrders } from "./schema";
 import { captureMissedOrder } from "./capture";
 import {
-  listMissedOrders, dismissMissedOrder, convertMissedOrder,
+  listMissedOrders, dismissMissedOrder, convertMissedOrder, missedOrderFunnel,
 } from "./service";
 import { MissedOrderStateError } from "./errors";
 
@@ -86,4 +86,20 @@ describe("missed order dashboard", () => {
     expect((await actions(t.id)).filter((a) => a.startsWith("missed_order."))).toEqual(["missed_order.dismissed"]);
   });
 
+});
+
+describe("funnel", () => {
+  it("reports conversion with and without recovered missed orders", async () => {
+    const { t, branch, pie, audit } = await setup("mo-funnel");
+    const lines = [{ productId: pie.id, quantity: 1, selectedOptionIds: [] }];
+    for (let i = 0; i < 3; i++) {
+      await placeOrder(t.id, { branchId: branch.id, fulfillmentType: "pickup", customerName: "A", customerPhone: "01012345670", lines });
+    }
+    const { id } = await capture(t.id, branch.id, pie.id);
+    await capture(t.id, branch.id, pie.id, { phone: "01112345678" });
+    await convertMissedOrder(t.id, id, { quantities: [1], fulfillmentType: "pickup", customerName: "M" }, audit);
+    const f = await missedOrderFunnel(t.id);
+    // 3 organic + 2 missed = 5 attempts; 1 of the missed was recovered.
+    expect(f).toMatchObject({ organic: 3, recovered: 1, captured: 2, attempts: 5, withoutRecovery: 60, withRecovery: 80 });
+  });
 });
