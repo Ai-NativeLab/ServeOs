@@ -25,6 +25,9 @@ import { attemptInFlight, GATEWAY_WINDOW_MARGIN_MS, MIN_GATEWAY_WINDOW_MS } from
 
 export const MAX_PAYMENT_ATTEMPTS = 5;
 
+/** A start younger than this with no gateway answer yet is another tab's, still in progress (the transport times out at 15s). */
+export const START_IN_PROGRESS_MS = 30_000;
+
 export class PayerEmailRequiredError extends DomainError {
   readonly code = "payer_email_required";
   constructor() { super("A valid email is required to pay online"); this.name = "PayerEmailRequiredError"; }
@@ -81,6 +84,24 @@ export async function startOrderPayment(
     const windowMs = Math.floor((order.paymentDueAt.getTime() - now.getTime() - GATEWAY_WINDOW_MARGIN_MS) / 1000) * 1000;
     if (windowMs < MIN_GATEWAY_WINDOW_MS) throw new PaymentNotStartableError("expired");
 
+    // #49 review: two tabs, one payable session. An open attempt for the same
+    // order, amount and mode whose gateway window still has time is returned
+    // as it is; one whose start is still talking to the gateway (another tab,
+    // seconds ago) is waited for rather than doubled.
+    const mode = conn.config.mode === "live" ? "live" : "test";
+    const amountNow = toMinorUnits(order.total);
+    const [open] = await tx.select().from(paymentAttempts)
+      .where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")))
+      .orderBy(desc(paymentAttempts.createdAt)).limit(1);
+    if (open && open.amountMinor === amountNow && open.currency === tenant.currency && open.mode === mode) {
+      if (open.checkoutUrl && open.expiresAt && open.expiresAt.getTime() - now.getTime() >= MIN_GATEWAY_WINDOW_MS) {
+        return { reuse: { checkoutUrl: open.checkoutUrl, attemptId: open.id } } as const;
+      }
+      if (!open.checkoutUrl && !open.gatewayOrderId && now.getTime() - open.createdAt.getTime() < START_IN_PROGRESS_MS) {
+        throw new PaymentNotStartableError("starting");
+      }
+    }
+
     const [{ n }] = await tx.select({ n: count() }).from(paymentAttempts).where(eq(paymentAttempts.orderId, order.id));
     if (Number(n) >= MAX_PAYMENT_ATTEMPTS) throw new PaymentNotStartableError("too_many_attempts");
 
@@ -107,9 +128,10 @@ export async function startOrderPayment(
       amount: order.total, amountMinor, currency: tenant.currency, payerEmail,
       expiresAt: new Date(now.getTime() + windowMs),
     }).returning();
-    return { order, attempt, amountMinor, payerEmail, windowMs };
+    return { reuse: null, order, attempt, amountMinor, payerEmail, windowMs };
   });
 
+  if (prepared.reuse) return prepared.reuse;
   const { order, attempt, amountMinor, payerEmail, windowMs } = prepared;
   const method = order.paymentMethod as GatewayMethod;
 
@@ -147,7 +169,7 @@ export async function startOrderPayment(
     await tx.update(paymentAttempts)
       .set(failure
         ? { status: "start_failed", failureReason: `${failure.outcome}:${failure.detail}`.slice(0, 120), updatedAt: new Date() }
-        : { gatewayOrderId, intentionId, updatedAt: new Date() })
+        : { gatewayOrderId, intentionId, checkoutUrl, updatedAt: new Date() })
       .where(and(eq(paymentAttempts.id, attempt.id), eq(paymentAttempts.status, "created")));
     await recordAuditEvent(
       { tenantId, branchId: order.branchId, actorUserId: null, fingerprint: input.fingerprint ?? emptyFingerprint() },

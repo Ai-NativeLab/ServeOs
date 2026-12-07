@@ -116,6 +116,8 @@ describe("retry payment on the same order", () => {
     const s = await seedGatewayTenant();
     const p = await order(s);
     await startOrderPayment(s.tenantId, { orderId: p.orderId, payerEmail: "a@example.com" });
+    // #49 review: while that attempt is open, Pay now returns it (see checkout.test.ts); after a decline it opens a new one.
+    await withTenant(s.tenantId, (tx) => tx.update(paymentAttempts).set({ status: "failed" }).where(eq(paymentAttempts.orderId, p.orderId)));
     const res = await payRoute(req(p.statusToken, s.slug), { params: Promise.resolve({ token: p.statusToken }) });
     expect(res.status).toBe(200);
     expect((await res.json()).checkoutUrl).toMatch(/^https:\/\/eg\.checkout\.paymob\.com\//);

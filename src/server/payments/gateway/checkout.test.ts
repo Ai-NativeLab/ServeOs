@@ -24,6 +24,11 @@ async function placeCardOrder(s: Awaited<ReturnType<typeof seedGatewayTenant>>, 
   });
 }
 
+/** What a declined callback does to the open attempt (webhook.ts): it is no longer payable. */
+async function declineOpenAttempts(tenantId: string, orderId: string) {
+  await withTenant(tenantId, (tx) => tx.update(paymentAttempts).set({ status: "failed" }).where(eq(paymentAttempts.orderId, orderId)));
+}
+
 async function readOrder(tenantId: string, id: string) {
   const [o] = await withTenant(tenantId, (tx) => tx.select().from(orders).where(eq(orders.id, id)));
   return o;
@@ -102,6 +107,8 @@ describe("startOrderPayment", () => {
     await expect(startOrderPayment(s.tenantId, { orderId: placed.orderId })).rejects.toBeInstanceOf(PayerEmailRequiredError);
     await expect(startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "not-an-email" })).rejects.toBeInstanceOf(PayerEmailRequiredError);
     await startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "a@example.com" });
+    // #49 review: an open attempt is reused, so the retry follows a declined payment.
+    await declineOpenAttempts(s.tenantId, placed.orderId);
     await startOrderPayment(s.tenantId, { orderId: placed.orderId });
     const attempts = await withTenant(s.tenantId, (tx) => tx.select().from(paymentAttempts));
     expect(attempts.map((a) => a.payerEmail)).toEqual(["a@example.com", "a@example.com"]);
@@ -126,7 +133,11 @@ describe("startOrderPayment", () => {
   it("refuses once paid, cancelled, expired, or after the attempt cap", async () => {
     const s = await seedGatewayTenant();
     const placed = await placeCardOrder(s);
-    for (let i = 0; i < MAX_PAYMENT_ATTEMPTS; i++) await startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "a@example.com" });
+    // #49 review: an open attempt is reused, so each retry follows a declined payment.
+    for (let i = 0; i < MAX_PAYMENT_ATTEMPTS; i++) {
+      await startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "a@example.com" });
+      await declineOpenAttempts(s.tenantId, placed.orderId);
+    }
     await expect(startOrderPayment(s.tenantId, { orderId: placed.orderId })).rejects.toMatchObject({ reason: "too_many_attempts" });
 
     const p2 = await placeCardOrder(s);
@@ -145,5 +156,43 @@ describe("startOrderPayment", () => {
     const s = await seedGatewayTenant();
     const cash = await placeOrder(s.tenantId, { branchId: s.branchId, fulfillmentType: "pickup", customerName: "C", customerPhone: "01012345678", lines: lines(s.productId) });
     await expect(startOrderPayment(s.tenantId, { orderId: cash.orderId, payerEmail: "a@example.com" })).rejects.toMatchObject({ reason: "not_gateway" });
+  });
+});
+
+describe("two tabs, one payable session (#49 review)", () => {
+  async function attempts(s: Awaited<ReturnType<typeof seedGatewayTenant>>, orderId: string) {
+    return withTenant(s.tenantId, (tx) => tx.select().from(paymentAttempts).where(eq(paymentAttempts.orderId, orderId)));
+  }
+  const intentions = (s: Awaited<ReturnType<typeof seedGatewayTenant>>) => s.paymob.sent.filter((r) => r.url.endsWith("/v1/intention/"));
+
+  it("a second start for the same order reuses the open attempt instead of creating another", async () => {
+    const s = await seedGatewayTenant();
+    const placed = await placeCardOrder(s);
+    const first = await startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "mona@example.com" });
+    const second = await startOrderPayment(s.tenantId, { orderId: placed.orderId });
+    expect(second).toEqual(first);
+    expect(intentions(s)).toHaveLength(1);
+    expect(await attempts(s, placed.orderId)).toHaveLength(1);
+  });
+
+  it("a start while another tab's start is still talking to the gateway is told to wait, not given a second session", async () => {
+    const s = await seedGatewayTenant();
+    const placed = await placeCardOrder(s);
+    const o = await readOrder(s.tenantId, placed.orderId);
+    await withTenant(s.tenantId, (tx) => tx.insert(paymentAttempts).values({
+      tenantId: s.tenantId, orderId: placed.orderId, provider: "paymob", method: "card", mode: "live", amount: o.total, amountMinor: Math.round(Number(o.total) * 100),
+      currency: s.tenant.currency, payerEmail: "mona@example.com", expiresAt: new Date(Date.now() + 20 * 60_000),
+    }));
+    await expect(startOrderPayment(s.tenantId, { orderId: placed.orderId })).rejects.toMatchObject({ reason: "starting" });
+    expect(intentions(s)).toHaveLength(0);
+  });
+
+  it("after a declined payment, starting again opens a new session", async () => {
+    const s = await seedGatewayTenant();
+    const placed = await placeCardOrder(s);
+    await startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "mona@example.com" });
+    await withTenant(s.tenantId, (tx) => tx.update(paymentAttempts).set({ status: "failed" }).where(eq(paymentAttempts.orderId, placed.orderId)));
+    await startOrderPayment(s.tenantId, { orderId: placed.orderId });
+    expect(intentions(s)).toHaveLength(2);
   });
 });
