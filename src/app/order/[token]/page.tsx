@@ -19,6 +19,8 @@ import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
 import { OnlinePaymentPanel } from "./OnlinePaymentPanel";
 import { onlinePaymentState } from "./online-payment-state";
+import { expireIfOverdue } from "@/server/payments/gateway/expiry";
+import { paymentInFlight } from "@/server/payments/gateway/checkout";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -37,7 +39,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   }
 
   const tenant = await getRequestTenantBySlug(slug);
-  const order = tenant ? await getOrderByToken(tenant.id, token) : null;
+  let order = tenant ? await getOrderByToken(tenant.id, token) : null;
+  // #49: expire an overdue unpaid online order on read (stock released, shown as expired).
+  if (tenant && order && (await expireIfOverdue(tenant.id, order))) order = await getOrderByToken(tenant.id, token);
   if (!tenant || !order) {
     return (
       <main className="grid min-h-screen place-items-center bg-background p-6">
@@ -116,6 +120,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             slug={slug}
             initialState={onlinePayment}
             dueLabel={order.paymentDueAt ? formatDayTime(order.paymentDueAt, tenant.timezone, locale) : null}
+            initialInFlight={onlinePayment === "awaiting" ? await paymentInFlight(tenant.id, order.id) : false}
           />
         )}
 

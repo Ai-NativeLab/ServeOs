@@ -149,3 +149,17 @@ export async function startOrderPayment(
   if (failure) throw failure;
   return { checkoutUrl: checkoutUrl as string, attemptId: attempt.id };
 }
+
+/**
+ * How long after sending the shopper to the gateway the order page assumes the
+ * payment may still be in flight (the shopper just came back; the webhook may
+ * be seconds behind). During it the page says "confirming" instead of offering
+ * "Pay now", so a shopper who already paid is not invited to pay twice.
+ */
+export const IN_FLIGHT_MS = 3 * 60_000;
+
+export async function paymentInFlight(tenantId: string, orderId: string, now = new Date()): Promise<boolean> {
+  const [last] = await withTenant(tenantId, (tx) => tx.select({ status: paymentAttempts.status, createdAt: paymentAttempts.createdAt })
+    .from(paymentAttempts).where(eq(paymentAttempts.orderId, orderId)).orderBy(desc(paymentAttempts.createdAt)).limit(1));
+  return !!last && last.status === "created" && now.getTime() - last.createdAt.getTime() < IN_FLIGHT_MS;
+}

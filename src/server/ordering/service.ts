@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lt, notInArray, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
@@ -27,6 +27,7 @@ import { canTransition } from "./state-machine";
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
+import { paymentAttempts } from "@/server/payments/gateway/schema";
 import { AwaitingOnlinePaymentError } from "./errors";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
@@ -238,6 +239,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     paymentStatus = "pending_verification";
     paymentReference = input.paymentReference.trim();
   }
+
+  // #49: release stock still held by this store's expired online orders before
+  // judging this one's stock. Web only (the till's own stock rule stays as it
+  // was); a no-op query on the partial index for a store with no gateway.
+  if (!input.replay && (input.channel ?? "web") === "web") await expireOverdueOnlineOrders(tenantId, input.now ?? new Date());
 
   await requireFeature(tenantId, "online_ordering");
   const pricing = await getCheckoutPricing(tenantId);
@@ -775,6 +781,60 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [result.orderId] });
   }
   return result;
+}
+
+/**
+ * #49: cancels ONE card/wallet order whose payment deadline passed with no
+ * confirmed payment, and gives its stock back — the same reversal a cancel
+ * does. Guarded: only `pending` + `unpaid` + overdue moves, so a payment that
+ * landed a moment earlier wins and this returns false. A payment arriving
+ * AFTER this is flagged `paid_after_cancel` by the webhook, never applied.
+ */
+export async function expireUnpaidOnlineOrder(tenantId: string, orderId: string, now: Date = new Date()): Promise<boolean> {
+  const tenant = await getTenantById(tenantId);
+  const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
+  const expired = await withTenant(tenantId, async (tx) => {
+    const [updated] = await tx.update(orders)
+      .set({ status: "cancelled", cancelReason: "payment_expired", updatedAt: now })
+      .where(and(
+        eq(orders.id, orderId), eq(orders.status, "pending"), eq(orders.paymentStatus, "unpaid"),
+        inArray(orders.paymentMethod, ["card", "wallet"]), lt(orders.paymentDueAt, now),
+      ))
+      .returning();
+    if (!updated) return null;
+    await restockOrderItems(tx, tenantId, orderId, caps);
+    await tx.update(paymentAttempts).set({ status: "expired", updatedAt: now })
+      .where(and(eq(paymentAttempts.orderId, orderId), inArray(paymentAttempts.status, ["created", "failed"])));
+    await tx.insert(orderStatusEvents).values({
+      tenantId, orderId, fromStatus: "pending", toStatus: "cancelled", changedByUserId: null, reason: "payment_expired",
+    });
+    await recordAuditEvent(
+      { tenantId, branchId: updated.branchId, actorUserId: null, fingerprint: emptyFingerprint() },
+      { action: "order.payment_expired", entityType: "order", entityId: orderId,
+        summary: `Order #${updated.orderNumber} cancelled: online payment not received in time`,
+        metadata: { paymentMethod: updated.paymentMethod, paymentDueAt: updated.paymentDueAt?.toISOString() ?? null, total: updated.total },
+        actorType: "system" },
+      tx,
+    );
+    return updated;
+  });
+  if (!expired) return false;
+  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
+  await publishTenantEvent(tenantId, { type: "stock.changed", entityIds: [orderId] });
+  return true;
+}
+
+/** Every overdue unpaid online order of one tenant, oldest first. Returns how many expired. */
+export async function expireOverdueOnlineOrders(tenantId: string, now: Date = new Date(), limit = 50): Promise<number> {
+  const due = await withTenant(tenantId, (tx) => tx.select({ id: orders.id }).from(orders)
+    .where(and(
+      lt(orders.paymentDueAt, now), eq(orders.status, "pending"), eq(orders.paymentStatus, "unpaid"),
+      inArray(orders.paymentMethod, ["card", "wallet"]),
+    ))
+    .orderBy(asc(orders.paymentDueAt)).limit(limit));
+  let n = 0;
+  for (const o of due) if (await expireUnpaidOnlineOrder(tenantId, o.id, now)) n++;
+  return n;
 }
 
 /** A card/wallet order the gateway has not (yet) confirmed payment for. */
