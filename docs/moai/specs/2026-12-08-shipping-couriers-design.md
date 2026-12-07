@@ -218,6 +218,25 @@ shipment: courier name, tracking number and the courier's tracking link
 (opens in a new tab, `rel="noopener noreferrer"`), plus the courier states in
 the progress steps. Strings in `src/lib/i18n` (en + ar, parity test).
 
+### D9. Decisions made while building (recorded here so review sees them)
+
+- **Delivered COD stays `unpaid`.** The courier holds the cash until it settles
+  with the merchant; `cod_collected = true` records the collection, and the
+  merchant marks the order paid when the money arrives (as with branch delivery
+  today). Marking it paid on delivery would also start the ETA receipt clock
+  before ServeOS knows the money arrived. COD settlement reconciliation is out
+  of scope.
+- **J&T needs a sender block and a parcel weight** at connect (non-secret,
+  stored in `courier_accounts.settings`): the catalogue has no weights and an
+  online store's implicit branch has no address.
+- **Bulk send** is a "Ready to send to a courier" panel above the orders table
+  (server-rendered list of sendable shipped orders, checkboxes, courier select),
+  not checkboxes inside the live-polling table.
+- **Polling dedupe** is per distinct status (`<tracking>:poll:<code>`), so an
+  unchanged status is stored once however often it is polled.
+- **Webhook responses** after verification are always the courier's documented
+  acknowledgement, including for a tracking number the tenant does not own.
+
 ## Bosta (docs.bosta.co, OpenAPI v2.0.0)
 
 - Base `https://app.bosta.co/api/v2`; header `Authorization: <apiKey>` (no
