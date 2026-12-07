@@ -18,7 +18,7 @@ import {
 } from "./schema";
 import type { PlaceOrderLine } from "./service";
 import { money } from "./money";
-import { resolveCatalogLine } from "./line-resolution";
+import { assertLineInStock, refusesOutOfStock, resolveCatalogLine } from "./line-resolution";
 import { orderLevelDiscount, tradeDiscountFor } from "./trade-discount";
 import {
   AreaNotDeliverableError, OrderNotEditableError, OrderNotFoundError, OrderValidationError, type OrderEditRefusal,
@@ -215,6 +215,10 @@ export async function editOrder(
       assertQuantity(l.quantity, 0);
       requested.set(l.orderItemId, l.quantity);
     }
+    // The early out-of-stock rule of the order's OWN channel — the one its
+    // checkout applied (#227 review). Never the till's: a POS sale is not
+    // edited here at all, and allowNegativeStock is a till policy.
+    const refuseOutOfStock = refusesOutOfStock(order.channel, { allowNegative });
     const removed: OrderItem[] = [];
     const requantified: { item: OrderItem; quantity: number; lineTotal: number; discount: number }[] = [];
     let itemsGross = 0;
@@ -222,6 +226,7 @@ export async function editOrder(
       const quantity = requested.get(item.id) ?? item.quantity;
       if (quantity === 0) { removed.push(item); continue; }
       if (quantity === item.quantity) { itemsGross += Number(item.lineTotal); continue; }
+      if (quantity > item.quantity && refuseOutOfStock) await assertLineInStock(tx, item);
       const unit = quotedUnitPrice(item);
       // A line discount is kept, capped at what the smaller line is worth.
       const discount = Math.min(Number(item.discountAmount), round2(unit * quantity));
@@ -232,12 +237,11 @@ export async function editOrder(
     const added = [];
     for (const line of patch.addLines ?? []) {
       assertQuantity(line.quantity, 1);
-      // Same resolver, same rules as checkout. Out-of-stock is refused up
-      // front exactly as it is for a web order: staff cannot add to an order
-      // what the storefront itself shows as sold out, unless the tenant's
-      // policy is to sell into negative stock.
+      // Same resolver, same rules as checkout on this order's channel: staff
+      // cannot add to a web or WhatsApp order what the storefront itself shows
+      // as sold out — whatever the tenant's till policy on negative stock.
       const resolved = await resolveCatalogLine(
-        tx, { branchId: order.branchId, refuseOutOfStock: !allowNegative, pharmacistReview: caps.pharmacistReview }, line,
+        tx, { branchId: order.branchId, refuseOutOfStock, pharmacistReview: caps.pharmacistReview }, line,
       );
       // A prescription-only product needs a script and a pharmacist's review,
       // neither of which an edit can supply.

@@ -37,6 +37,33 @@ export type ResolveLineContext = {
 
 export type ResolvedLine = { row: OrderItemRow; unit: number; lineTotal: number; requiresRxReview: boolean };
 
+/**
+ * #167 early out-of-stock refusal, by channel — ONE rule for checkout and for
+ * an edit of an order on that channel (#227 review). allowNegativeStock exists
+ * so a KITCHEN is never blocked at the till, not so a customer can order what
+ * the storefront itself shows as sold out:
+ *   • web / WhatsApp — always refuse a tracked line at zero stock;
+ *   • live POS       — honour the tenant's allowNegative policy;
+ *   • POS replay     — never refuse: the sale physically happened.
+ * The inventory FIFO deduction still applies `allowNegative` on every channel
+ * as the transactional backstop.
+ */
+export function refusesOutOfStock(channel: "web" | "pos" | "whatsapp", opts: { allowNegative: boolean; replay?: boolean }): boolean {
+  if (opts.replay) return false;
+  return channel === "pos" ? !opts.allowNegative : true;
+}
+
+/** The early stock check alone, for a kept line whose quantity an edit raises. */
+export async function assertLineInStock(tx: Tx, line: { productId: string; variantId: string | null }): Promise<void> {
+  if (line.variantId) {
+    const [variant] = await tx.select().from(productVariants).where(eq(productVariants.id, line.variantId)).limit(1);
+    if (variant && variant.stockQuantity !== null && variant.stockQuantity <= 0) throw new OutOfStockError(variant.nameEn, variant.nameAr);
+    return;
+  }
+  const [product] = await tx.select().from(products).where(eq(products.id, line.productId)).limit(1);
+  if (product?.trackStock && (product.stockQuantity ?? 0) <= 0) throw new OutOfStockError(product.nameEn, product.nameAr);
+}
+
 /** Throws OrderValidationError / InvalidVariantError / OutOfStockError for
  *  anything the catalog can't stand behind right now. */
 export async function resolveCatalogLine(tx: Tx, ctx: ResolveLineContext, line: PlaceOrderLine): Promise<ResolvedLine> {

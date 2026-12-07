@@ -148,6 +148,37 @@ describe("editOrder — stock", () => {
     expect(await onHand(f.tenantId, itemId, locationId)).toBe(10);
   });
 
+  it("uses the web order's own out-of-stock rule: a sold-out product cannot be added, even where the till may sell negative", async () => {
+    // A restaurant: allowNegativeStock defaults to true, which is a TILL policy.
+    // Web and WhatsApp checkout refuse a sold-out product regardless — so must an edit of such an order.
+    const f = await seedOrderingTenant("ed-oos-add");
+    const { products } = await import("@/server/catalog/schema");
+    const soldOut = await createProduct(f.tenantId, { nameEn: "Soup", nameAr: "شوربة", basePrice: "30.00", categoryId: f.categoryId });
+    await updateProduct(f.tenantId, soldOut.id, { isPublished: true });
+    await withTenant(f.tenantId, (tx) => tx.update(products).set({ trackStock: true, stockQuantity: 0 }).where(eq(products.id, soldOut.id)));
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }]);
+    await expect(placeOrder(f.tenantId, {
+      branchId: f.branchId, fulfillmentType: "pickup", customerName: "A", customerPhone: "01012345678",
+      lines: [{ productId: soldOut.id, quantity: 1, selectedOptionIds: [] }],
+    })).rejects.toBeInstanceOf(OutOfStockError); // checkout's rule, for reference
+
+    await expect(editOrder(f.tenantId, o.orderId, { addLines: [{ productId: soldOut.id, quantity: 1, selectedOptionIds: [] }] }, actorOf(f)))
+      .rejects.toBeInstanceOf(OutOfStockError);
+  });
+
+  it("checks a raised quantity against the same rule; lowering one is always allowed", async () => {
+    const f = await seedOrderingTenant("ed-oos-qty");
+    const { products } = await import("@/server/catalog/schema");
+    await withTenant(f.tenantId, (tx) => tx.update(products).set({ trackStock: true, stockQuantity: 5 }).where(eq(products.id, f.productId)));
+    const o = await place(f, [{ productId: f.productId, quantity: 2 }]);
+    const line = (await getOrder(f.tenantId, o.orderId)).items[0].id;
+    await withTenant(f.tenantId, (tx) => tx.update(products).set({ stockQuantity: 0 }).where(eq(products.id, f.productId)));
+
+    await expect(editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 3 }] }, actorOf(f)))
+      .rejects.toBeInstanceOf(OutOfStockError);
+    expect((await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 1 }] }, actorOf(f))).order.items[0].quantity).toBe(1);
+  });
+
   it("rolls the whole edit back when the extra stock is not there", async () => {
     const f = await seedOrderingTenant("ed-stock-short", { vertical: "retail" });
     const { colaId, itemId, locationId } = await seedCola(f, 3);

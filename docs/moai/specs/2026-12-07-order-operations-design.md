@@ -328,8 +328,15 @@ Through the inventory module only, on the edit's own transaction:
   second, live set of deductions.
 - Added line → insert the row, then `deductForOrderLine`.
 - Untouched lines are not touched in the ledger.
-- The tenant's `allowNegativeStock` policy applies exactly as at placement; a
-  retail shortfall throws `OutOfStockError` and the whole edit rolls back.
+- The early out-of-stock refusal is the **order's own channel's** rule, the
+  one its checkout applied (`refusesOutOfStock` in `line-resolution.ts`): a web
+  or WhatsApp order refuses a sold-out product whatever the tenant's
+  `allowNegativeStock` (a till policy). It applies to added lines and to a kept
+  line whose quantity goes up; lowering a quantity is never refused (#227
+  review — the first version applied the till's rule to added lines only).
+- The ledger deduction then applies `allowNegativeStock` exactly as at
+  placement; a retail shortfall throws `OutOfStockError` and the whole edit
+  rolls back.
 
 ### What is recorded
 

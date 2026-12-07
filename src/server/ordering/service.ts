@@ -18,7 +18,7 @@ import { sanitizeHttpUrl } from "@/lib/safe-url";
 import { orders, orderItems, orderStatusEvents, type Order, type OrderWithItems, type OrderDetail, type OrderStatus } from "./schema";
 import { canTransition } from "./state-machine";
 import { money } from "./money";
-import { resolveCatalogLine, type OrderItemRow } from "./line-resolution";
+import { refusesOutOfStock, resolveCatalogLine, type OrderItemRow } from "./line-resolution";
 import { orderLevelDiscount, tradeDiscountFor } from "./trade-discount";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
 // below refuses before totals/inserts (better errors, no wasted work), and the
@@ -237,16 +237,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // shortfall still goes through the existing negative-on-hand + notification
   // path — it is reported, just not used to reject the sale.
   const allowNegative = caps.inventory && (Boolean(input.replay) || await getAllowNegativeStock(tenantId));
-  // #167 early out-of-stock refusal (#187 review) — channel-dependent, because
-  // allowNegativeStock exists so a KITCHEN is never blocked at the till, not so
-  // a customer can order what the storefront itself shows as sold out:
-  //   • web / WhatsApp — always refuse a tracked line at zero stock;
-  //   • live POS       — honour the tenant's allowNegative policy;
-  //   • POS replay     — never refuse: the sale physically happened.
-  // The inventory FIFO deduction below still applies `allowNegative` on every
-  // channel as the transactional backstop.
+  // #167 early out-of-stock refusal (#187 review) — channel-dependent; the
+  // rule lives in `refusesOutOfStock` (./line-resolution) so an edit of this
+  // order applies the same one.
   const channel = input.channel ?? "web";
-  const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
+  const refuseOutOfStock = refusesOutOfStock(channel, { allowNegative, replay: Boolean(input.replay) });
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {
