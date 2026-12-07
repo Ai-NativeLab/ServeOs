@@ -173,38 +173,86 @@ export async function earnForOrderTx(tx: Tx, ctx: LoyaltyCtx, order: EarnOrder, 
   return points;
 }
 
+export type SweepOptions = {
+  /** Wallets settled per transaction. */
+  batchSize?: number;
+  /** Stop starting new batches after this long; the next run carries on. */
+  budgetMs?: number;
+  clock?: () => number;
+};
+
 /**
- * The daily sweep (spec §1, §6): writes `expire` entries for lots that passed
- * their date in the last 35 days. A spend settles expiry itself under the
- * wallet lock, and balances leave expired points out before they are written,
- * so the sweep only keeps the ledger (and the liability report) current.
+ * Wallets with a points lot past its date that has no `expire` entry yet and
+ * a positive points balance — everything the sweep may still have to write,
+ * however long ago it fell due (review #6). After `cursor`, in id order.
  */
-export async function sweepLoyaltyExpiry(now = new Date()): Promise<{ tenants: number; wallets: number; points: number }> {
+async function walletsWithDueLots(tx: Tx, now: Date, opts: { cursor?: string | null; limit?: number } = {}): Promise<string[]> {
+  const { rows } = await tx.execute<{ wallet_id: string }>(sql`
+    SELECT d.wallet_id FROM loyalty_ledger d
+    WHERE d.currency = 'points' AND d.amount > 0 AND d.entry_type <> 'expire' AND d.expires_at <= ${now}
+      ${opts.cursor ? sql`AND d.wallet_id > ${opts.cursor}` : sql``}
+      AND d.id NOT IN (SELECT x.source_entry_id FROM loyalty_ledger x WHERE x.entry_type = 'expire' AND x.source_entry_id IS NOT NULL)
+      AND d.wallet_id IN (SELECT b.wallet_id FROM loyalty_ledger b WHERE b.currency = 'points' GROUP BY b.wallet_id HAVING SUM(b.amount) > 0)
+    GROUP BY d.wallet_id ORDER BY d.wallet_id
+    ${opts.limit ? sql`LIMIT ${opts.limit}` : sql``}`);
+  return rows.map((r) => r.wallet_id);
+}
+
+/**
+ * The daily sweep (spec §1, §6): writes `expire` entries for EVERY lot past
+ * its date with points left in it — not a recent window (review #6) — in
+ * batches of `batchSize` wallets, each batch its own transaction, starting no
+ * new batch once `budgetMs` is spent (`complete: false`; the next run picks up
+ * what is left, since settled wallets drop out of the candidates). A spend
+ * settles expiry itself under the wallet lock, and balances leave expired
+ * points out before they are written, so the sweep keeps the ledger and the
+ * liability report current.
+ */
+export async function sweepLoyaltyExpiry(now = new Date(), opts: SweepOptions = {}): Promise<{ tenants: number; wallets: number; points: number; complete: boolean }> {
+  const batchSize = opts.batchSize ?? 200;
+  // The daily worker runs other jobs in the same invocation and sets no
+  // maxDuration: 20 s of new batches leaves headroom under the platform's limit.
+  const budgetMs = opts.budgetMs ?? 20_000;
+  const clock = opts.clock ?? Date.now;
+  const started = clock();
+  let batches = 0;
   const all = await db.select({ id: tenants.id }).from(tenants);
   let tenantCount = 0;
   let walletCount = 0;
   let pointCount = 0;
   for (const t of all) {
-    const result = await withTenant(t.id, async (tx) => {
-      const [program] = await tx.select({ id: loyaltyPrograms.tenantId }).from(loyaltyPrograms).limit(1);
-      if (!program) return null;
-      const { rows } = await tx.execute<{ wallet_id: string }>(sql`
-        SELECT DISTINCT wallet_id FROM loyalty_ledger
-        WHERE currency = 'points' AND amount > 0 AND expires_at <= ${now}
-          AND expires_at > ${new Date(now.getTime() - 35 * 86_400_000)}`);
-      const ctx: LoyaltyCtx = { tenantId: t.id, actorUserId: null, actorType: "system", fingerprint: emptyFingerprint() };
-      let wallets = 0;
-      let points = 0;
-      for (const r of rows) {
-        await lockWalletById(tx, t.id, r.wallet_id);
-        const n = await settleExpiry(tx, ctx, r.wallet_id, now);
-        if (n > 0) { wallets++; points += n; }
+    const ctx: LoyaltyCtx = { tenantId: t.id, actorUserId: null, actorType: "system", fingerprint: emptyFingerprint() };
+    let cursor: string | null = null;
+    let touched = false;
+    for (;;) {
+      if (batches > 0 && clock() - started >= budgetMs) {
+        if (touched) tenantCount++;
+        return { tenants: tenantCount, wallets: walletCount, points: pointCount, complete: false };
       }
-      return { wallets, points };
-    });
-    if (result) { tenantCount++; walletCount += result.wallets; pointCount += result.points; }
+      const batch: { ids: string[]; wallets: number; points: number } | null = await withTenant(t.id, async (tx) => {
+        const [program] = await tx.select({ id: loyaltyPrograms.tenantId }).from(loyaltyPrograms).limit(1);
+        if (!program) return null;
+        const ids = await walletsWithDueLots(tx, now, { cursor, limit: batchSize });
+        let wallets = 0;
+        let points = 0;
+        for (const id of ids) {
+          await lockWalletById(tx, t.id, id);
+          const n = await settleExpiry(tx, ctx, id, now);
+          if (n > 0) { wallets++; points += n; }
+        }
+        return { ids, wallets, points };
+      });
+      if (!batch) break;
+      batches++;
+      touched = true;
+      walletCount += batch.wallets;
+      pointCount += batch.points;
+      if (batch.ids.length < batchSize) break;
+      cursor = batch.ids[batch.ids.length - 1];
+    }
+    if (touched) tenantCount++;
   }
-  return { tenants: tenantCount, wallets: walletCount, points: pointCount };
+  return { tenants: tenantCount, wallets: walletCount, points: pointCount, complete: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -507,11 +555,23 @@ export async function ordersWithLoyaltySpend(tenantId: string, orderIds: string[
 // ---------------------------------------------------------------------------
 
 export type LoyaltyReport = {
-  /** The liability today: Σ of every wallet's ledger. */
+  /**
+   * The liability today: Σ of every wallet's balance that is ABOVE zero —
+   * points net of lots already past their date even if the sweep has not
+   * written their expiry yet (review #6).
+   */
   outstandingCredit: number;
   outstandingPoints: number;
   /** `outstandingPoints` at today's point value. */
   outstandingPointsValue: number;
+  /**
+   * What wallets below zero owe (a replayed till sale may debit past zero,
+   * a refund may reverse points already spent) — reported on its own, never
+   * netted against the liability (review #6). Positive numbers.
+   */
+  negativeCredit: number;
+  negativePoints: number;
+  negativeWallets: number;
   /** Movements in [from, to). Credit in money; points whole (redeemed points also as their money value). */
   period: {
     creditIssued: number; creditRedeemed: number; creditReturned: number; creditAdjusted: number;
@@ -527,22 +587,38 @@ export type LoyaltyReport = {
 export async function getLoyaltyReport(tenantId: string, range: { from: Date; to: Date }): Promise<LoyaltyReport> {
   return withTenant(tenantId, async (tx) => {
     const rules = await getLoyaltyRulesTx(tx);
-    const { rows: totals } = await tx.execute<{ currency: string; total: string }>(sql`
-      SELECT currency, COALESCE(SUM(amount), 0) AS total FROM loyalty_ledger GROUP BY currency`);
+    const now = new Date();
+    const { rows: perWallet } = await tx.execute<{ wallet_id: string; currency: string; total: string }>(sql`
+      SELECT wallet_id, currency, COALESCE(SUM(amount), 0) AS total FROM loyalty_ledger GROUP BY wallet_id, currency`);
+    // Points whose lots are past their date but not swept yet are not owed.
+    const expiring = new Map<string, number>();
+    for (const id of await walletsWithDueLots(tx, now)) expiring.set(id, (await walletBalance(tx, id, now)).pointsExpiring);
+    let creditOwed = 0; let creditNegative = 0; let pointsOwed = 0; let pointsNegative = 0;
+    const negativeWallets = new Set<string>();
+    for (const r of perWallet) {
+      if (r.currency === "credit") {
+        const minor = toMinor(r.total);
+        if (minor >= 0) creditOwed += minor; else { creditNegative -= minor; negativeWallets.add(r.wallet_id); }
+      } else {
+        const net = Number(r.total) - (expiring.get(r.wallet_id) ?? 0);
+        if (net >= 0) pointsOwed += net; else { pointsNegative -= net; negativeWallets.add(r.wallet_id); }
+      }
+    }
     const { rows: moves } = await tx.execute<{ currency: string; entry_type: string; total: string; value: string }>(sql`
       SELECT currency, entry_type, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(value_amount), 0) AS value
       FROM loyalty_ledger WHERE created_at >= ${range.from} AND created_at < ${range.to}
       GROUP BY currency, entry_type`);
-    const total = (c: string) => Number(totals.find((r) => r.currency === c)?.total ?? 0);
     const move = (c: string, t: string) => moves.find((r) => r.currency === c && r.entry_type === t);
     const amt = (c: string, t: string) => Number(move(c, t)?.total ?? 0);
     // Debits are stored negative; the report shows them as positive amounts (never -0).
     const out = (c: string, t: string) => (amt(c, t) === 0 ? 0 : -amt(c, t));
-    const points = total("points");
     return {
-      outstandingCredit: total("credit"),
-      outstandingPoints: points,
-      outstandingPointsValue: fromMinor(Math.max(0, points) * toMinor(rules?.pointValue ?? "0")),
+      outstandingCredit: fromMinor(creditOwed),
+      outstandingPoints: pointsOwed,
+      outstandingPointsValue: fromMinor(pointsOwed * toMinor(rules?.pointValue ?? "0")),
+      negativeCredit: fromMinor(creditNegative),
+      negativePoints: pointsNegative,
+      negativeWallets: negativeWallets.size,
       period: {
         creditIssued: amt("credit", "issue"),
         creditRedeemed: out("credit", "redeem"),

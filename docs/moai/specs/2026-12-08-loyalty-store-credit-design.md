@@ -226,8 +226,11 @@ the counter owns the balance, so:
 
 ## 9. Reports
 
-`/dashboard/loyalty`: outstanding store credit (Σ credit ledger), outstanding points and their value
-at today's point value (the liability), and per period: credit issued / redeemed / returned /
+`/dashboard/loyalty`: outstanding store credit and points and the points' value at today's point
+value (the liability) — the sum of each wallet's balance **above zero**, points net of lots already
+past their date even when the sweep has not written their expiry yet; wallets **below zero** are
+reported separately (count, credit and points owed) and never netted against the liability — and
+per period: credit issued / redeemed / returned /
 adjusted, points earned / redeemed / reversed / expired. Wallet list with balances, a wallet's
 ledger, adjustments.
 
@@ -261,6 +264,9 @@ fiscal documents are byte-identical; existing ordering, POS, refund and fiscal t
 - **Navigation**: `/dashboard/loyalty` is reached from the Customers page (the nav lists are
   pinned by existing tests, as for Promotions).
 - **The daily worker tick** also writes due expiries and releases till holds older than 24 hours.
+  The expiry sweep covers **every** lot past its date that has no `expire` entry yet (no recent
+  window), in batches of 200 wallets per transaction, starting no new batch after 20 s; what is left
+  is reported (`complete: false`) and finished by the next run, as settled wallets drop out.
 
 ## 13. Out of scope
 

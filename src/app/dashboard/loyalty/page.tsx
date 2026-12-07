@@ -56,6 +56,16 @@ export default async function LoyaltyPage({ searchParams }: { searchParams: Prom
         <Card className="p-4"><div className="text-xs text-muted-foreground">Outstanding points</div><div className="mt-1 font-mono text-xl text-ink">{report.outstandingPoints}</div></Card>
         <Card className="p-4"><div className="text-xs text-muted-foreground">Points liability at today&apos;s value</div><div className="mt-1 font-mono text-xl text-ink">{m(report.outstandingPointsValue)}</div></Card>
       </div>
+      {report.negativeWallets > 0 && (
+        <Card className="mb-6 p-4" data-testid="loyalty-negative">
+          <div className="text-xs text-muted-foreground">Owed by customers — not netted against the liability above</div>
+          <div className="mt-1 text-sm text-ink">
+            {report.negativeWallets} {report.negativeWallets === 1 ? "balance is" : "balances are"} below zero:
+            {" "}<span className="font-mono">{m(report.negativeCredit)}</span> store credit and <span className="font-mono">{report.negativePoints}</span> points.
+            A till sale replayed beyond its hold, or a refund taking back points already spent, can leave a balance below zero.
+          </div>
+        </Card>
+      )}
 
       <Card className="mb-6 p-4">
         <div className="mb-3 flex items-center justify-between">
