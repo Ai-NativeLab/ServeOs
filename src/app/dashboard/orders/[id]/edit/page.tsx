@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { requireOrderEditPermission } from "../../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
-import { getOrderEditability } from "@/server/ordering/edit";
+import { getOrderEditability, isAnythingEditable } from "@/server/ordering/edit";
 import { OrderNotEditableError } from "@/server/ordering/errors";
 import { getPublishedMenu } from "@/server/catalog/service";
 import { listDeliveryAreas } from "@/server/branches/service";
@@ -23,7 +23,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
 
   const why = (v: typeof can.content) => (v.allowed ? null : new OrderNotEditableError(v.reason).messageFor("en"));
-  const nothingEditable = !can.content.allowed && !can.details.allowed;
+  const nothingEditable = !isAnythingEditable(can);
 
   // Only what the edit screen can actually add: dimensional (cut-to-size)
   // products need dimensions and prescription-only products need a script,

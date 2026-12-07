@@ -10,7 +10,7 @@ import { seedFinishedGood } from "@/server/inventory/test-helpers";
 import { computeOrderTotals } from "@/lib/order-totals";
 import { placeOrder, getOrder, transitionStatus, markPaid } from "./service";
 import { orderEditEvents, orders } from "./schema";
-import { editOrder, listOrderEdits } from "./edit";
+import { editOrder, getOrderEditability, isAnythingEditable, listOrderEdits } from "./edit";
 import { OrderNotEditableError, OrderValidationError, OutOfStockError, AreaNotDeliverableError } from "./errors";
 import { seedOrderingTenant, type OrderingFixture } from "./test-helpers";
 
@@ -294,6 +294,22 @@ describe("editOrder — what is editable, and when", () => {
     const itemId = (await getOrder(f.tenantId, o.orderId)).items[0].id;
     await expect(editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: itemId, quantity: 2 }] }, actorOf(f)))
       .rejects.toMatchObject({ reason: "pos_sale" });
+  });
+
+  it("a POS sale's address and note are not editable either — nothing on a till sale is edited here", async () => {
+    const f = await seedOrderingTenant("ed-r3b");
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }], {
+      channel: "pos", customerPhone: "000000000", cashierUserId: f.userId, notes: "till note",
+    });
+    await expect(editOrder(f.tenantId, o.orderId, { notes: "changed" }, actorOf(f)))
+      .rejects.toMatchObject({ code: "order_not_editable", reason: "pos_sale" });
+    expect((await getOrder(f.tenantId, o.orderId)).notes).toBe("till note");
+
+    const can = await getOrderEditability(f.tenantId, o.orderId);
+    expect(can.details).toEqual({ allowed: false, reason: "pos_sale" });
+    expect(can.content).toEqual({ allowed: false, reason: "pos_sale" });
+    // What decides whether the order page shows "Edit order" at all.
+    expect(isAnythingEditable(can)).toBe(false);
   });
 
   it("once payment is confirmed, an edit that would change the total is refused; one that does not is allowed", async () => {

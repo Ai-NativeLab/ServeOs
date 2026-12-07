@@ -81,18 +81,27 @@ export function orderEditability(
   const no = (reason: OrderEditRefusal): Verdict => ({ allowed: false, reason });
   const yes: Verdict = { allowed: true };
 
-  // `pending` is the only state in which the merchant has not yet accepted the
-  // order. A POS sale also sits in `pending` forever (its status column is the
-  // fulfilment axis and a till sale has no fulfilment), which is why the
-  // channel is checked as well and not left to the status rule.
+  // A POS sale is never edited here, not even its note: it sits in `pending`
+  // forever (its status column is the fulfilment axis and a till sale has no
+  // fulfilment), so no status rule below would ever close it. A till sale is
+  // corrected only through the POS refund and void flows (spec §8, out of scope).
+  if (order.channel === "pos") {
+    const pos = no("pos_sale");
+    return { content: pos, items: pos, details: pos, totalLocked: !PAYMENT_NOT_CONFIRMED.has(order.paymentStatus) };
+  }
+  // `pending` is the only state in which the merchant has not yet accepted the order.
   const content: Verdict =
     order.status !== "pending" ? no("status_content")
-    : order.channel === "pos" ? no("pos_sale")
     : facts.hasLiveFiscalDocument ? no("fiscal_issued")
     : yes;
   const items: Verdict = !content.allowed ? content : order.rxReviewStatus !== "not_required" ? no("prescription") : yes;
   const details: Verdict = DETAILS_EDITABLE.has(order.status) ? yes : no("status_details");
   return { content, items, details, totalLocked: !PAYMENT_NOT_CONFIRMED.has(order.paymentStatus) };
+}
+
+/** Whether the screens offer an edit at all (the "Edit order" link). */
+export function isAnythingEditable(can: OrderEditability): boolean {
+  return can.content.allowed || can.details.allowed;
 }
 
 /** A fiscal document for this order that ETA has not rejected — it lists the order's lines. */

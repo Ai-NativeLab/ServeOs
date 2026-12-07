@@ -24,7 +24,7 @@ import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
 import { listOrderNotes } from "@/server/ordering/notes";
 import { listAssignableStaff } from "@/server/ordering/assignment";
-import { getOrderEditability, listOrderEdits } from "@/server/ordering/edit";
+import { getOrderEditability, isAnythingEditable, listOrderEdits } from "@/server/ordering/edit";
 import { orderHistory } from "@/server/ordering/edit-summary";
 import { customerOrderWhatsappLink } from "@/lib/whatsapp";
 import { Button } from "@/components/ui/button";
@@ -59,7 +59,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // while something on this order is still editable — the edit page and the
   // service enforce both again.
   const editability = await getOrderEditability(tenantId, id);
-  const canEdit = can(ctx.roleKeys, "orders:edit") && (editability.content.allowed || editability.details.allowed);
+  const canEdit = can(ctx.roleKeys, "orders:edit") && isAnythingEditable(editability);
   // History is status changes and content edits, one timeline.
   const history = orderHistory(order.events, await listOrderEdits(tenantId, id));
   // An assignee who has since been deactivated is no longer in `staff`, but the

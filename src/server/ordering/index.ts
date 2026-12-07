@@ -25,7 +25,7 @@ export { bulkTransitionStatus, BULK_TRANSITION_LIMIT, type BulkTransitionResult 
 export { addOrderNote, listOrderNotes, countOrderNotes, ORDER_NOTE_MAX_LENGTH, type OrderActor } from "./notes";
 export { assignOrder, listAssignableStaff, type AssignableStaff } from "./assignment";
 export {
-  editOrder, getOrderEditability, orderEditability, listOrderEdits,
+  editOrder, getOrderEditability, orderEditability, isAnythingEditable, listOrderEdits,
   type OrderEditPatch, type OrderEditResult, type OrderEditability,
 } from "./edit";
 export { describeOrderEdit, orderHistory, type OrderHistoryEntry } from "./edit-summary";
