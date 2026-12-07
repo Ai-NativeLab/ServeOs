@@ -247,3 +247,55 @@ export function evaluatePromotions(
     freeDelivery,
   };
 }
+
+/**
+ * A replayed sale's promotions as the TILL applied them (spec §9, till wins),
+ * shaped like an evaluation. Defensive only in what cannot be honoured: a
+ * line can never be discounted past its own total, nor delivery past its fee,
+ * so claims are clamped in order. Nothing is re-decided.
+ */
+export function evaluationFromClaims(
+  claims: AppliedPromotion[], lines: PromotionLine[], deliveryFee: number,
+): PromotionEvaluation {
+  const remaining = lines.map((l) => Math.max(0, toCents(l.lineTotal)));
+  const merchandise = remaining.reduce((s, c) => s + c, 0);
+  let deliveryLeft = Math.max(0, toCents(deliveryFee));
+  const applied: AppliedPromotion[] = [];
+  for (const c of claims) {
+    const perLine = lines.map((_, i) => {
+      const take = Math.min(remaining[i], Math.max(0, toCents(c.lineAmounts?.[i] ?? 0)));
+      remaining[i] -= take;
+      return take;
+    });
+    const delivery = Math.min(deliveryLeft, Math.max(0, toCents(c.deliveryDiscount ?? 0)));
+    deliveryLeft -= delivery;
+    const lineCents = perLine.reduce((s, x) => s + x, 0);
+    if (lineCents === 0 && delivery === 0) continue;
+    applied.push({
+      promotionId: c.promotionId, code: c.code ?? null, nameEn: c.nameEn, nameAr: c.nameAr ?? "", type: c.type,
+      lineAmounts: perLine.map(fromCents), lineDiscount: fromCents(lineCents), deliveryDiscount: fromCents(delivery),
+    });
+  }
+  const lineDiscounts = lines.map((l, i) => Math.max(0, toCents(l.lineTotal)) - remaining[i]);
+  const deliveryDiscount = Math.max(0, toCents(deliveryFee)) - deliveryLeft;
+  return {
+    merchandiseSubtotal: fromCents(merchandise),
+    applied,
+    lineDiscounts: lineDiscounts.map(fromCents),
+    deliveryDiscount: fromCents(deliveryDiscount),
+    discountTotal: fromCents(lineDiscounts.reduce((s, c) => s + c, 0) + deliveryDiscount),
+    coupon: null,
+    freeDelivery: null,
+  };
+}
+
+/**
+ * The lowest automatic free-delivery threshold live right now, or null —
+ * what the cart's progress bar counts toward (spec §10).
+ */
+export function liveFreeDeliveryThreshold(rules: PromotionRule[], ctx: RuleContext): number | null {
+  const live = rules
+    .filter((r) => r.code === null && r.type === "free_delivery" && r.minSubtotal !== null && ruleUnavailability(r, ctx) === null)
+    .map((r) => Number(r.minSubtotal));
+  return live.length > 0 ? Math.min(...live) : null;
+}

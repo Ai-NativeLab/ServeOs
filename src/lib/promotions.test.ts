@@ -208,3 +208,13 @@ describe("determinism", () => {
     expect(a.lineDiscounts.reduce((s, x) => Math.round((s + x) * 100) / 100, 0)).toBe(a.discountTotal);
   });
 });
+
+describe("evaluationFromClaims (replay, till wins)", () => {
+  it("takes the till's amounts and clamps what cannot be honoured", async () => {
+    const { evaluationFromClaims } = await import("./promotions");
+    const claim = { promotionId: "p", code: "X", nameEn: "X", nameAr: "", type: "fixed" as const, lineAmounts: [30, 500], lineDiscount: 530, deliveryDiscount: 0 };
+    const r = evaluationFromClaims([claim], [line("a", 100, 1), line("b", 40, 1)], 0);
+    expect(r.lineDiscounts).toEqual([30, 40]);
+    expect(r.applied[0].lineDiscount).toBe(70);
+  });
+});

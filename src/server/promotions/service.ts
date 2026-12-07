@@ -125,6 +125,14 @@ export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotio
     });
   }
 
+  const perCustomerLimit = positiveIntOrNull(input.perCustomerLimit, "per-customer limit");
+  // Coupon-only: an automatic offer is shown to every shopper before anyone
+  // knows who they are, so a per-customer cap on one could only ever surface
+  // as a refused order with a discount the shopper was already shown.
+  if (perCustomerLimit !== null && code === null) {
+    throw new PromotionValidationError("a per-customer limit needs a coupon code");
+  }
+
   return {
     nameEn, nameAr, code, type: input.type, value, buyQuantity, getQuantity,
     productIds: uuidList(input.productIds, "products"),
@@ -136,7 +144,7 @@ export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotio
     minSubtotal: amountOrNull(input.minSubtotal, "minimum order", { positive: false }),
     startsAt, endsAt, schedule,
     usageLimit: positiveIntOrNull(input.usageLimit, "usage limit"),
-    perCustomerLimit: positiveIntOrNull(input.perCustomerLimit, "per-customer limit"),
+    perCustomerLimit,
     status: input.status === "paused" ? "paused" : "active",
   };
 }

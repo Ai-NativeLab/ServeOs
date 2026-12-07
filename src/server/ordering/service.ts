@@ -4,7 +4,11 @@ import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
-import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
+import { computeLineTotal, totalsAfterPromotions } from "@/lib/order-totals";
+import { evaluatePromotions, evaluationFromClaims, type AppliedPromotion, type PromotionEvaluation, type PromotionLine } from "@/lib/promotions";
+import { loadPromotionRulesTx } from "@/server/promotions/service";
+import { recordPromotionUses } from "@/server/promotions/redeem";
+import { CouponRejectedError, PromotionChangedError } from "@/server/promotions/errors";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -132,6 +136,16 @@ export type PlaceOrderInput = {
   orderDiscountReason?: string;
   /** What the client displayed. Compared, never trusted. */
   expectedTotal?: number;
+  /** A coupon code the shopper (or cashier) entered. Refused with a named
+   *  reason (`coupon_*`) when it cannot apply — never silently dropped. */
+  couponCode?: string;
+  /**
+   * The total promotion discount (lines + delivery) the client displayed.
+   * Compared, never trusted: a difference refuses the order as
+   * `promotion_changed` before anything is written. Undefined = not checked
+   * (callers that send `expectedTotal` are covered by that instead).
+   */
+  expectedPromotionDiscount?: number;
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
@@ -145,7 +159,12 @@ export type PlaceOrderInput = {
    * snapshot instead of throwing. `catalogVersion` (if known) travels into
    * the resulting `pos.replay.price_drift` audit event for diagnosis only.
    */
-  replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  replay?: {
+    occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number;
+    /** The promotions the till applied, per line — authoritative on replay
+     *  (spec §9): the customer paid what the till charged. */
+    appliedPromotions?: AppliedPromotion[];
+  };
   /** Runs inside the SAME transaction after the order is written. POS uses this
    *  to make tenders + receipt atomic with the order. Throwing rolls everything back. */
   onPlaced?: (tx: Parameters<Parameters<typeof withTenant>[1]>[0], placed: PlaceOrderResult) => Promise<void>;
@@ -443,6 +462,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       dimensions: null,
     });
 
+    // Promotions (spec §3) start from each line as resolved: index-aligned
+    // with itemsToInsert.
+    const promotionLines: PromotionLine[] = [];
+
     for (let i = 0; i < input.lines.length; i++) {
       const line = input.lines[i];
       if (!Number.isInteger(line.quantity) || line.quantity < 1) throw new OrderValidationError("bad quantity");
@@ -475,6 +498,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       const priceDrifted = live !== null && snap !== undefined && Math.abs(live.unit - snap.unitPrice) > 0.001;
       if (live && !priceDrifted) {
         itemsToInsert.push(live.row);
+        promotionLines.push({ productId: live.row.productId, unitPrice: live.unit, quantity: line.quantity, lineTotal: live.lineTotal });
         subtotal += live.lineTotal;
         if (live.requiresRxReview) hasRxLine = true;
         continue;
@@ -485,6 +509,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // guaranteed here — the catch above only sets missingReason when a
       // snapshot exists, and priceDrifted's own definition requires one.
       itemsToInsert.push(lineFromSnapshot(snap!));
+      promotionLines.push({ productId: snap!.productId, unitPrice: snap!.unitPrice, quantity: snap!.quantity, lineTotal: snap!.lineTotal });
       subtotal += snap!.lineTotal;
       anyDrift = true;
       if (missingReason) {
@@ -510,28 +535,69 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       deliveryAddress = input.addressText.trim();
     }
 
-    // 3b. Trade-account discount (P4, decision T5) — a flat % off the gross
+    // 3b. Trade-account discount (P4, decision T5) — a flat % off the
     // subtotal, folded into the SAME orderDiscountAmount slot rather than a
     // new pipeline. Capability-gated: a trade-approved customer on a
     // non-timber tenant gets nothing, and a guest (no customerId) never does.
-    let tradeDiscountAmount = 0;
+    // Since #225 the percentage is taken off the POST-promotion subtotal
+    // (spec §3 step 7) — identical to before for an order with no promotion.
+    let tradeDiscountPercent: number | null = null;
     if (input.customerId && caps.tradeAccounts) {
       const [customer] = await tx.select({
         tradeApproved: customers.tradeApproved,
         tradeDiscountPercent: customers.tradeDiscountPercent,
       }).from(customers).where(eq(customers.id, input.customerId)).limit(1);
       if (customer?.tradeApproved && customer.tradeDiscountPercent) {
-        tradeDiscountAmount = Math.round(subtotal * (Number(customer.tradeDiscountPercent) / 100) * 100) / 100;
+        tradeDiscountPercent = Number(customer.tradeDiscountPercent);
       }
     }
 
-    // 4. Totals — single source of money math (src/lib/order-totals.ts).
-    // Each line was already reduced by its own discount via computeLineTotal
-    // above, so `subtotal` here is the line-discounted total. The order-level
-    // discount further reduces that before computeOrderTotals — called
-    // exactly once — applies the service charge and VAT to the final base.
-    const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
-    const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
+    // 3c. Promotions (#225, spec §2-§9) — the same evaluator the storefront,
+    // the WhatsApp runner and the till run. A tenant with no promotions loads
+    // no rules and every figure below is what it always was.
+    const lineTotalsBefore = promotionLines.map((l) => l.lineTotal);
+    const claimedCode = input.replay?.appliedPromotions?.find((p) => p.code)?.code ?? undefined;
+    const rules = await loadPromotionRulesTx(tx, { channel, branchId: input.branchId, couponCode: input.couponCode ?? claimedCode });
+    const promotionCtx = {
+      now, timeZone: tz, channel, branchId: input.branchId, deliveryFee,
+      couponCode: input.couponCode ?? claimedCode ?? null,
+    };
+    let promotionEval: PromotionEvaluation;
+    let serverView: AppliedPromotion[] | undefined;
+    if (input.replay) {
+      // Till wins: what the till applied is what the customer paid.
+      promotionEval = evaluationFromClaims(input.replay.appliedPromotions ?? [], promotionLines, deliveryFee);
+      serverView = rules.length > 0 ? evaluatePromotions(rules, promotionLines, promotionCtx).applied : [];
+    } else {
+      promotionEval = evaluatePromotions(rules, promotionLines, promotionCtx);
+      if (promotionEval.coupon?.status === "rejected") {
+        const c = promotionEval.coupon;
+        throw new CouponRejectedError(c.reason, c.minSubtotal !== undefined ? money(c.minSubtotal) : undefined);
+      }
+      if (input.expectedPromotionDiscount !== undefined
+        && Math.abs(input.expectedPromotionDiscount - promotionEval.discountTotal) > 0.001) {
+        throw new PromotionChangedError(input.expectedPromotionDiscount, promotionEval.discountTotal);
+      }
+    }
+    // Each line carries its promotion amounts (spec §5): discountAmount is the
+    // manual line discount plus them, lineTotal is net of both — which is what
+    // refunds, refund VAT and the ETA builder already read.
+    promotionEval.lineDiscounts.forEach((off, i) => {
+      if (off <= 0) return;
+      const row = itemsToInsert[i];
+      row.discountAmount = money((Math.round(Number(row.discountAmount) * 100) + Math.round(off * 100)) / 100);
+      row.lineTotal = money((Math.round(Number(row.lineTotal) * 100) - Math.round(off * 100)) / 100);
+    });
+
+    // 4. Totals — single source of money math (src/lib/order-totals.ts). Each
+    // line is already reduced by its own discount and its promotions; the
+    // order-level slot (manual + trade) further reduces that, and
+    // computeOrderTotals — called exactly once inside totalsAfterPromotions —
+    // applies the service charge and VAT to the final base.
+    const totals = totalsAfterPromotions(
+      pricing, lineTotalsBefore, promotionEval, deliveryFee, input.orderDiscountAmount ?? 0, tradeDiscountPercent,
+    );
+    const orderDiscount = totals.orderDiscountAmount;
 
     // The register must never quietly charge a different amount than the one
     // shown to the customer. A stale cached catalog lands here.
@@ -619,6 +685,8 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       vatRateSnapshot: money(totals.vatRate),
       vatAmount: money(totals.vatAmount),
       serviceChargeAmount: totals.serviceChargeAmount > 0 ? money(totals.serviceChargeAmount) : null,
+      // The fee CHARGED: a free-delivery promotion's waiver is recorded on
+      // order_promotions.delivery_discount (spec §6).
       deliveryFee: money(totals.deliveryFee),
       discountAmount: money(orderDiscount),
       discountReason: input.orderDiscountReason ?? null,
@@ -666,6 +734,26 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       inserted.push(row);
     }
     await tx.insert(orderStatusEvents).values({ tenantId, orderId: order.id, fromStatus: null, toStatus: "pending" });
+
+    // Promotion uses (spec §7-§8): claimed here — after the per-tenant
+    // advisory lock above, so two shoppers racing for a code's last use are
+    // serialised and exactly one wins — and recorded per order and per line.
+    if (promotionEval.applied.length > 0 || (serverView && serverView.length > 0)) {
+      await recordPromotionUses(tx, {
+        tenantId, branchId: input.branchId, orderId: order.id, orderNumber,
+        orderItemIds: inserted.map((r) => r.id),
+        applied: promotionEval.applied,
+        customerId: input.customerId ?? null,
+        customerPhone: channel === "pos" ? null : normalizePhone(input.customerPhone),
+        replay: Boolean(input.replay),
+        serverView,
+        audit: {
+          fingerprint: input.audit?.fingerprint ?? emptyFingerprint(),
+          actorUserId: input.audit?.actorUserId ?? input.cashierUserId ?? null,
+          actorType: input.audit?.actorType ?? (input.cashierUserId ? "user" : "customer"),
+        },
+      });
+    }
 
     // Inventory deduction — atomic with the order because it runs on THIS tx. A
     // retail shortfall throws OutOfStockError and rolls the whole order back, so

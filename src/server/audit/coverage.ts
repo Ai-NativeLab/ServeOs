@@ -114,10 +114,11 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/auth/staff.ts",
   "src/server/auth/session.ts",
   "src/server/banners/service.ts",
-  // Coupons and offers (#225): every dashboard mutation emits promotion.*.
-  // Uses are claimed in redeem.ts on placeOrder's transaction, beside the
-  // order.placed event and the over-limit / drift events it writes itself.
+  // Coupons and offers (#225): every dashboard mutation emits promotion.*;
+  // redeem.ts claims uses on placeOrder's transaction and emits
+  // promotion.applied (plus limit_overrun / replay_drift when they happen).
   "src/server/promotions/service.ts",
+  "src/server/promotions/redeem.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
 ];
