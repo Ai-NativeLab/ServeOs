@@ -115,6 +115,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/shipping/couriers/accounts.ts",
   "src/server/shipping/couriers/progress.ts",
   "src/server/shipping/couriers/returns.ts",
+  "src/server/shipping/couriers/send.ts",
   "src/server/tenancy/settings.ts",
   "src/server/tenancy/service.ts",
   "src/server/auth/staff.ts",

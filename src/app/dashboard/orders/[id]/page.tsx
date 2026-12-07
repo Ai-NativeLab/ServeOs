@@ -24,6 +24,9 @@ import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
 import { refundOwedFor } from "@/server/shipping/couriers/returns";
+import { getOrderShipment, SENDABLE_STATUSES } from "@/server/shipping/couriers/send";
+import { listCourierAccounts, COURIER_NAMES } from "@/server/shipping/couriers";
+import { sendToCourierAction, cancelShipmentAction } from "./courier-actions";
 
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -54,6 +57,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     (paidBase - sale.refunds.reduce((s, r) => s + r.payments.reduce((x, p) => x + Number(p.amount), 0), 0)) * 100,
   ) / 100;
   const refundOwed = refundOwedFor(order);
+  // S6 courier card: only for shipped orders.
+  const shipment = order.fulfillmentType === "shipping" ? await getOrderShipment(tenantId, id) : null;
+  const activeShipment = shipment?.state === "active" ? shipment : null;
+  const canSend = order.fulfillmentType === "shipping" && !activeShipment
+    && (SENDABLE_STATUSES as readonly string[]).includes(order.status)
+    && (order.paymentStatus === "unpaid" || order.paymentStatus === "paid");
+  const courierAccounts = canSend ? await listCourierAccounts(tenantId) : [];
   const priorLineQtys = sale.refunds.flatMap((r) =>
     r.lines.map((l) => ({ orderItemId: l.orderItemId, quantity: l.quantity })),
   );
@@ -189,6 +199,57 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           />
         ))}
       </div>
+
+      {(activeShipment || canSend) && (
+        <Card className="p-5 mb-4" data-testid="courier-card">
+          <h2 className="eyebrow text-primary mb-3">Courier</h2>
+          {activeShipment ? (
+            <div className="text-sm space-y-1.5">
+              <div>
+                {COURIER_NAMES[activeShipment.courier]} · tracking <span className="font-mono" data-testid="tracking-number">{activeShipment.trackingNumber}</span>
+                {activeShipment.trackingUrl && (
+                  <> · <a href={activeShipment.trackingUrl} target="_blank" rel="noopener noreferrer" className="underline">track</a></>
+                )}
+              </div>
+              <div className="text-muted-foreground">
+                Courier status: <span className="font-mono">{activeShipment.courierStatusText ?? activeShipment.courierStatus ?? "—"}</span>
+                {activeShipment.milestone === null && activeShipment.courierStatus && " (shown as the courier reported it)"}
+                {activeShipment.courierStatusAt && ` · ${activeShipment.courierStatusAt.toLocaleString()}`}
+              </div>
+              <div>Cash on delivery: <span className="font-mono">{Number(activeShipment.codAmount).toFixed(2)}</span>
+                {activeShipment.codCollected === true && " · collected by the courier"}
+                {activeShipment.codCollected === false && " · not collected"}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <a href={`/dashboard/orders/${id}/label`} target="_blank" rel="noopener" className="inline-flex h-8 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-muted">Print label</a>
+                {order.status === "awaiting_pickup" && (
+                  <ConfirmActionButton
+                    action={cancelShipmentAction.bind(null, id)}
+                    label="Cancel shipment and order"
+                    size="sm"
+                    variant="ghost"
+                    title="Cancel the courier shipment and the order?"
+                    description="The courier booking is cancelled first, then the order; its stock comes back."
+                    successMessage="Shipment and order cancelled"
+                  />
+                )}
+              </div>
+            </div>
+          ) : courierAccounts.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Connect a courier in <Link href="/dashboard/settings/couriers" className="underline">Settings → Couriers</Link> to send this order.</p>
+          ) : (
+            <ToastForm action={sendToCourierAction.bind(null, id)} successMessage="Sent to the courier" className="flex flex-wrap items-center gap-2">
+              <select name="courier" aria-label="Courier" className="h-9 rounded-md border border-input bg-background px-2 text-sm" defaultValue={courierAccounts[0].courier}>
+                {courierAccounts.map((a) => <option key={a.courier} value={a.courier}>{a.name}</option>)}
+              </select>
+              <SubmitButton>Send to courier</SubmitButton>
+              <span className="text-xs text-muted-foreground">
+                Cash on delivery: {order.paymentStatus === "paid" ? "0.00 (paid in advance)" : Number(order.total).toFixed(2)}
+              </span>
+            </ToastForm>
+          )}
+        </Card>
+      )}
 
       {order.status === "returned" && (
         <Card className="p-5 mb-4 border-status-danger-fg/30" data-testid="returned-notice">
