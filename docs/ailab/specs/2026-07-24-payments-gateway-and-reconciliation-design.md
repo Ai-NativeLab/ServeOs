@@ -497,3 +497,18 @@ Not confirmed on a Paymob page. Each needs a real test-mode run with the owner's
 ### A10. What is deliberately not built
 
 Reconciliation (Part B), settlement import, integrated POS terminals, auth/capture checkout flows (the `capture` primitive exists; an auth-only payment is flagged, not captured), installments, saved cards, and automatic refund of a `paid_after_cancel` or `duplicate_payment` (flagged for the owner, who decides).
+
+### A11. What settlement matching will find (stored, not reconciled)
+
+| Fact | Where |
+|---|---|
+| Paymob transaction id of every captured online payment | `order_payments.processor_txn_id` (unique per provider) |
+| Paymob order id, integration id, source type / sub-type, last 4, `is_live`, raw `merchant_commission` | `order_payments.processor_meta` |
+| Paymob transaction id of every refund / void it confirmed | `refund_payments.processor_txn_id` (indexed per provider), plus `gateway_refund_attempts` |
+| Every callback verbatim, including fields not interpreted today | `payment_gateway_events.raw_payload` |
+
+Fees are NOT stored as a number: Paymob's callback does not carry them (they are on the transaction-inquiry response — §A2) and `merchant_commission` is undocumented. Part B's settlement import is where fees enter.
+
+### A12. Plan gating
+
+None. Neither this spec nor the roadmap ties online payment to a plan, so `src/server/entitlements` is not touched: every plan can connect its own Paymob account. Online orders still pass `placeOrder`'s existing `online_ordering` feature check, exactly as cash web orders do.

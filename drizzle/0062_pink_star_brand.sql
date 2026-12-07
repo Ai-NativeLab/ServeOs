@@ -1,0 +1,1 @@
+CREATE INDEX "refund_payments_processor_txn" ON "refund_payments" USING btree ("gateway_provider","processor_txn_id") WHERE processor_txn_id IS NOT NULL;
