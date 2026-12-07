@@ -336,7 +336,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     // 2. Validate each line against the catalog; build snapshots.
-    let subtotal = 0;
+    // The merchandise subtotal M (conversion spec §1), in whole piastres: a
+    // bundle's component totals summed as floats can land a hair under the
+    // area minimum they actually meet (10.20 + 5.10 = 15.299999…).
+    let subtotalCents = 0;
     // P3: does this cart contain anything prescription-only? Only meaningful
     // where the vertical actually reviews scripts — a retail tenant with a
     // stray flag is untouched. Only ever set from a LIVE product row — a line
@@ -586,7 +589,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         for (const part of bundle.parts) {
           itemsToInsert.push(part.row);
           promotionLines.push({ productId: part.row.productId, unitPrice: part.unit, quantity: part.quantity, lineTotal: part.lineTotal, bundled: true });
-          subtotal += part.lineTotal;
+          subtotalCents += Math.round(part.lineTotal * 100);
           lineOfItem.push(i);
           bundleOfItem.push({
             bundleProductId: bundle.product.id, bundleLine: i, bundleQuantity: line.quantity,
@@ -607,7 +610,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         bundleOfItem.push(null);
         itemsToInsert.push(live.row);
         promotionLines.push({ productId: live.row.productId, unitPrice: live.unit, quantity: line.quantity, lineTotal: live.lineTotal });
-        subtotal += live.lineTotal;
+        subtotalCents += Math.round(live.lineTotal * 100);
         if (live.requiresRxReview) hasRxLine = true;
         continue;
       }
@@ -620,7 +623,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       lineOfItem.push(i);
       bundleOfItem.push(null);
       promotionLines.push({ productId: snap!.productId, unitPrice: snap!.unitPrice, quantity: snap!.quantity, lineTotal: snap!.lineTotal });
-      subtotal += snap!.lineTotal;
+      subtotalCents += Math.round(snap!.lineTotal * 100);
       anyDrift = true;
       if (missingReason) {
         missingEntities.push({ lineIndex: i, productId: line.productId, variantId: line.variantId, reason: missingReason });
@@ -638,7 +641,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       const [area] = await tx.select().from(deliveryAreas)
         .where(and(eq(deliveryAreas.id, input.areaId), eq(deliveryAreas.branchId, input.branchId), eq(deliveryAreas.isActive, true))).limit(1);
       if (!area) throw new AreaNotDeliverableError();
-      if (!input.linkedTo && subtotal < Number(area.minOrderAmount)) throw new MinimumOrderNotMetError(money(Number(area.minOrderAmount)));
+      if (!input.linkedTo && subtotalCents < Math.round(Number(area.minOrderAmount) * 100)) throw new MinimumOrderNotMetError(money(Number(area.minOrderAmount)));
       deliveryFee = input.linkedTo ? 0 : Number(area.deliveryFee);
       deliveryAreaId = area.id;
       deliveryAreaName = area.nameEn;

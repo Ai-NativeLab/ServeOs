@@ -5,7 +5,7 @@ import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
-import { createBranch, updateBranchOrdering } from "@/server/branches/service";
+import { createBranch, updateBranchOrdering, createDeliveryArea } from "@/server/branches/service";
 import { createCategory, createProduct, updateProduct, getPublishedMenu } from "@/server/catalog/service";
 import { setBundleComponents } from "@/server/catalog/bundles";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -72,6 +72,23 @@ describe("placing a bundle", () => {
     expect(res.itemIds).toHaveLength(1);
     expect(res.itemIdsByLine[0]).toHaveLength(3);
     expect(res.itemIds[0]).toBe(res.itemIdsByLine[0][0]);
+  });
+
+  it("sums component totals in whole piastres: a 15.30 bundle meets a 15.30 area minimum", async () => {
+    const { t, branch, cat } = await setup("bo-cents");
+    const make = async (nameEn: string, basePrice: string) => {
+      const p = await createProduct(t.id, { nameEn, nameAr: nameEn, basePrice, categoryId: cat.id });
+      await updateProduct(t.id, p.id, { isPublished: true });
+      return p;
+    };
+    const [x, y, box] = [await make("Ten twenty", "10.20"), await make("Five ten", "5.10"), await make("Box", "15.30")];
+    await setBundleComponents(t.id, box.id, [{ productId: x.id, quantity: 1 }, { productId: y.id, quantity: 1 }], audit);
+    const area = await createDeliveryArea(t.id, branch.id, { nameEn: "Zamalek", nameAr: "الزمالك", deliveryFee: "0", minOrderAmount: "15.30" });
+    // 10.20 + 5.10 in floats is 15.299999999999999 — under the minimum.
+    const res = await placeOrder(t.id, order(branch.id, [{ productId: box.id, quantity: 1 }], {
+      fulfillmentType: "delivery", areaId: area.id, addressText: "3 Street",
+    }));
+    expect(res.total).toBe(15.3);
   });
 
   it("never charges more than the parts", async () => {
