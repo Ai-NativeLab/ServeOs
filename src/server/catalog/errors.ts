@@ -43,3 +43,15 @@ export class InvalidVariantError extends DomainError {
     return locale === "ar" ? "خيار المنتج غير متاح" : "That product option is unavailable";
   }
 }
+
+/** A bundle definition that cannot be sold as one line (conversion spec §3). */
+export class BundleValidationError extends DomainError {
+  readonly code = "bundle_invalid";
+  constructor(readonly detail: string) {
+    super(`Invalid bundle: ${detail}`);
+    this.name = "BundleValidationError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar" ? "لا يمكن حفظ هذه الباقة" : `This bundle cannot be saved: ${this.detail}`;
+  }
+}

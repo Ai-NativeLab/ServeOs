@@ -58,7 +58,21 @@ export function parsePromotionForm(form: FormData, timeZone?: string): Promotion
     perCustomerLimit: optInt("perCustomerLimit"),
     status: str("status") === "paused" ? "paused" : "active",
     cashierMayApply: str("cashierMayApply") !== "",
+    tiers: type === "quantity_tiers" ? parseTiers(str) : null,
   };
+}
+
+export const TIER_ROWS = 5;
+
+/** A quantity offer's tier rows (#237): one kind for all, blank rows skipped. */
+function parseTiers(str: (k: string) => string): NonNullable<PromotionInput["tiers"]> {
+  const kind = str("tierKind") === "unit_price" ? "unit_price" : "percent";
+  const tiers: NonNullable<PromotionInput["tiers"]> = [];
+  for (let i = 0; i < TIER_ROWS; i++) {
+    if (str(`tierMin_${i}`) === "" && str(`tierValue_${i}`) === "") continue;
+    tiers.push({ minQuantity: Number(str(`tierMin_${i}`)), kind, value: str(`tierValue_${i}`) });
+  }
+  return tiers;
 }
 
 /** A stored instant as the `datetime-local` value the store's clock shows. */

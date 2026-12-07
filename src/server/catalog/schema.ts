@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, boolean, integer, numeric, uniqueIndex, bigint } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, integer, numeric, uniqueIndex, index, bigint } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 import { unitOfMeasureEnum, type UnitOfMeasure } from "./uom";
@@ -56,6 +56,26 @@ export const productVariants = pgTable("product_variants", {
   isActive: boolean("is_active").notNull().default(true),
   sortOrder: integer("sort_order").notNull().default(0),
 });
+
+/**
+ * A bundle (conversion spec §3): a product that has component rows. The
+ * bundle product's price is the bundle price; the components are what is
+ * sold — order lines, stock, recipes and fiscal lines are theirs.
+ */
+export const productBundleComponents = pgTable("product_bundle_components", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  bundleProductId: uuid("bundle_product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+  componentProductId: uuid("component_product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+  componentVariantId: uuid("component_variant_id").references(() => productVariants.id, { onDelete: "cascade" }),
+  quantity: integer("quantity").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+}, (t) => [
+  index("product_bundle_components_bundle").on(t.bundleProductId),
+  index("product_bundle_components_component").on(t.componentProductId),
+]);
+
+export type ProductBundleComponent = typeof productBundleComponents.$inferSelect;
 
 export type ProductVariant = typeof productVariants.$inferSelect;
 export type NewProductVariant = typeof productVariants.$inferInsert;
@@ -149,6 +169,9 @@ export interface PublishedMenu {
       isFeatured: boolean;
       createdAt: string;
       modifierGroups: ModifierGroupWithOptions[];
+      /** Set for a bundle (conversion spec §3): `effectivePrice` is then the
+       *  effective bundle price and `inStock` that of its components. */
+      bundle?: { components: Array<{ productId: string; variantId: string | null; nameEn: string; nameAr: string; quantity: number }> } | null;
     }>;
   }>;
 }

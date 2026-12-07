@@ -1,19 +1,33 @@
 "use client";
 import { useEffect, useState } from "react";
+import { LowStockBadge, OfferCountdown } from "./UrgencyBadges";
 import { productText } from "./bilingual";
 import { useI18n } from "@/lib/i18n/client";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import type { MenuProduct } from "./ProductCard";
+import type { QuantityTier } from "@/lib/promotion-rules";
+import { QuantityTierPicker } from "./QuantityTierPicker";
+import { BundleContents } from "./BundleContents";
+import { CrossSellStrip } from "./CrossSellStrip";
 
 export function ProductSheet({
-  product, open, onOpenChange, onAdd, currency,
+  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion, lowStock, offerEndsAt,
 }: {
   product: MenuProduct | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdd: (product: MenuProduct, optionIds: string[], quantity: number) => void;
   currency: string;
+  /** Live quantity-offer tiers for this product (conversion spec §2). */
+  tiers?: QuantityTier[];
+  /** Cross-sell (conversion spec §4): sellable suggestions, possibly none. */
+  suggestions?: MenuProduct[];
+  onAddSuggestion?: (p: MenuProduct) => void;
+  onOpenSuggestion?: (p: MenuProduct) => void;
+  /** Honest urgency (conversion spec §6): real stock left, a real offer end. */
+  lowStock?: number | null;
+  offerEndsAt?: string;
 }) {
   const { t, money, text: pick, locale } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
@@ -130,6 +144,15 @@ export function ProductSheet({
               </div>
             );
           })}
+
+          <LowStockBadge count={lowStock} />
+          <OfferCountdown endsAt={offerEndsAt} />
+          <BundleContents bundle={product.bundle} />
+          <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
+          <CrossSellStrip
+            title="crossSell.goesWellWith" products={suggestions} currency={currency}
+            onAdd={(p) => onAddSuggestion?.(p)} onOpen={(p) => onOpenSuggestion?.(p)}
+          />
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

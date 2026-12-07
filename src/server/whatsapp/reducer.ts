@@ -6,7 +6,7 @@ import type { CartLine, ConversationState } from "./schema";
 
 export type CatalogSlice = {
   categories: { id: string; name: string }[];
-  products: { id: string; categoryId: string; name: string; price: number; hasVariants: boolean; hasRequiredModifiers: boolean }[];
+  products: { id: string; categoryId: string; name: string; price: number; hasVariants: boolean; hasRequiredModifiers: boolean; bundled?: boolean }[];
   variants: { id: string; productId: string; name: string; price: number }[];
 };
 

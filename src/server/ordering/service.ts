@@ -5,6 +5,8 @@ import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
 import { computeLineTotal, totalsAfterPromotions } from "@/lib/order-totals";
+import { allocateBundleLine, effectiveBundlePrice } from "@/lib/bundles";
+import { loadBundleDefinitionsTx, type BundleDefinition } from "@/server/catalog/bundles";
 import { evaluatePromotions, type AppliedPromotion, type PromotionEvaluation, type PromotionLine } from "@/lib/promotions";
 import { loadPromotionRulesTx, loadClaimedRulesTx, asRungAtTill } from "@/server/promotions/service";
 import { recordPromotionUses, releasePromotionUses } from "@/server/promotions/redeem";
@@ -23,7 +25,8 @@ import { isMethodEnabled } from "@/server/payments/offline/methods";
 import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
 import { findClaimableProof, markProofAttached } from "@/server/payments/offline/proof-upload";
 import { assertFinite } from "@/shared/errors";
-import { orders, orderItems, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
+import { conversionEvents, orderLinks } from "@/server/conversion/schema";
+import { orders, orderItems, orderItemBundles, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
 import { canTransition } from "./state-machine";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
 // below refuses before totals/inserts (better errors, no wasted work), and the
@@ -49,6 +52,9 @@ export type PlaceOrderLine = {
   /** P4: required when the product is dimensional (unitOfMeasure set),
    *  rejected when it isn't — never silently ignored either way. */
   dimensions?: { lengthMm?: number; widthMm?: number; thicknessMm?: number };
+  /** The line was added from a cross-sell suggestion (conversion spec §4):
+   *  recorded in `conversion_events` for the uptake report, nothing else. */
+  origin?: "cross_sell";
 };
 /** One modifier selection as the till itself recorded it — ids AND names,
  *  because a replayed line may resolve against a catalog where the id no
@@ -155,6 +161,13 @@ export type PlaceOrderInput = {
    * forever even after the page re-reads the live offers.
    */
   expectedPromotionIds?: string[];
+  /**
+   * A post-purchase order linked to a PENDING order of the same branch and
+   * fulfilment (conversion spec §4): it rides the first order's delivery, so
+   * no delivery fee is charged and the area minimum does not apply. Checked
+   * inside this transaction; only server code sets it (never a request body).
+   */
+  linkedTo?: { orderId: string };
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
@@ -185,8 +198,11 @@ export type PlaceOrderResult = {
   orderNumber: number;
   statusToken: string;
   total: number;
-  /** Index-aligned with input.lines. */
+  /** Index-aligned with input.lines: each line's (first) order item. A
+   *  bundle line becomes several items — its first component's id is here. */
   itemIds: string[];
+  /** Every order item each input line became (conversion spec §3). */
+  itemIdsByLine: string[][];
 };
 
 /**
@@ -320,7 +336,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     // 2. Validate each line against the catalog; build snapshots.
-    let subtotal = 0;
+    // The merchandise subtotal M (conversion spec §1), in whole piastres: a
+    // bundle's component totals summed as floats can land a hair under the
+    // area minimum they actually meet (10.20 + 5.10 = 15.299999…).
+    let subtotalCents = 0;
     // P3: does this cart contain anything prescription-only? Only meaningful
     // where the vertical actually reviews scripts — a retail tenant with a
     // stray flag is untouched. Only ever set from a LIVE product row — a line
@@ -336,6 +355,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // it doesn't appear here — see anyDrift for that half of the picture.
     const missingEntities: Array<{ lineIndex: number; productId: string; variantId?: string; reason: string }> = [];
     let anyDrift = false;
+    // Bundle lines whose till price disagreed with the live effective bundle
+    // price (conversion spec §3): booked at the till's price, listed here so
+    // the drift event says which line moved and by how much.
+    const driftedLines: Array<{ lineIndex: number; productId: string; tillUnitPrice: number; liveUnitPrice: number }> = [];
 
     /** Resolves ONE line against the live catalog — unchanged from the
      *  pre-replay behavior. Throws OrderValidationError/InvalidVariantError
@@ -476,6 +499,67 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // Promotions (spec §3) start from each line as resolved: index-aligned
     // with itemsToInsert.
     const promotionLines: PromotionLine[] = [];
+    // Which input line each item came from, and — for a bundle's components
+    // (conversion spec §3) — which bundle; both index-aligned with itemsToInsert.
+    const lineOfItem: number[] = [];
+    const bundleOfItem: Array<{ bundleProductId: string; bundleLine: number; bundleQuantity: number; nameEn: string; nameAr: string; bundleDiscount: number } | null> = [];
+    const bundleDefs = await loadBundleDefinitionsTx(tx, input.lines.map((l) => l.productId));
+
+    /**
+     * A bundle line (conversion spec §3): resolved as its components, each
+     * through `resolveLiveLine` (availability, stock, price), then the bundle
+     * price — never more than the parts — allocated across them by gross.
+     * On replay, a live effective price that disagrees with the till's
+     * snapshot loses: the components are allocated to the snapshot price.
+     */
+    const resolveBundleLine = async (line: PlaceOrderLine, def: BundleDefinition, snap: LineSnapshot | undefined) => {
+      if (line.variantId || line.selectedOptionIds.length > 0 || line.dimensions) {
+        throw new OrderValidationError("a bundle line carries no options");
+      }
+      const [product] = await tx.select().from(products).where(and(eq(products.id, line.productId), eq(products.isPublished, true))).limit(1);
+      if (!product) throw new OrderValidationError("product unavailable");
+      const [avail] = await tx.select().from(branchProductAvailability)
+        .where(and(eq(branchProductAvailability.branchId, input.branchId), eq(branchProductAvailability.productId, product.id))).limit(1);
+      if (avail && !avail.isAvailable) throw new OrderValidationError("product unavailable at branch");
+      const bundlePrice = Number(avail?.priceOverride ?? product.basePrice);
+      const parts = [];
+      for (const c of def.components) {
+        // A component that gained variants since the bundle was saved cannot
+        // be sold as "the" component (a required group is refused by
+        // resolveLiveLine itself): the bundle is unavailable (review #237).
+        if (!c.variantId) {
+          const [variant] = await tx.select({ id: productVariants.id }).from(productVariants)
+            .where(and(eq(productVariants.productId, c.productId), eq(productVariants.isActive, true))).limit(1);
+          if (variant) throw new OrderValidationError("a bundle component now needs a choice");
+        }
+        parts.push({
+          live: await resolveLiveLine({ productId: c.productId, variantId: c.variantId ?? undefined, quantity: c.quantity * line.quantity, selectedOptionIds: [] }),
+          perBundle: c.quantity,
+        });
+      }
+      const priceParts = parts.map((p) => ({ unitPrice: p.live.unit, quantity: p.perBundle }));
+      const liveUnitPrice = effectiveBundlePrice(bundlePrice, priceParts);
+      const drifted = snap !== undefined && Math.abs(liveUnitPrice - snap.unitPrice) > 0.001;
+      // Till wins (offline-sync design): the till's price is what the drawer
+      // holds, so it is booked as it is — never capped at what the parts cost
+      // now; components are priced up to carry it when it is above them.
+      const alloc = drifted
+        ? allocateBundleLine(priceParts, line.quantity, snap!.unitPrice, Math.max(0, line.discountAmount ?? 0), { tillWins: true })
+        : allocateBundleLine(priceParts, line.quantity, bundlePrice, Math.max(0, line.discountAmount ?? 0));
+      return {
+        product, drifted, liveUnitPrice,
+        parts: parts.map((p, k) => ({
+          row: {
+            ...p.live.row,
+            unitBasePrice: alloc.unitPrices[k] === p.live.unit ? p.live.row.unitBasePrice : String(alloc.unitPrices[k]),
+            discountAmount: money((Math.round(alloc.bundleDiscount[k] * 100) + Math.round(alloc.manualDiscount[k] * 100)) / 100),
+            lineTotal: money(alloc.lineTotals[k]),
+          },
+          unit: alloc.unitPrices[k], quantity: p.perBundle * line.quantity, lineTotal: alloc.lineTotals[k],
+          bundleDiscount: alloc.bundleDiscount[k], requiresRxReview: p.live.requiresRxReview,
+        })),
+      };
+    };
 
     for (let i = 0; i < input.lines.length; i++) {
       const line = input.lines[i];
@@ -483,9 +567,12 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
 
       const snap = input.replay?.lineSnapshots[i];
       let live: Awaited<ReturnType<typeof resolveLiveLine>> | null = null;
+      let bundle: Awaited<ReturnType<typeof resolveBundleLine>> | null = null;
       let missingReason: string | null = null;
+      const def = bundleDefs.get(line.productId);
       try {
-        live = await resolveLiveLine(line);
+        if (def) bundle = await resolveBundleLine(line, def, snap);
+        else live = await resolveLiveLine(line);
       } catch (err) {
         // Live order (no replay): a catalog rejection is fatal, exactly as
         // before. Replay with no snapshot to fall back to is also fatal —
@@ -506,11 +593,32 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         }
       }
 
+      if (bundle) {
+        for (const part of bundle.parts) {
+          itemsToInsert.push(part.row);
+          promotionLines.push({ productId: part.row.productId, unitPrice: part.unit, quantity: part.quantity, lineTotal: part.lineTotal, bundled: true });
+          subtotalCents += Math.round(part.lineTotal * 100);
+          lineOfItem.push(i);
+          bundleOfItem.push({
+            bundleProductId: bundle.product.id, bundleLine: i, bundleQuantity: line.quantity,
+            nameEn: bundle.product.nameEn, nameAr: bundle.product.nameAr, bundleDiscount: part.bundleDiscount,
+          });
+          if (part.requiresRxReview) hasRxLine = true;
+        }
+        if (bundle.drifted) {
+          anyDrift = true;
+          driftedLines.push({ lineIndex: i, productId: line.productId, tillUnitPrice: snap!.unitPrice, liveUnitPrice: bundle.liveUnitPrice });
+        }
+        continue;
+      }
+
       const priceDrifted = live !== null && snap !== undefined && Math.abs(live.unit - snap.unitPrice) > 0.001;
       if (live && !priceDrifted) {
+        lineOfItem.push(i);
+        bundleOfItem.push(null);
         itemsToInsert.push(live.row);
         promotionLines.push({ productId: live.row.productId, unitPrice: live.unit, quantity: line.quantity, lineTotal: live.lineTotal });
-        subtotal += live.lineTotal;
+        subtotalCents += Math.round(live.lineTotal * 100);
         if (live.requiresRxReview) hasRxLine = true;
         continue;
       }
@@ -520,8 +628,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // guaranteed here — the catch above only sets missingReason when a
       // snapshot exists, and priceDrifted's own definition requires one.
       itemsToInsert.push(lineFromSnapshot(snap!));
+      lineOfItem.push(i);
+      bundleOfItem.push(null);
       promotionLines.push({ productId: snap!.productId, unitPrice: snap!.unitPrice, quantity: snap!.quantity, lineTotal: snap!.lineTotal });
-      subtotal += snap!.lineTotal;
+      subtotalCents += Math.round(snap!.lineTotal * 100);
       anyDrift = true;
       if (missingReason) {
         missingEntities.push({ lineIndex: i, productId: line.productId, variantId: line.variantId, reason: missingReason });
@@ -539,11 +649,22 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       const [area] = await tx.select().from(deliveryAreas)
         .where(and(eq(deliveryAreas.id, input.areaId), eq(deliveryAreas.branchId, input.branchId), eq(deliveryAreas.isActive, true))).limit(1);
       if (!area) throw new AreaNotDeliverableError();
-      if (subtotal < Number(area.minOrderAmount)) throw new MinimumOrderNotMetError(money(Number(area.minOrderAmount)));
-      deliveryFee = Number(area.deliveryFee);
+      if (!input.linkedTo && subtotalCents < Math.round(Number(area.minOrderAmount) * 100)) throw new MinimumOrderNotMetError(money(Number(area.minOrderAmount)));
+      deliveryFee = input.linkedTo ? 0 : Number(area.deliveryFee);
       deliveryAreaId = area.id;
       deliveryAreaName = area.nameEn;
       deliveryAddress = input.addressText.trim();
+    }
+
+    if (input.linkedTo) {
+      // Under a row lock: a cancel of the first order waits for this one to
+      // commit (and then cancels it too — see cancelLinkedOrders), or wins and
+      // this read sees it is no longer pending.
+      const [first] = await tx.select().from(orders).where(eq(orders.id, input.linkedTo.orderId)).for("update").limit(1);
+      if (!first || first.status !== "pending" || first.branchId !== input.branchId || first.fulfillmentType !== input.fulfillmentType
+        || (first.scheduledFor?.getTime() ?? null) !== (scheduledFor?.getTime() ?? null)) {
+        throw new OrderValidationError("the order this one is linked to is no longer open");
+      }
     }
 
     // 3b. Trade-account discount (P4, decision T5) — a flat % off the
@@ -756,6 +877,17 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       inserted.push(row);
     }
     await tx.insert(orderStatusEvents).values({ tenantId, orderId: order.id, fromStatus: null, toStatus: "pending" });
+    // Which bundle each component line was sold in (conversion spec §3).
+    const bundleRows = bundleOfItem.flatMap((b, k) => (b === null ? [] : [{
+      tenantId, orderId: order.id, orderItemId: inserted[k].id,
+      bundleProductId: b.bundleProductId, bundleLine: b.bundleLine, bundleQuantity: b.bundleQuantity,
+      nameEn: b.nameEn, nameAr: b.nameAr, bundleDiscount: money(b.bundleDiscount),
+    }]));
+    if (bundleRows.length > 0) await tx.insert(orderItemBundles).values(bundleRows);
+    // Cross-sell uptake (conversion spec §4, §7): one row per suggested line.
+    const crossSold = input.lines.filter((l) => l.origin === "cross_sell")
+      .map((l) => ({ tenantId, kind: "cross_sell_added" as const, orderId: order.id, productId: l.productId }));
+    if (crossSold.length > 0) await tx.insert(conversionEvents).values(crossSold);
 
     // Promotion uses (spec §7-§8): claimed here — after the per-tenant
     // advisory lock above, so two shoppers racing for a code's last use are
@@ -846,6 +978,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
             serverTotal: money(totals.total),
             catalogVersion: input.replay?.catalogVersion ?? null,
             missingEntities,
+            ...(driftedLines.length > 0 ? { driftedLines } : {}),
           },
           actorType: input.audit?.actorType ?? (input.cashierUserId ? "user" : "customer"),
         },
@@ -853,7 +986,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       );
     }
 
-    const placed: PlaceOrderResult = { orderId: order.id, orderNumber, statusToken, total: totals.total, itemIds: inserted.map((i) => i.id) };
+    const itemIdsByLine = input.lines.map((_, li) => inserted.filter((_, k) => lineOfItem[k] === li).map((r) => r.id));
+    const placed: PlaceOrderResult = {
+      orderId: order.id, orderNumber, statusToken, total: totals.total,
+      itemIds: itemIdsByLine.map((ids) => ids[0]), itemIdsByLine,
+    };
     // Last statement before the transaction returns: a throw here rolls back
     // the order, its items, the stock deduction, and order.placed together.
     await input.onPlaced?.(tx, placed);
@@ -971,6 +1108,74 @@ export async function restockRefundedLines(
  * Policy: only while still `pending` — once the restaurant confirms, the
  * customer escalates via phone/WhatsApp instead. Dashboard cancels keep their
  * wider state-machine rights via transitionStatus. */
+/**
+ * Why the branch would refuse an order for `scheduledFor` (null = as soon as
+ * possible) placed at `now` — the same rules `placeOrder` applies — or null
+ * when it would take it. Lets a caller decline to OFFER what placement would
+ * refuse (the post-purchase offer, conversion spec §4).
+ */
+export async function scheduleRefusal(
+  tenantId: string, branchId: string, scheduledFor: Date | null, now: Date,
+): Promise<InvalidScheduleError["detail"] | "not_accepting" | null> {
+  const tenant = await getTenantById(tenantId);
+  if (!tenant) return "not_accepting";
+  const tz = tenant.timezone;
+  if (scheduledFor) {
+    if (scheduledFor.getTime() < now.getTime() + MIN_LEAD_MINUTES * 60_000) return "too_soon";
+    if (!isWithinSchedulingHorizon(tz, now, scheduledFor)) return "too_far";
+  }
+  const [branch] = await withTenant(tenantId, (tx) => tx.select().from(branches).where(eq(branches.id, branchId)).limit(1));
+  if (!branch) return "not_accepting";
+  if (scheduledFor) return isBranchOrderableAt(branch, tz, scheduledFor) ? null : "closed_at_time";
+  return isBranchOrderableAt(branch, tz, now) ? null : "not_accepting";
+}
+
+/**
+ * The orders placed from this one (a post-purchase order rides its delivery,
+ * conversion spec §4) travel with it: when it is cancelled or rejected, each
+ * of them still open is cancelled too, in the same transaction, the way a
+ * dashboard cancel is — stock back, promotion uses released, status event,
+ * audit. A paid one is cancelled exactly as any paid order is on this base
+ * (its payment record stays for the refund). Returns the ids it cancelled.
+ */
+async function cancelLinkedOrders(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+  tenantId: string, firstOrderId: string, caps: { inventory: boolean },
+  actor: { userId: string | null; fingerprint: AuditFingerprint; actorType: AuditActorType },
+): Promise<string[]> {
+  const links = await tx.select({ linkedOrderId: orderLinks.linkedOrderId }).from(orderLinks).where(eq(orderLinks.orderId, firstOrderId));
+  const cancelled: string[] = [];
+  for (const { linkedOrderId } of links) {
+    const [linked] = await tx.select().from(orders).where(eq(orders.id, linkedOrderId)).for("update").limit(1);
+    if (!linked || !canTransition(linked.status, "cancelled", linked.fulfillmentType)) continue;
+    const reason = "linked_order_cancelled";
+    const [updated] = await tx.update(orders)
+      .set({ status: "cancelled", cancelReason: reason, updatedAt: new Date() })
+      .where(and(eq(orders.id, linked.id), eq(orders.status, linked.status)))
+      .returning();
+    if (!updated) continue;
+    await restockOrderItems(tx, tenantId, linked.id, caps);
+    await releasePromotionUses(tx, {
+      tenantId, branchId: updated.branchId, orderId: linked.id,
+      audit: { fingerprint: actor.fingerprint, actorUserId: actor.userId, actorType: actor.actorType },
+    });
+    await enqueueStatusUpdate(tx, updated, "cancelled");
+    await tx.insert(orderStatusEvents).values({
+      tenantId, orderId: linked.id, fromStatus: linked.status, toStatus: "cancelled", changedByUserId: actor.userId, reason,
+    });
+    await recordAuditEvent(
+      { tenantId, branchId: updated.branchId, actorUserId: actor.userId, fingerprint: actor.fingerprint },
+      { action: "order.status_changed", entityType: "order", entityId: linked.id,
+        summary: `Order status ${linked.status} → cancelled (the order it travels with was cancelled)`,
+        metadata: { before: linked.status, after: "cancelled", reason, firstOrderId, paymentStatus: updated.paymentStatus },
+        actorType: actor.actorType },
+      tx,
+    );
+    cancelled.push(linked.id);
+  }
+  return cancelled;
+}
+
 export async function cancelOrderByToken(tenantId: string, token: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
@@ -1004,13 +1209,16 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         summary: `Order cancelled by customer`, metadata: { reason: "cancelled_by_customer" }, actorType: "customer" },
       tx,
     );
-    return updated;
+    const alsoCancelled = await cancelLinkedOrders(tx, tenantId, order.id, caps, {
+      userId: null, fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorType: "customer",
+    });
+    return { updated, alsoCancelled };
   });
   // Post-commit (see placeOrder). A customer walking away must reach the
   // kitchen as fast as any other status change — the relaxed poll is not
   // where staff should learn about it.
-  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [cancelled.id] });
-  return cancelled;
+  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [cancelled.updated.id, ...cancelled.alsoCancelled] });
+  return cancelled.updated;
 }
 
 export async function getOrder(tenantId: string, orderId: string): Promise<OrderDetail> {
@@ -1075,6 +1283,7 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
 export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
+  let alsoCancelled: string[] = [];
   const updated = await withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new OrderNotFoundError();
@@ -1110,6 +1319,9 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
         tenantId, branchId: updated.branchId, orderId,
         audit: { fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorUserId: userId, actorType: "user" },
       });
+      alsoCancelled = await cancelLinkedOrders(tx, tenantId, orderId, caps, {
+        userId, fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorType: "user",
+      });
     }
     // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
     // chat — enqueued here so the row commits with the transition, sent later
@@ -1128,7 +1340,7 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   // Post-commit (see placeOrder): the queue screens the customer and the till
   // are watching refetch on this, so a status the dashboard just set is on the
   // storefront within a second instead of on the next poll.
-  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
+  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId, ...alsoCancelled] });
   return updated;
 }
 

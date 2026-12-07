@@ -25,6 +25,9 @@ export type MenuProduct = {
   effectivePrice: number;
   imageUrl: string | null;
   modifierGroups: MenuModifierGroup[];
+  /** A bundle (conversion spec §3): sold as one line at `effectivePrice`;
+   *  the server records its components. */
+  bundle?: { components: Array<{ productId: string; nameEn: string; nameAr: string; quantity: number }> } | null;
 };
 
 export type MenuCategory = {

@@ -42,6 +42,9 @@ export const COUPON_CHECKS_PER_IP = 10;
  *  the ceiling on guessing spread across many addresses. */
 export const COUPON_CHECKS_PER_STORE_HOURLY = 500;
 
+/** Times one checkout session may be shown the exit offer's code per hour. */
+export const EXIT_OFFER_REVEALS_PER_SESSION = 3;
+
 /** The longest window any rule counts over — what the purge must keep. */
 export const LONGEST_RATE_WINDOW_MS = DAY;
 
@@ -73,6 +76,14 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
   ],
   // The target is the STORE (one constant per tenant, see
   // promotions/storefront-check.ts), so the target rule is the per-store cap.
+  // The target is the checkout session (a random id the browser keeps for
+  // the tab): one session sees its exit offer a few times at most, and one
+  // address cannot mint sessions to harvest the code (review #237).
+  exit_offer_reveal: [
+    { by: "target", windowMs: HOUR, max: EXIT_OFFER_REVEALS_PER_SESSION },
+    { by: "ip", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: 10, maxWithoutAddress: EXIT_OFFER_REVEALS_PER_SESSION },
+    { by: "ip", windowMs: DAY, max: 30, maxWithoutAddress: EXIT_OFFER_REVEALS_PER_SESSION },
+  ],
   coupon_check: [
     { by: "ip", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: COUPON_CHECKS_PER_IP, maxWithoutAddress: 5 },
     { by: "ip", windowMs: DAY, max: 50, maxWithoutAddress: 20 },

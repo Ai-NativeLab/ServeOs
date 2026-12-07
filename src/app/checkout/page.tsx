@@ -9,10 +9,13 @@ import { getI18n } from "@/lib/i18n/server";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
 import { listEnabledOfflineMethods } from "@/server/payments/offline/methods";
 import { listRxProductIds } from "@/server/catalog/service";
+import { listBundles } from "@/server/catalog/bundles";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
+import { ExitOffer } from "./ExitOffer";
+import { exitOfferForCheckout } from "@/server/conversion";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { loadPromotionRules } from "@/server/promotions";
 
@@ -63,6 +66,7 @@ export default async function CheckoutPage({
     // (EG AND activation `active`) asks for it. A non-EG tenant pays no query.
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
   ]);
+  const bundleProductIds = (await listBundles(tenant.id)).map((b) => b.bundleProductId);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
     branches.length === 1 ? branches[0] : (branches.find((b) => b.id === branchParam) ?? null);
@@ -80,6 +84,10 @@ export default async function CheckoutPage({
   // Automatic offers for this branch on the web (#225). Coupons are never
   // served with the page; a code is looked up when the shopper enters it.
   const promotionRules = await loadPromotionRules(tenant.id, { channel: "web", branchId: branch.id });
+  // Exit or idle offer (#237): off unless the store turned it on, and only
+  // while its coupon is live. The page carries the message, never the code —
+  // the code is fetched when the offer fires.
+  const exitOffer = await exitOfferForCheckout(tenant.id, branch.id);
 
   const now = new Date();
   const openState = getBranchOpenState(branch, tenant.timezone, now);
@@ -125,9 +133,13 @@ export default async function CheckoutPage({
           customer={me ? { id: me.id, name: me.name, email: me.email } : null}
           country={tenant.country}
           rxProductIds={rxProductIds}
+          bundleProductIds={bundleProductIds}
           promotionRules={promotionRules}
           timeZone={tenant.timezone}
         />
+        {exitOffer && (
+          <ExitOffer slug={slug} branchId={branch.id} messageEn={exitOffer.messageEn} messageAr={exitOffer.messageAr} />
+        )}
       </div>
     </main>
   );

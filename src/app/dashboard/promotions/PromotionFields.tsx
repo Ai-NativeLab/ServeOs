@@ -1,7 +1,7 @@
 import type { Promotion } from "@/server/promotions";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { toZonedInput } from "./form";
+import { toZonedInput, TIER_ROWS } from "./form";
 
 type Option = { id: string; name: string };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -51,6 +51,7 @@ export function PromotionFields({
             <option value="fixed">Fixed amount off</option>
             <option value="free_delivery">Free delivery</option>
             <option value="buy_x_get_y">Buy X get Y</option>
+            <option value="quantity_tiers">Quantity offer (tiers)</option>
           </select>
         </div>
         <div className="grid gap-1.5">
@@ -161,6 +162,19 @@ export function PromotionFields({
         <input type="checkbox" name="cashierMayApply" defaultChecked={p?.cashierMayApply ?? false} />
         Cashiers may apply this code at the till without a manager (coupons only)
       </label>
+      <fieldset className="grid gap-2 rounded-md border border-border p-3">
+        <legend className="px-1 text-sm font-medium">Quantity offer tiers (Quantity offer only; choose its products above, no code)</legend>
+        <select name="tierKind" aria-label="Tier kind" defaultValue={p?.tiers?.[0]?.kind ?? "percent"} className={selectClass}>
+          <option value="percent">% off every unit</option>
+          <option value="unit_price">Unit price (one product without variants)</option>
+        </select>
+        {Array.from({ length: TIER_ROWS }, (_, i) => (
+          <div key={i} className="grid grid-cols-2 gap-2">
+            <Input name={`tierMin_${i}`} aria-label={`Tier ${i + 1}: from quantity`} placeholder="From quantity (2+)" inputMode="numeric" defaultValue={p?.tiers?.[i]?.minQuantity ?? ""} />
+            <Input name={`tierValue_${i}`} aria-label={`Tier ${i + 1}: % or unit price`} placeholder="% off or unit price" inputMode="decimal" defaultValue={p?.tiers?.[i]?.value ?? ""} />
+          </div>
+        ))}
+      </fieldset>
     </div>
   );
 }

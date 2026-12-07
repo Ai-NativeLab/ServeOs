@@ -34,3 +34,5 @@ export {
   getPublishedMenu,
 } from "./service";
 export { listVariants, upsertVariant, deleteVariant, setVariantStock, setProductStock, type VariantInput } from "./variants";
+export { setBundleComponents, removeBundle, listBundles, loadBundleDefinitionsTx, type BundleComponentInput, type BundleDefinition } from "./bundles";
+export { BundleValidationError } from "./errors";

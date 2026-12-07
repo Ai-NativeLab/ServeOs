@@ -71,3 +71,18 @@ describe("store time across Egypt's daylight-saving change (review #7)", () => {
     expect(toZonedInput(null, "Africa/Cairo")).toBe("");
   });
 });
+
+describe("parsePromotionForm — quantity offers (#237)", () => {
+  it("reads the tier rows of one kind, skipping blank rows", () => {
+    const input = parsePromotionForm(fd([
+      ["nameEn", "Buy more"], ["type", "quantity_tiers"], ["productIds", "p1"], ["tierKind", "percent"],
+      ["tierMin_0", "2"], ["tierValue_0", "10"], ["tierMin_1", "3"], ["tierValue_1", "15"], ["tierMin_2", ""], ["tierValue_2", ""],
+    ]));
+    expect(input.type).toBe("quantity_tiers");
+    expect(input.tiers).toEqual([{ minQuantity: 2, kind: "percent", value: "10" }, { minQuantity: 3, kind: "percent", value: "15" }]);
+  });
+
+  it("sends no tiers for any other type", () => {
+    expect(parsePromotionForm(fd([["nameEn", "x"], ["type", "percentage"], ["value", "5"], ["tierMin_0", "2"], ["tierValue_0", "1"]])).tiers).toBeNull();
+  });
+});

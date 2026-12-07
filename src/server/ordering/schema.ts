@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum, index } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 
@@ -130,6 +130,30 @@ export const orderItems = pgTable("order_items", {
    *  non-dimensional line (every vertical except timber). */
   dimensions: jsonb("dimensions").$type<{ lengthMm?: number; widthMm?: number; thicknessMm?: number }>(),
 });
+
+/**
+ * Which bundle a component order line was sold in (conversion spec §3). A
+ * side table, so the `order_items` row type stays as it is. `bundleLine` is
+ * the cart line index: two of the same bundle in one order stay one group.
+ */
+export const orderItemBundles = pgTable("order_item_bundles", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  orderItemId: uuid("order_item_id").notNull().references(() => orderItems.id, { onDelete: "cascade" }),
+  bundleProductId: uuid("bundle_product_id").notNull(),
+  bundleLine: integer("bundle_line").notNull(),
+  bundleQuantity: integer("bundle_quantity").notNull(),
+  nameEn: text("name_en").notNull(),
+  nameAr: text("name_ar").notNull(),
+  /** This component's share of the bundle discount (part of its discount_amount). */
+  bundleDiscount: numeric("bundle_discount").notNull().default("0"),
+}, (t) => [
+  index("order_item_bundles_order").on(t.orderId),
+  index("order_item_bundles_bundle").on(t.tenantId, t.bundleProductId),
+]);
+
+export type OrderItemBundle = typeof orderItemBundles.$inferSelect;
 
 export const orderStatusEvents = pgTable("order_status_events", {
   id: uuid("id").defaultRandom().primaryKey(),

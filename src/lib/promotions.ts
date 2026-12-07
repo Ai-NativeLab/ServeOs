@@ -10,14 +10,17 @@
  *
  * Evaluation order, each step taking only from what the previous ones left
  * on each line (so nothing can go below zero):
- *   automatic buy X get Y → automatic percentage → automatic fixed →
- *   automatic free delivery → the coupon (at most one).
+ *   automatic buy X get Y → automatic quantity offers → automatic
+ *   percentage → automatic fixed → automatic free delivery → the coupon
+ *   (at most one).
+ * A bundle's component lines (`bundled`) take part only in whole-cart rules
+ * (conversion spec §1): the bundle price is already the deal.
  * Within a step rules run in id order, except buy X get Y: those run best for
  * the customer first, and a unit one of them rewarded or counted as a
  * purchase is never used by another (the coupon's included). Every threshold
  * is judged against the merchandise subtotal — the cart before any promotion.
  */
-import { normalizeCouponCode, ruleUnavailability, type PromotionRule, type PromotionType, type RuleContext, type RuleUnavailability } from "./promotion-rules";
+import { PROMOTION_TYPES, normalizeCouponCode, ruleUnavailability, type PromotionRule, type PromotionType, type RuleContext, type RuleUnavailability } from "./promotion-rules";
 
 export type PromotionLine = {
   productId: string;
@@ -28,6 +31,10 @@ export type PromotionLine = {
    *  after its manual POS line discount. Passed in rather than recomputed so
    *  a replayed line's snapshot total is honoured as-is. */
   lineTotal: number;
+  /** A bundle line, or one of a bundle's component lines (conversion spec
+   *  §1): eligible only for whole-cart rules — never a scoped rule, buy X
+   *  get Y or a quantity offer. */
+  bundled?: boolean;
 };
 
 export type PromotionContext = RuleContext & {
@@ -66,7 +73,7 @@ export type PromotionEvaluation = {
   freeDelivery: { threshold: number; remaining: number } | null;
 };
 
-const TYPE_RANK: Record<PromotionType, number> = { buy_x_get_y: 0, percentage: 1, fixed: 2, free_delivery: 3 };
+const TYPE_RANK: Record<PromotionType, number> = { buy_x_get_y: 0, quantity_tiers: 1, percentage: 2, fixed: 3, free_delivery: 4 };
 
 const toCents = (n: number) => Math.round(n * 100);
 const fromCents = (c: number) => c / 100;
@@ -102,6 +109,9 @@ export function allocateCents(total: number, weights: number[]): number[] {
 }
 
 const inSet = (set: string[] | null, productId: string) => set === null || set.includes(productId);
+/** Whether a rule scoped to `set` reaches this line: a bundle line only
+ *  through a whole-cart rule (conversion spec §1). */
+const reaches = (set: string[] | null, line: PromotionLine) => set === null || (!line.bundled && set.includes(line.productId));
 
 /** Coupon reasons as a shopper reads them (spec §11). A paused code reads as
  *  unknown so it does not advertise that it exists. */
@@ -123,7 +133,8 @@ type Unit = { line: number; cents: number };
 function unitsOf(lines: PromotionLine[], set: string[] | null, available: number[]): Unit[] {
   const units: Unit[] = [];
   lines.forEach((l, i) => {
-    if (!inSet(set, l.productId)) return;
+    // Bundles never take part in buy X get Y, even a whole-cart one.
+    if (l.bundled || !inSet(set, l.productId)) return;
     const cents = toCents(l.unitPrice);
     for (let q = 0; q < available[i]; q++) units.push({ line: i, cents });
   });
@@ -173,7 +184,9 @@ function bxgyRewards(rule: PromotionRule, lines: PromotionLine[], available: num
   return { rewards, used };
 }
 
-type RuleDiscount = { perLine: number[]; delivery: number; used: number[] };
+type RuleDiscount = { perLine: number[]; delivery: number; used: number[]; rewards?: number[] };
+
+const sumCents = (xs: number[]) => xs.reduce((s, c) => s + c, 0);
 
 /** One rule's discount in cents, per line and on delivery, against what is left. */
 function discountFor(
@@ -189,22 +202,59 @@ function discountFor(
       return {
         ...none,
         used,
+        rewards,
         perLine: lines.map((l, i) => Math.min(remaining[i], rewards[i] * percentOf(toCents(l.unitPrice), bp))),
       };
     }
     case "percentage":
     case "fixed": {
-      const weights = lines.map((l, i) => (inSet(rule.productIds, l.productId) ? remaining[i] : 0));
+      const weights = lines.map((l, i) => (reaches(rule.productIds, l) ? remaining[i] : 0));
       const eligible = weights.reduce((s, w) => s + w, 0);
       const amount = rule.type === "percentage"
         ? percentOf(eligible, basisPoints(rule.value))
         : Math.min(toCents(Number(rule.value ?? "0")), eligible);
       return { ...none, perLine: allocateCents(amount, weights) };
     }
+    case "quantity_tiers":
+      // Automatic only, and evaluated in its own step (quantityDiscount):
+      // as a coupon it takes nothing.
+      return none;
   }
 }
 
-const sumCents = (xs: number[]) => xs.reduce((s, c) => s + c, 0);
+/**
+ * A quantity offer (conversion spec §2): per listed product, the highest tier
+ * its total quantity reaches applies to every unit of it. A product an
+ * earlier (lower id) quantity offer already owns is skipped — one quantity
+ * offer per product. Units a buy-X-get-Y offer rewarded count toward the tier
+ * (the shopper took them) but never lose an amount-off a second time.
+ */
+function quantityDiscount(
+  rule: PromotionRule, lines: PromotionLine[], remaining: number[], rewarded: number[], owned: Set<string>,
+): RuleDiscount {
+  const perLine = lines.map(() => 0);
+  const tiers = [...(rule.tiers ?? [])].sort((a, b) => a.minQuantity - b.minQuantity);
+  for (const productId of new Set(rule.productIds ?? [])) {
+    if (owned.has(productId)) continue;
+    owned.add(productId);
+    const idx = lines.flatMap((l, i) => (!l.bundled && l.productId === productId ? [i] : []));
+    const quantity = idx.reduce((s, i) => s + Math.max(0, Math.floor(lines[i].quantity)), 0);
+    const tier = tiers.filter((t) => t.minQuantity <= quantity).pop();
+    if (!tier) continue;
+    if (tier.kind === "percent") {
+      const weights = idx.map((i) => remaining[i]);
+      const amount = percentOf(sumCents(weights), basisPoints(tier.value));
+      allocateCents(amount, weights).forEach((c, k) => { perLine[idx[k]] += c; });
+    } else {
+      const each = Math.max(0, toCents(Number(tier.value)));
+      for (const i of idx) {
+        const paidUnits = Math.max(0, Math.floor(lines[i].quantity) - rewarded[i]);
+        perLine[i] = Math.min(remaining[i], each * paidUnits);
+      }
+    }
+  }
+  return { perLine, delivery: 0, used: lines.map(() => 0) };
+}
 
 export function evaluatePromotions(
   rules: PromotionRule[], lines: PromotionLine[], ctx: PromotionContext,
@@ -221,12 +271,16 @@ export function evaluatePromotions(
   // Units a buy-X-get-Y offer has rewarded or counted as a purchase are spent
   // for every other buy-X-get-Y offer, the coupon's included (review #4).
   const available = lines.map((l) => Math.max(0, Math.floor(l.quantity)));
+  // Units a buy-X-get-Y offer gave away, per line — a quantity offer's amount
+  // off each unit skips them (conversion spec §2).
+  const rewarded = lines.map(() => 0);
 
   const commit = (rule: PromotionRule, d: RuleDiscount): boolean => {
     const lineCents = sumCents(d.perLine);
     if (lineCents === 0 && d.delivery === 0) return false;
     d.perLine.forEach((c, i) => { remaining[i] -= c; });
     d.used.forEach((u, i) => { available[i] -= u; });
+    d.rewards?.forEach((u, i) => { rewarded[i] += u; });
     deliveryLeft -= d.delivery;
     applied.push({
       promotionId: rule.id, code: rule.code, nameEn: rule.nameEn, nameAr: rule.nameAr, type: rule.type,
@@ -255,9 +309,16 @@ export function evaluatePromotions(
     pending = pending.filter((r) => r !== chosen);
   }
 
+  // Step 2b — automatic quantity offers, in id order; the first to list a
+  // product owns it (conversion spec §2).
+  const owned = new Set<string>();
+  for (const rule of automatic) {
+    if (rule.type === "quantity_tiers") commit(rule, quantityDiscount(rule, lines, remaining, rewarded, owned));
+  }
+
   // Steps 3–5, in type then id order.
   for (const rule of automatic) {
-    if (rule.type !== "buy_x_get_y") apply(rule);
+    if (rule.type !== "buy_x_get_y" && rule.type !== "quantity_tiers") apply(rule);
   }
 
   let coupon: CouponOutcome | null = null;
@@ -361,7 +422,7 @@ const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number
  */
 export function sanitizeAppliedPromotions(raw: unknown, lineCount: number): AppliedPromotion[] {
   if (!Array.isArray(raw)) return [];
-  const types: PromotionType[] = ["percentage", "fixed", "free_delivery", "buy_x_get_y"];
+  const types: readonly PromotionType[] = PROMOTION_TYPES;
   return raw.flatMap((r): AppliedPromotion[] => {
     const p = (r ?? {}) as Record<string, unknown>;
     // A promotion id that is not a UUID can name no promotion — and handed to a

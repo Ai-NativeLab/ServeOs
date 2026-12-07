@@ -18,6 +18,7 @@ export function RetailStorefront(props: Omit<StorefrontTemplateProps, "accent" |
           branches={props.branchSummaries}
           currency={props.tenant.currency}
           freeDeliveryThreshold={props.freeDeliveryThreshold ?? null}
+          conversion={props.conversion}
         />
       }
     />

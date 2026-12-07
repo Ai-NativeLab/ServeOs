@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { EXIT_OFFER_EVENT } from "./exit-offer";
 import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_components/cart";
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
@@ -54,6 +55,7 @@ export function CheckoutForm({
   initialCart,
   initialPayMethod = "cash",
   rxProductIds = [],
+  bundleProductIds = [],
   promotionRules = [],
   timeZone = "UTC",
 }: {
@@ -84,6 +86,8 @@ export function CheckoutForm({
    *  persisted before `requiresPrescription` existed carries no flag, so the
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
+  /** Bundles (#237): only whole-cart offers reach these lines. */
+  bundleProductIds?: string[];
   /** The automatic offers live for this branch on the web channel (#225).
    *  Coupons are never served here — a code is looked up when entered. */
   promotionRules?: PromotionRule[];
@@ -131,6 +135,12 @@ export function CheckoutForm({
   // the shopper applied. Totals come from the same evaluator placeOrder runs.
   const [offers, setOffers] = useState<PromotionRule[]>(promotionRules);
   const [couponInput, setCouponInput] = useState("");
+  // The exit offer (#237) hands its code to this field; Apply stays the shopper's.
+  useEffect(() => {
+    const onCode = (e: Event) => setCouponInput(String((e as CustomEvent<{ code?: string }>).detail?.code ?? ""));
+    window.addEventListener(EXIT_OFFER_EVENT, onCode);
+    return () => window.removeEventListener(EXIT_OFFER_EVENT, onCode);
+  }, []);
   const [couponRule, setCouponRule] = useState<PromotionRule | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [couponBusy, setCouponBusy] = useState(false);
@@ -175,7 +185,7 @@ export function CheckoutForm({
   const deliveryFee = fulfillment === "delivery" && area ? Number(area.deliveryFee) : 0;
   const totals = computeCheckoutTotals({
     pricing,
-    lines: cart.lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity })),
+    lines: cart.lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, bundled: bundleProductIds.includes(l.productId) })),
     rules: couponRule ? [...offers, couponRule] : offers,
     context: { now, timeZone, channel: "web", branchId, deliveryFee, couponCode: couponRule?.code ?? null },
   });
@@ -309,7 +319,7 @@ export function CheckoutForm({
           expectedPromotionIds: promotionSent.current.promotionIds,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
-            dimensions: l.dimensions,
+            dimensions: l.dimensions, origin: l.origin,
           })),
         },
       });

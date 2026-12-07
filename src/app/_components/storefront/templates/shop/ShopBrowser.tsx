@@ -1,5 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
+import { RecentOrdersPopup } from "../../RecentOrdersPopup";
+import { suggestedProducts } from "../../CrossSellStrip";
+import { cartSuggestions } from "@/lib/cross-sell";
+import { NO_CONVERSION, type StorefrontConversion } from "../../conversion";
 import type { PublishedMenu } from "@/server/catalog/schema";
 import {
   addLine,
@@ -27,7 +31,7 @@ import { useI18n } from "@/lib/i18n/client";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, freeDeliveryThreshold = null,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, freeDeliveryThreshold = null, conversion = NO_CONVERSION,
 }: {
   menu: PublishedMenu;
   branchId: string | null;
@@ -37,6 +41,8 @@ export function ShopBrowser({
   branches: { id: string; name: string; open: boolean }[];
   currency: string;
   freeDeliveryThreshold?: number | null;
+  /** Conversion tools (quantity tiers, …); empty for a store not using them. */
+  conversion?: StorefrontConversion;
 }) {
   const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
@@ -92,6 +98,26 @@ export function ShopBrowser({
     setAnnouncement(quantityAnnouncement(text(p.nameEn, p.nameAr), getSimpleProductQuantity(next, p.id, branchId), t));
   }
 
+  // Cross-sell (conversion spec §4): one tap adds a product with no choices;
+  // anything else opens its sheet.
+  const allProducts = menu.categories.flatMap((c) => c.products);
+  function addSuggested(p: MenuProduct) {
+    if (needsBranchPick) {
+      setBranchPickFor(p.id);
+      return;
+    }
+    const next = addLine(branchId, {
+      productId: p.id, nameEn: p.nameEn, nameAr: p.nameAr, quantity: 1, unitPrice: p.effectivePrice,
+      selectedOptionIds: [], modifierSummaryEn: "", requiresPrescription: p.requiresPrescription, origin: "cross_sell",
+    });
+    setCart(next);
+    setAnnouncement(quantityAnnouncement(text(p.nameEn, p.nameAr), getSimpleProductQuantity(next, p.id, branchId), t));
+  }
+  function openSuggested(p: MenuProduct) {
+    setDrawerOpen(false);
+    setActiveProduct(p);
+  }
+
   const itemCount = cart.lines.reduce((s, l) => s + l.quantity, 0);
   const visible = filterCatalog(menu.categories, query);
 
@@ -144,6 +170,12 @@ export function ShopBrowser({
             onOpenChange={(open) => !open && setActiveProduct(null)}
             onAdd={add}
             currency={currency}
+            tiers={activeProduct ? conversion.quantityTiers[activeProduct.id] : undefined}
+            suggestions={activeProduct ? suggestedProducts(allProducts, conversion.crossSell[activeProduct.id] ?? [], [activeProduct.id]) : []}
+            onAddSuggestion={addSuggested}
+            onOpenSuggestion={setActiveProduct}
+            lowStock={activeProduct ? conversion.lowStock[activeProduct.id] : undefined}
+            offerEndsAt={activeProduct ? conversion.offerEnds[activeProduct.id] : undefined}
           />
           <BranchPickSheet
             branches={branches}
@@ -161,12 +193,16 @@ export function ShopBrowser({
             open={drawerOpen}
             onOpenChange={setDrawerOpen}
             onSetQuantity={(i, q) => setCart(setLineQuantity(i, q))}
+            suggestions={suggestedProducts(allProducts, cartSuggestions(conversion.crossSell, cart.lines.map((l) => l.productId)))}
+            onAddSuggestion={addSuggested}
+            onOpenSuggestion={openSuggested}
             onClear={() => {
               clearCart();
               setCart({ branchId: null, lines: [] });
             }}
           />
           <CartAnnouncer message={announcement} />
+          {conversion.recentOrders && <RecentOrdersPopup slug={slug} />}
         </>
       )}
     </>

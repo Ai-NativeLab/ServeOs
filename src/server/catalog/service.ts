@@ -28,6 +28,8 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { loadBundleDefinitionsTx, componentNeedsChoice } from "./bundles";
+import { effectiveBundlePrice } from "@/lib/bundles";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -440,6 +442,41 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
       : [];
     const variantsByProduct = groupBy(variantRows, (v) => v.productId);
 
+    // Bundles (conversion spec §3): priced at the effective bundle price —
+    // never more than the parts — and in stock only when every component is
+    // on this menu (published, available at the branch) with enough stock.
+    const bundleDefs = await loadBundleDefinitionsTx(tx, productIds);
+    const rowById = new Map(prodRows.map((p) => [p.id, p]));
+    const variantById = new Map(variantRows.map((v) => [v.id, v]));
+    const bundleView = (p: Product) => {
+      const def = bundleDefs.get(p.id);
+      if (!def) return null;
+      let available = true;
+      const parts: { unitPrice: number; quantity: number }[] = [];
+      const components = def.components.flatMap((c) => {
+        const row = rowById.get(c.productId);
+        const variant = c.variantId ? variantById.get(c.variantId) : undefined;
+        if (!row || (c.variantId && !variant)) { available = false; return []; }
+        if (componentNeedsChoice({
+          variantId: c.variantId,
+          activeVariants: (variantsByProduct[c.productId] ?? []).length,
+          requiredGroups: (groupsByProduct[c.productId] ?? []).filter((g) => g.required).length,
+        })) available = false;
+        parts.push({ unitPrice: Number(variant ? variant.price : row.basePrice), quantity: c.quantity });
+        const inStock = variant
+          ? variant.stockQuantity === null || variant.stockQuantity >= c.quantity
+          : !row.trackStock || (row.stockQuantity ?? 0) >= c.quantity;
+        if (!inStock) available = false;
+        return [{
+          productId: c.productId, variantId: c.variantId,
+          nameEn: variant ? `${row.nameEn} (${variant.nameEn})` : row.nameEn,
+          nameAr: variant ? `${row.nameAr} (${variant.nameAr})` : row.nameAr,
+          quantity: c.quantity,
+        }];
+      });
+      return { available, price: available ? effectiveBundlePrice(Number(p.basePrice), parts) : Number(p.basePrice), components };
+    };
+
     const prodsByCat = groupBy(
       prodRows.map((p) => ({
         id: p.id,
@@ -447,7 +484,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         nameAr: p.nameAr,
         descriptionEn: p.descriptionEn,
         descriptionAr: p.descriptionAr,
-        effectivePrice: Number(p.basePrice),
+        effectivePrice: bundleView(p)?.price ?? Number(p.basePrice),
         unitOfMeasure: p.unitOfMeasure,
         requiresPrescription: p.requiresPrescription,
         imageUrl: p.imageUrl,
@@ -457,11 +494,14 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           price: Number(v.price),
           inStock: v.stockQuantity === null || v.stockQuantity > 0,
         })),
-        inStock: (variantsByProduct[p.id] ?? []).length > 0
-          ? (variantsByProduct[p.id] ?? []).some((v) => v.stockQuantity === null || v.stockQuantity > 0)
-          : p.trackStock
-            ? (p.stockQuantity ?? 0) > 0
-            : true,
+        inStock: bundleDefs.has(p.id)
+          ? bundleView(p)!.available
+          : (variantsByProduct[p.id] ?? []).length > 0
+            ? (variantsByProduct[p.id] ?? []).some((v) => v.stockQuantity === null || v.stockQuantity > 0)
+            : p.trackStock
+              ? (p.stockQuantity ?? 0) > 0
+              : true,
+        bundle: bundleDefs.has(p.id) ? { components: bundleView(p)!.components } : null,
         isFeatured: p.isFeatured,
         createdAt: p.createdAt.toISOString(),
         modifierGroups: groupsByProduct[p.id] ?? [],

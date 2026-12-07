@@ -1,4 +1,5 @@
 import type { PublishedMenu } from "@/server/catalog/schema";
+import type { StorefrontConversion } from "../conversion";
 import type { Banner } from "@/server/banners/schema";
 import type { Branch } from "@/server/branches/schema";
 import type { BranchOpenState } from "@/server/branches/slots";
@@ -37,6 +38,8 @@ export type StorefrontTemplateProps = {
   locale?: Locale;
   /** The lowest live automatic free-delivery threshold (#225), for the cart's progress bar. */
   freeDeliveryThreshold?: number | null;
+  /** Conversion tools (conversion spec): quantity tiers, … Absent = none. */
+  conversion?: StorefrontConversion;
   /** Shop verticals inject their catalog UI here; undefined = restaurant menu. */
   catalog?: React.ReactNode;
 };
@@ -117,6 +120,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
               currency={tenant.currency}
               popularIds={[...popularIds]}
               freeDeliveryThreshold={props.freeDeliveryThreshold ?? null}
+              conversion={props.conversion}
             />
           )
         )}

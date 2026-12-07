@@ -5,9 +5,12 @@ import { useI18n } from "@/lib/i18n/client";
 import { cartSubtotal, lineName, lineSummary, type Cart } from "../cart";
 import { Trash2 } from "lucide-react";
 import { FreeDeliveryProgress } from "./FreeDeliveryProgress";
+import { CrossSellStrip } from "./CrossSellStrip";
+import type { MenuProduct } from "./ProductCard";
 
 export function CartDrawer({
   cart, slug, currency, preorderOnly, open, onOpenChange, onSetQuantity, onClear, freeDeliveryThreshold = null,
+  suggestions = [], onAddSuggestion, onOpenSuggestion,
 }: {
   cart: Cart;
   slug: string;
@@ -21,6 +24,10 @@ export function CartDrawer({
    *  the store has none. Judged against the cart before any promotion, the
    *  same subtotal placeOrder measures it on. */
   freeDeliveryThreshold?: number | null;
+  /** Cross-sell (conversion spec §4): sellable suggestions, possibly none. */
+  suggestions?: MenuProduct[];
+  onAddSuggestion?: (p: MenuProduct) => void;
+  onOpenSuggestion?: (p: MenuProduct) => void;
 }) {
   const { t, money, locale } = useI18n();
   const subtotal = cartSubtotal(cart.lines);
@@ -111,6 +118,12 @@ export function CartDrawer({
               );
             })}
           </div>
+          {cart.lines.length > 0 && (
+            <CrossSellStrip
+              title="crossSell.cartTitle" products={suggestions} currency={currency}
+              onAdd={(p) => onAddSuggestion?.(p)} onOpen={(p) => onOpenSuggestion?.(p)}
+            />
+          )}
         </div>
 
         <div className="-mx-6 -mb-6 mt-4 flex-none border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

@@ -13,7 +13,7 @@ import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton"
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { Card } from "@/components/ui/card";
 
-const TYPE_LABEL = { percentage: "% off", fixed: "Amount off", free_delivery: "Free delivery", buy_x_get_y: "Buy X get Y" } as const;
+const TYPE_LABEL = { percentage: "% off", fixed: "Amount off", free_delivery: "Free delivery", buy_x_get_y: "Buy X get Y", quantity_tiers: "Quantity offer" } as const;
 
 export default async function PromotionsPage() {
   const ctx = await requirePromotionsPermission();
@@ -30,7 +30,12 @@ export default async function PromotionsPage() {
         eyebrow="Storefront"
         title="Promotions"
         description="Coupon codes and automatic offers for the online store, WhatsApp and the POS."
-        action={<Link href="/dashboard/analytics/financial" className="text-sm font-medium text-primary hover:underline">Usage report →</Link>}
+        action={
+          <span className="flex gap-4">
+            <Link href="/dashboard/promotions/conversion" className="text-sm font-medium text-primary hover:underline">Conversion tools →</Link>
+            <Link href="/dashboard/analytics/financial" className="text-sm font-medium text-primary hover:underline">Usage report →</Link>
+          </span>
+        }
       />
 
       {promotions.length === 0 ? (
@@ -46,6 +51,7 @@ export default async function PromotionsPage() {
                     {p.code ? <span className="font-mono">{p.code}</span> : "Automatic"} · {TYPE_LABEL[p.type]}
                     {p.value && p.type !== "free_delivery" ? ` · ${p.value}${p.type === "fixed" ? "" : "%"}` : ""}
                     {p.type === "buy_x_get_y" ? ` · buy ${p.buyQuantity} get ${p.getQuantity}` : ""}
+                    {p.type === "quantity_tiers" && p.tiers ? ` · ${p.tiers.map((t) => `${t.minQuantity}+: ${t.value}${t.kind === "percent" ? "%" : " each"}`).join(", ")}` : ""}
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground" data-testid="usage">
                     Used {p.usageCount}{p.usageLimit !== null ? ` of ${p.usageLimit}` : ""} time{p.usageCount === 1 ? "" : "s"}

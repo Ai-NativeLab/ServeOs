@@ -1,4 +1,6 @@
 import { headers } from "next/headers";
+import { postPurchaseOfferFor } from "@/server/conversion";
+import { PostPurchaseCard } from "./PostPurchaseCard";
 import { Clock, MessageCircle } from "lucide-react";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { getOrderByToken } from "@/server/ordering/service";
@@ -74,6 +76,8 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
   const currency = tenant.currency;
+  // Conversion tools (#237): a one-time offer while the order is fresh and pending.
+  const postPurchase = await postPurchaseOfferFor(tenant.id, order);
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
     [...new Set([...steps, "rejected", "cancelled"])].map((s) => [s, t(`status.${s}` as MessageKey)]),
@@ -119,6 +123,10 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           // customer cannot ask to listen anywhere else.
           realtime={tenantRealtimeConfig(tenant.id)}
         />
+
+        {postPurchase && (
+          <PostPurchaseCard token={token} offer={postPurchase} currency={currency} delivery={order.fulfillmentType === "delivery"} />
+        )}
 
         <section className="card-lift mt-6 rounded-2xl border border-border bg-card p-5">
           <div className="eyebrow text-muted-foreground">{t("order.receipt")}</div>
