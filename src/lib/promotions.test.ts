@@ -109,6 +109,44 @@ describe("buy X get Y — cheapest-item rule", () => {
   });
 });
 
+describe("buy X get Y — one offer per unit across rules (review #4)", () => {
+  it("B1G1 and B2G1 on 3 × 100 give one unit away, not two", () => {
+    const b1g1 = rule({ id: "00000000-0000-0000-0000-0000000000a1", type: "buy_x_get_y", buyQuantity: 1, getQuantity: 1, value: "100" });
+    const b2g1 = rule({ id: "00000000-0000-0000-0000-0000000000a2", type: "buy_x_get_y", buyQuantity: 2, getQuantity: 1, value: "100" });
+    const r = evaluatePromotions([b1g1, b2g1], [line("p", 100, 3)], ctx);
+    expect(r.discountTotal).toBe(100);
+    expect(r.applied).toHaveLength(1);
+  });
+
+  it("applies the offer worth most to the customer first, whatever the ids say", () => {
+    // B2G1 at 100% (one free unit = 100) beats B1G1 at 50% (one half-price
+    // unit on 3 units = 50); B2G1 takes all three units, so B1G1 gets none.
+    const half = rule({ id: "00000000-0000-0000-0000-0000000000b1", type: "buy_x_get_y", buyQuantity: 1, getQuantity: 1, value: "50" });
+    const free = rule({ id: "00000000-0000-0000-0000-0000000000b2", type: "buy_x_get_y", buyQuantity: 2, getQuantity: 1, value: "100" });
+    const r = evaluatePromotions([half, free], [line("p", 100, 3)], ctx);
+    expect(r.applied.map((a) => a.promotionId)).toEqual([free.id]);
+    expect(r.discountTotal).toBe(100);
+  });
+
+  it("leaves units no offer used for the next one", () => {
+    // 4 units: B1G1 uses two (one free), B2G1 cannot use the other two alone,
+    // but a second B1G1 pass would — each rule applies once, on what is left.
+    const b1g1 = rule({ id: "00000000-0000-0000-0000-0000000000c1", type: "buy_x_get_y", buyQuantity: 1, getQuantity: 1, value: "100" });
+    const b1g1b = rule({ id: "00000000-0000-0000-0000-0000000000c2", type: "buy_x_get_y", buyQuantity: 1, getQuantity: 1, value: "100" });
+    // Alone, B1G1 on 4 units gives 2 free; the copy then finds nothing left.
+    const r = evaluatePromotions([b1g1, b1g1b], [line("p", 100, 4)], ctx);
+    expect(r.discountTotal).toBe(200);
+  });
+
+  it("a buy-X-get-Y coupon only sees units the automatic offers did not use", () => {
+    const auto = rule({ type: "buy_x_get_y", buyQuantity: 1, getQuantity: 1, value: "100" });
+    const coupon = rule({ code: "BOGOCODE", type: "buy_x_get_y", buyQuantity: 1, getQuantity: 1, value: "100" });
+    const r = evaluatePromotions([auto, coupon], [line("p", 100, 2)], { ...ctx, couponCode: "bogocode" });
+    expect(r.discountTotal).toBe(100);
+    expect(r.coupon).toEqual({ code: "BOGOCODE", status: "rejected", reason: "not_applicable" });
+  });
+});
+
 describe("happy hour (weekly schedule, tenant timezone)", () => {
   it("applies inside the window and not outside", () => {
     const hh = rule({ value: "20", schedule: [{ days: [1], start: "12:00", end: "14:00" }] });

@@ -12,8 +12,10 @@
  * on each line (so nothing can go below zero):
  *   automatic buy X get Y → automatic percentage → automatic fixed →
  *   automatic free delivery → the coupon (at most one).
- * Within a step rules run in id order. Every threshold is judged against the
- * merchandise subtotal — the cart before any promotion.
+ * Within a step rules run in id order, except buy X get Y: those run best for
+ * the customer first, and a unit one of them rewarded or counted as a
+ * purchase is never used by another (the coupon's included). Every threshold
+ * is judged against the merchandise subtotal — the cart before any promotion.
  */
 import { normalizeCouponCode, ruleUnavailability, type PromotionRule, type PromotionType, type RuleContext, type RuleUnavailability } from "./promotion-rules";
 
@@ -115,55 +117,78 @@ export function couponRejectionFor(why: RuleUnavailability): CouponRejection {
 
 type Unit = { line: number; cents: number };
 
-function unitsOf(lines: PromotionLine[], set: string[] | null): Unit[] {
+/** The units still free for a buy-X-get-Y offer, cheapest first (ties: line
+ *  index) — the same order on every evaluator. `available` is per line: a unit
+ *  another buy-X-get-Y offer already rewarded or counted is not offered again. */
+function unitsOf(lines: PromotionLine[], set: string[] | null, available: number[]): Unit[] {
   const units: Unit[] = [];
   lines.forEach((l, i) => {
     if (!inSet(set, l.productId)) return;
     const cents = toCents(l.unitPrice);
-    for (let q = 0; q < l.quantity; q++) units.push({ line: i, cents });
+    for (let q = 0; q < available[i]; q++) units.push({ line: i, cents });
   });
-  // Cheapest first; ties by line index — the same order on every evaluator.
   return units.sort((a, b) => a.cents - b.cents || a.line - b.line);
 }
 
-/** Buy X get Y (spec §4): which units are rewarded, as a count per line. */
-function bxgyRewards(rule: PromotionRule, lines: PromotionLine[]): number[] {
+/**
+ * Buy X get Y (spec §4): which units are rewarded, and which units the offer
+ * USES (rewards plus the qualifying purchases), as counts per line. A used
+ * unit is spent: no other buy-X-get-Y offer may reward it or count it.
+ */
+function bxgyRewards(rule: PromotionRule, lines: PromotionLine[], available: number[]): { rewards: number[]; used: number[] } {
   const x = rule.buyQuantity ?? 0;
   const y = rule.getQuantity ?? 0;
-  const counts = lines.map(() => 0);
-  if (x < 1 || y < 1) return counts;
-  let rewards: Unit[];
+  const rewards = lines.map(() => 0);
+  const used = lines.map(() => 0);
+  if (x < 1 || y < 1) return { rewards, used };
+  let rewarded: Unit[];
+  let qualifying: Unit[];
   if (rule.getProductIds === null) {
-    const eligible = unitsOf(lines, rule.productIds);
-    rewards = eligible.slice(0, Math.floor(eligible.length / (x + y)) * y);
+    const eligible = unitsOf(lines, rule.productIds, available);
+    const groups = Math.floor(eligible.length / (x + y));
+    rewarded = eligible.slice(0, groups * y);
+    qualifying = eligible.slice(groups * y, groups * (x + y));
   } else {
-    const gets = unitsOf(lines, rule.getProductIds);
-    const buys = lines.reduce((s, l) => s + (inSet(rule.productIds, l.productId) ? l.quantity : 0), 0);
-    let k = Math.min(gets.length, y * Math.floor(buys / x));
+    const gets = unitsOf(lines, rule.getProductIds, available);
+    const buys = unitsOf(lines, rule.productIds, available);
+    let k = Math.min(gets.length, y * Math.floor(buys.length / x));
     for (; k > 0; k--) {
       const chosen = gets.slice(0, k);
       const chosenFromBuySet = chosen.filter((u) => inSet(rule.productIds, lines[u.line].productId)).length;
-      if (k <= y * Math.floor((buys - chosenFromBuySet) / x)) break;
+      if (k <= y * Math.floor((buys.length - chosenFromBuySet) / x)) break;
     }
-    rewards = gets.slice(0, k);
+    rewarded = gets.slice(0, k);
+    // The purchases those rewards need, cheapest first, never a rewarded unit.
+    const rewardedPerLine = lines.map((_, i) => rewarded.filter((u) => u.line === i).length);
+    const needed = x * Math.ceil(k / y);
+    qualifying = [];
+    for (const u of buys) {
+      if (qualifying.length >= needed) break;
+      if (rewardedPerLine[u.line] > 0) { rewardedPerLine[u.line] -= 1; continue; }
+      qualifying.push(u);
+    }
   }
-  for (const u of rewards) counts[u.line] += 1;
-  return counts;
+  for (const u of rewarded) { rewards[u.line] += 1; used[u.line] += 1; }
+  for (const u of qualifying) used[u.line] += 1;
+  return { rewards, used };
 }
+
+type RuleDiscount = { perLine: number[]; delivery: number; used: number[] };
 
 /** One rule's discount in cents, per line and on delivery, against what is left. */
 function discountFor(
-  rule: PromotionRule, lines: PromotionLine[], remaining: number[], deliveryLeft: number,
-): { perLine: number[]; delivery: number } {
-  const none = { perLine: lines.map(() => 0), delivery: 0 };
+  rule: PromotionRule, lines: PromotionLine[], remaining: number[], deliveryLeft: number, available: number[],
+): RuleDiscount {
+  const none = { perLine: lines.map(() => 0), delivery: 0, used: lines.map(() => 0) };
   switch (rule.type) {
     case "free_delivery":
       return { ...none, delivery: deliveryLeft };
     case "buy_x_get_y": {
       const bp = basisPoints(rule.value ?? "100");
-      const rewards = bxgyRewards(rule, lines);
+      const { rewards, used } = bxgyRewards(rule, lines, available);
       return {
         ...none,
+        used,
         perLine: lines.map((l, i) => Math.min(remaining[i], rewards[i] * percentOf(toCents(l.unitPrice), bp))),
       };
     }
@@ -179,6 +204,8 @@ function discountFor(
   }
 }
 
+const sumCents = (xs: number[]) => xs.reduce((s, c) => s + c, 0);
+
 export function evaluatePromotions(
   rules: PromotionRule[], lines: PromotionLine[], ctx: PromotionContext,
 ): PromotionEvaluation {
@@ -191,23 +218,46 @@ export function evaluatePromotions(
   const meetsMinimum = (r: PromotionRule) => r.minSubtotal === null || merchandise >= toCents(Number(r.minSubtotal));
   const ordered = [...rules].sort((a, b) => TYPE_RANK[a.type] - TYPE_RANK[b.type] || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
-  const apply = (rule: PromotionRule): boolean => {
-    const { perLine, delivery } = discountFor(rule, lines, remaining, deliveryLeft);
-    const lineCents = perLine.reduce((s, c) => s + c, 0);
-    if (lineCents === 0 && delivery === 0) return false;
-    perLine.forEach((c, i) => { remaining[i] -= c; });
-    deliveryLeft -= delivery;
+  // Units a buy-X-get-Y offer has rewarded or counted as a purchase are spent
+  // for every other buy-X-get-Y offer, the coupon's included (review #4).
+  const available = lines.map((l) => Math.max(0, Math.floor(l.quantity)));
+
+  const commit = (rule: PromotionRule, d: RuleDiscount): boolean => {
+    const lineCents = sumCents(d.perLine);
+    if (lineCents === 0 && d.delivery === 0) return false;
+    d.perLine.forEach((c, i) => { remaining[i] -= c; });
+    d.used.forEach((u, i) => { available[i] -= u; });
+    deliveryLeft -= d.delivery;
     applied.push({
       promotionId: rule.id, code: rule.code, nameEn: rule.nameEn, nameAr: rule.nameAr, type: rule.type,
-      lineAmounts: perLine.map(fromCents), lineDiscount: fromCents(lineCents), deliveryDiscount: fromCents(delivery),
+      lineAmounts: d.perLine.map(fromCents), lineDiscount: fromCents(lineCents), deliveryDiscount: fromCents(d.delivery),
     });
     return true;
   };
+  const apply = (rule: PromotionRule): boolean => commit(rule, discountFor(rule, lines, remaining, deliveryLeft, available));
 
-  for (const rule of ordered) {
-    if (rule.code !== null) continue;
-    if (ruleUnavailability(rule, ctx) !== null || !meetsMinimum(rule)) continue;
-    apply(rule);
+  const automatic = ordered.filter((r) => r.code === null && ruleUnavailability(r, ctx) === null && meetsMinimum(r));
+
+  // Step 2 — automatic buy X get Y, BEST FOR THE CUSTOMER FIRST: each round
+  // applies the offer that would take the most off right now (ties: lower
+  // id), then the rest are judged again on the units it left.
+  let pending = automatic.filter((r) => r.type === "buy_x_get_y");
+  while (pending.length > 0) {
+    let best: { rule: PromotionRule; d: RuleDiscount; cents: number } | null = null;
+    for (const rule of pending) {
+      const d = discountFor(rule, lines, remaining, deliveryLeft, available);
+      const cents = sumCents(d.perLine);
+      if (best === null || cents > best.cents) best = { rule, d, cents };
+    }
+    if (best === null || best.cents === 0) break;
+    commit(best.rule, best.d);
+    const chosen = best.rule;
+    pending = pending.filter((r) => r !== chosen);
+  }
+
+  // Steps 3–5, in type then id order.
+  for (const rule of automatic) {
+    if (rule.type !== "buy_x_get_y") apply(rule);
   }
 
   let coupon: CouponOutcome | null = null;
