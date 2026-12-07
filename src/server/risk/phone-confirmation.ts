@@ -173,6 +173,9 @@ export async function sendPhoneCode(gate: PhoneCodeGate): Promise<never> {
     });
   } catch (e) {
     console.error("checkout phone code send failed", { tenantId, error: e });
+    // The code never left (review fix): delete it, so the next submit sends
+    // one instead of saying one is on its way. The limits still count it.
+    await withTenant(tenantId, (tx) => tx.delete(checkoutPhoneCodes).where(eq(checkoutPhoneCodes.id, issued.id)));
     throw new PhoneCodeSendFailedError();
   }
   throw new PhoneConfirmationRequiredError(mask(key));

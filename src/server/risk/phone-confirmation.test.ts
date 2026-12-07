@@ -206,3 +206,14 @@ describe("a code is sent only for an order that would otherwise be placed (revie
     expect(fake.sent).toHaveLength(0);
   });
 });
+
+describe("a failed send (review fix)", () => {
+  it("leaves no code behind, so the next submit sends one instead of claiming one was sent", async () => {
+    const { t, fake, web } = await confirmingStore("pc-failed-row");
+    vi.spyOn(checkoutCodeSender, "resolve").mockResolvedValueOnce({ channel: "whatsapp", send: async () => { throw new Error("meta down"); } });
+    await expect(web()).rejects.toBeInstanceOf(PhoneCodeSendFailedError);
+    expect(await withTenant(t.id, (tx) => tx.select().from(checkoutPhoneCodes))).toHaveLength(0);
+    await expect(web()).rejects.toBeInstanceOf(PhoneConfirmationRequiredError);
+    expect(fake.sent).toHaveLength(1);
+  });
+});
