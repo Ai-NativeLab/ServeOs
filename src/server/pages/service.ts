@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { getPageEntitlements, FeatureNotAvailableError } from "@/server/entitlements";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
@@ -150,29 +150,33 @@ export async function getPageForEditor(tenantId: string, id: string): Promise<Pa
 
 /**
  * Creates a page row unless one exists for the slug; returns its id. The
- * draft stays unsaved (the editor starts from the default document) unless
- * one is given — a custom page's titles.
+ * draft stays unsaved: the editor starts from the default document.
  */
-async function ensurePage(tenantId: string, kind: PageKind, slug: string, audit?: AuditActorInput, draft?: PageDocument): Promise<string> {
+async function ensurePage(tenantId: string, kind: PageKind, slug: string, audit?: AuditActorInput): Promise<string> {
   return withTenant(tenantId, async (tx) => {
     const [existing] = await tx.select({ id: storefrontPages.id }).from(storefrontPages)
       .where(eq(storefrontPages.slug, slug)).limit(1);
     if (existing) return existing.id;
-    const [row] = await tx.insert(storefrontPages)
+    return insertPage(tx, tenantId, kind, slug, audit);
+  });
+}
+
+/** Inserts the row (unless a concurrent request just did) and records `page.created`, in the caller's transaction. */
+async function insertPage(tx: Tx, tenantId: string, kind: PageKind, slug: string, audit?: AuditActorInput, draft?: PageDocument): Promise<string> {
+  const [row] = await tx.insert(storefrontPages)
       .values({ tenantId, kind, slug, draft: draft ?? null })
       .onConflictDoNothing()
       .returning({ id: storefrontPages.id });
-    if (!row) {
-      // A concurrent request created it first.
-      const [again] = await tx.select({ id: storefrontPages.id }).from(storefrontPages).where(eq(storefrontPages.slug, slug)).limit(1);
-      return again.id;
-    }
-    await recordAuditEvent(auditCtx(tenantId, audit), {
-      action: "page.created", entityType: "page", entityId: row.id,
-      summary: `Page created (${slug})`, metadata: { kind, slug, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
-    }, tx);
-    return row.id;
-  });
+  if (!row) {
+    // A concurrent request created it first.
+    const [again] = await tx.select({ id: storefrontPages.id }).from(storefrontPages).where(eq(storefrontPages.slug, slug)).limit(1);
+    return again.id;
+  }
+  await recordAuditEvent(auditCtx(tenantId, audit), {
+    action: "page.created", entityType: "page", entityId: row.id,
+    summary: `Page created (${slug})`, metadata: { kind, slug, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+  }, tx);
+  return row.id;
 }
 
 /** The home page's row, created on first open; its editor starts from today's layout. */
@@ -193,13 +197,16 @@ export async function createCustomPage(tenantId: string, input: CustomPageInput,
   const slug = typeof input.slug === "string" ? input.slug.trim() : "";
   if (!isValidCustomSlug(slug)) throw new InvalidPageSlugError(slug);
   const draft = validate(tenantId, "custom", { ...defaultDocument("custom"), titleEn: input.titleEn, titleAr: input.titleAr });
-  const taken = await withTenant(tenantId, (tx) =>
-    tx.select({ id: storefrontPages.id }).from(storefrontPages).where(eq(storefrontPages.slug, slug)).limit(1));
-  if (taken.length > 0) throw new PageSlugTakenError(slug);
-  const [{ n }] = await withTenant(tenantId, (tx) =>
-    tx.select({ n: count() }).from(storefrontPages).where(eq(storefrontPages.kind, "custom")));
-  if (n >= entitlements.maxCustomPages) throw new CustomPageLimitError(entitlements.maxCustomPages);
-  return ensurePage(tenantId, "custom", slug, audit, draft);
+  return withTenant(tenantId, async (tx) => {
+    // One create at a time per store, so the count below cannot go stale
+    // before the insert: two creates racing at 19 end at 20, not 21.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`storefront_custom_pages:${tenantId}`}, 0))`);
+    const taken = await tx.select({ id: storefrontPages.id }).from(storefrontPages).where(eq(storefrontPages.slug, slug)).limit(1);
+    if (taken.length > 0) throw new PageSlugTakenError(slug);
+    const [{ n }] = await tx.select({ n: count() }).from(storefrontPages).where(eq(storefrontPages.kind, "custom"));
+    if (n >= entitlements.maxCustomPages) throw new CustomPageLimitError(entitlements.maxCustomPages);
+    return insertPage(tx, tenantId, "custom", slug, audit, draft);
+  });
 }
 
 /** Saves the editor's document as the draft. Not visible to shoppers until published. */

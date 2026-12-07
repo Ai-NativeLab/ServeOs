@@ -106,6 +106,14 @@ describe("home page", () => {
     await savePageDraft(tenantId, id, hero(`https://abc.supabase.co/storage/v1/object/public/media/${tenantId}/section/a.jpg`), audit);
   });
 
+  it("without storage configured, refuses every image URL rather than accepting any https address", async () => {
+    vi.stubEnv("SUPABASE_URL", "");
+    const { tenantId, audit } = await setup();
+    const id = await ensureHomePage(tenantId, audit);
+    const hero = { ...defaultDocument("home"), sections: [{ id: "hero01", type: "hero", hidden: false, settings: { headingEn: "Hi", imageUrl: "https://evil.example/a.jpg" } }, ...defaultDocument("home").sections] };
+    await expect(savePageDraft(tenantId, id, hero, audit)).rejects.toBeInstanceOf(InvalidPageError);
+  });
+
   it("discard returns the draft to the published document", async () => {
     const { tenantId, audit } = await setup();
     const id = await ensureHomePage(tenantId, audit);
@@ -269,6 +277,21 @@ describe("plan gating (via entitlements)", () => {
     await withTenant(tenantId, (tx) => tx.insert(storefrontPages).values(
       Array.from({ length: 20 }, (_, i) => ({ tenantId, kind: "custom", slug: `page-${i}` }))));
     await expect(createCustomPage(tenantId, { slug: "one-more", titleEn: "X", titleAr: "" }, audit)).rejects.toBeInstanceOf(CustomPageLimitError);
+  });
+
+  it("two creates racing at one below the limit end at the limit, not over it", async () => {
+    const { tenantId, audit } = await setup();
+    await withTenant(tenantId, (tx) => tx.insert(storefrontPages).values(
+      Array.from({ length: 19 }, (_, i) => ({ tenantId, kind: "custom", slug: `page-${i}` }))));
+    const results = await Promise.allSettled([
+      createCustomPage(tenantId, { slug: "race-a", titleEn: "A", titleAr: "" }, audit),
+      createCustomPage(tenantId, { slug: "race-b", titleEn: "B", titleAr: "" }, audit),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const refused = results.find((r) => r.status === "rejected");
+    expect(refused?.status === "rejected" && refused.reason).toBeInstanceOf(CustomPageLimitError);
+    const custom = await withTenant(tenantId, (tx) => tx.select().from(storefrontPages).where(eq(storefrontPages.kind, "custom")));
+    expect(custom).toHaveLength(20);
   });
 
   it("after a downgrade a published custom page keeps rendering, but cannot be edited or republished; it can be taken down", async () => {

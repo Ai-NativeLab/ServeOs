@@ -47,7 +47,15 @@ describe("home page with a published section layout", () => {
   it("escapes merchant text and builds the video embed itself", () => {
     expect(html).toContain("Until &lt;b&gt;11&lt;/b&gt;");
     expect(html).toContain('src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"');
-    expect(html).toMatch(/<iframe[^>]*sandbox="allow-scripts allow-same-origin allow-presentation"/);
+    expect(html).toMatch(/<iframe[^>]*sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"/);
+  });
+
+  it("the video's own links (the title, 'Watch on YouTube') open in a normal new tab", () => {
+    const sandbox = /<iframe[^>]*sandbox="([^"]*)"/.exec(html)?.[1].split(" ") ?? [];
+    expect(sandbox).toEqual(expect.arrayContaining(["allow-popups", "allow-popups-to-escape-sandbox"]));
+    // Still no top navigation or forms from inside the player.
+    expect(sandbox).not.toContain("allow-top-navigation");
+    expect(sandbox).not.toContain("allow-forms");
   });
 
   it("shows the banners only where the banners section is", () => {
@@ -115,17 +123,17 @@ describe("StorefrontSections", () => {
 
   it("the hero links only where the merchant's validated link points, in the reader's language", () => {
     const html = render(React.createElement(StorefrontSections, { doc: doc([
-      { id: "hero01", type: "hero", hidden: false, settings: { headingEn: "Fresh", headingAr: "طازج", subheadingEn: "", subheadingAr: "", imageUrl: "https://cdn.example/h.jpg", ctaLabelEn: "Order", ctaLabelAr: "اطلب", ctaHref: "/p/about" } },
+      { id: "hero01", type: "hero", hidden: false, settings: { headingEn: "Fresh", headingAr: "طازج", subheadingEn: "", subheadingAr: "", imageUrl: "https://cdn.example/h.jpg", ctaLabelEn: "Order", ctaLabelAr: "اطلب", ctaHref: "/pages/about" } },
     ]), data: { ...data, locale: "ar" } }));
     expect(html).toContain("طازج");
-    expect(html).toContain('href="/p/about"');
+    expect(html).toContain('href="/pages/about"');
     expect(html).toContain("اطلب");
   });
 });
 
 describe("footer pages on the home page", () => {
   it("the shell passes published pages to the footer", () => {
-    const html = render(React.createElement(RestaurantStorefront, { ...GOLDEN_PROPS, locale: "en", footerPages: [{ href: "/p/returns", label: "Returns policy" }] }));
-    expect(html).toContain('href="/p/returns"');
+    const html = render(React.createElement(RestaurantStorefront, { ...GOLDEN_PROPS, locale: "en", footerPages: [{ href: "/pages/returns", label: "Returns policy" }] }));
+    expect(html).toContain('href="/pages/returns"');
   });
 });

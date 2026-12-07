@@ -228,7 +228,9 @@ function renderSection(
               className="h-full w-full"
               loading="lazy"
               referrerPolicy="strict-origin-when-cross-origin"
-              sandbox="allow-scripts allow-same-origin allow-presentation"
+              // allow-popups(-to-escape-sandbox): the player's own "Watch on
+              // YouTube / Vimeo" link opens a normal tab instead of doing nothing.
+              sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
               allow="encrypted-media; picture-in-picture; fullscreen"
               allowFullScreen
             />

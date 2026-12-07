@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   parsePageDocument, parseVideoUrl, videoEmbedSrc, isSafeLink, isAllowedImageUrl, isAllowedMapUrl,
-  storedPageDocument, sectionChanges, defaultDocument, SECTION_TYPES, type PageDocument,
+  storedPageDocument, sectionChanges, defaultDocument, withAllowedImages, SECTION_TYPES, type PageDocument,
 } from "./sections";
 
 const MEDIA = "https://abc.supabase.co/storage/v1/object/public/media/11111111-1111-4111-8111-111111111111/";
@@ -131,6 +131,24 @@ describe("storedPageDocument", () => {
   });
 });
 
+describe("withAllowedImages (render-time re-check)", () => {
+  const stored = (imageUrl: string): PageDocument => storedPageDocument(doc([
+    { id: "hero01", type: "hero", hidden: false, settings: { headingEn: "Hi", imageUrl } },
+    { id: "text01", type: "text_image", hidden: false, settings: { bodyEn: "Body", imageUrl } },
+  ], titled), "policy")!;
+
+  it("a stored document keeps its images until they are checked for rendering", () => {
+    expect(stored("https://evil.example/a.jpg").sections.map((s) => (s.settings as { imageUrl: string }).imageUrl))
+      .toEqual(["https://evil.example/a.jpg", "https://evil.example/a.jpg"]);
+  });
+  it("blanks images outside this store's folder, or every image without storage; keeps its own", () => {
+    const images = (d: PageDocument) => d.sections.map((s) => (s.settings as { imageUrl: string }).imageUrl);
+    expect(images(withAllowedImages(stored("https://evil.example/a.jpg"), MEDIA))).toEqual(["", ""]);
+    expect(images(withAllowedImages(stored(`${MEDIA}section/a.jpg`), null))).toEqual(["", ""]);
+    expect(images(withAllowedImages(stored(`${MEDIA}section/a.jpg`), MEDIA))).toEqual([`${MEDIA}section/a.jpg`, `${MEDIA}section/a.jpg`]);
+  });
+});
+
 describe("defaultDocument", () => {
   it("the home page starts as today's storefront: the banners, then the catalog", () => {
     expect(defaultDocument("home").sections.map((s) => s.type)).toEqual(["banners", "catalog"]);
@@ -169,8 +187,9 @@ describe("link and url checks", () => {
     expect(isSafeLink("/\\evil.example")).toBe(false);
     expect(isSafeLink("https://user:pw@x.example")).toBe(false);
   });
-  it("isAllowedImageUrl falls back to any https url without storage configured", () => {
-    expect(isAllowedImageUrl("https://cdn.example/a.jpg", null)).toBe(true);
+  it("isAllowedImageUrl refuses every image without storage configured, and allows only this store's folder with it", () => {
+    expect(isAllowedImageUrl("https://cdn.example/a.jpg", null)).toBe(false);
+    expect(isAllowedImageUrl(`${MEDIA}section/a.jpg`, null)).toBe(false);
     expect(isAllowedImageUrl("http://cdn.example/a.jpg", null)).toBe(false);
     expect(isAllowedImageUrl(`${MEDIA}section/a.jpg`, MEDIA)).toBe(true);
     expect(isAllowedImageUrl(`${MEDIA}../../x.jpg`, MEDIA)).toBe(false);

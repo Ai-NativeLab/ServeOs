@@ -34,8 +34,13 @@ export function storePagePath(slug: string): string {
 export const MAX_SECTIONS = 30;
 export const LIMITS = { heading: 120, subheading: 240, label: 40, body: 2000, question: 200, answer: 1000, title: 80 } as const;
 
-/** What validation needs beyond the input: which page, and where this store's uploads live. */
+/**
+ * What validation needs beyond the input: which page, and where this store's
+ * uploads live (null = storage is not configured, so no image is accepted).
+ */
 export type ValidationContext = { kind: PageKind; mediaBase: string | null };
+/** Re-reading a stored document checks image URLs' shape only; rendering re-checks them (`withAllowedImages`). */
+type ParseContext = ValidationContext & { storedImages?: true };
 
 const MARKUP = /<[a-zA-Z/!?]/;
 // Control characters except tab and newline.
@@ -78,15 +83,15 @@ export function isSafeLink(href: string): boolean {
 }
 
 /**
- * An image a merchant may show: https only; and when storage is configured,
- * only from this store's own folder of the public media bucket — i.e. an
- * image that came through /api/media-upload.
+ * An image a merchant may show: https, from this store's own folder of the
+ * public media bucket — i.e. an image that came through /api/media-upload.
+ * Without storage configured there is no such folder, so nothing is allowed.
  */
 export function isAllowedImageUrl(url: string, mediaBase: string | null): boolean {
   if (url.length > 2048) return false;
   const u = parseUrl(url);
   if (!isPlainHttps(u)) return false;
-  if (!mediaBase) return true;
+  if (!mediaBase) return false;
   const base = parseUrl(mediaBase);
   if (!base) return false;
   // Compare the normalised URL, so "../" cannot climb out of the folder.
@@ -154,9 +159,9 @@ export function videoEmbedSrc(v: VideoRef): string {
     : `https://player.vimeo.com/video/${v.id}?dnt=1`;
 }
 
-function settingsSchemas(ctx: ValidationContext) {
-  const image = z.string().default("").refine(
-    (v) => v === "" || isAllowedImageUrl(v, ctx.mediaBase),
+function settingsSchemas(ctx: ParseContext) {
+  const image = z.string().max(2048).default("").refine(
+    (v) => v === "" || (ctx.storedImages ? isPlainHttps(parseUrl(v)) : isAllowedImageUrl(v, ctx.mediaBase)),
     "Upload the image from your dashboard (https only)",
   );
   const heading = { headingEn: text(LIMITS.heading), headingAr: text(LIMITS.heading) };
@@ -231,6 +236,10 @@ function isSectionType(v: unknown): v is SectionType {
 
 /** Validates an untrusted page document. Errors are keyed by path ("sections.2.settings.bodyEn"). */
 export function parsePageDocument(input: unknown, ctx: ValidationContext): ParseResult<PageDocument> {
+  return parse(input, ctx);
+}
+
+function parse(input: unknown, ctx: ParseContext): ParseResult<PageDocument> {
   const errors: Record<string, string> = {};
   const obj = (typeof input === "object" && input !== null ? input : {}) as Record<string, unknown>;
   const titleSchema = text(LIMITS.title);
@@ -287,13 +296,31 @@ export function parsePageDocument(input: unknown, ctx: ValidationContext): Parse
 
 /**
  * A stored document, re-validated on read. Anything that no longer parses is
- * ignored (null) rather than rendered. The media folder is not re-checked —
- * it was checked when the document was saved.
+ * ignored (null) rather than rendered. Image URLs are checked for shape only
+ * here: whatever renders a stored document for shoppers passes it through
+ * `withAllowedImages` with the store's media folder first.
  */
 export function storedPageDocument(json: unknown, kind: PageKind): PageDocument | null {
   if (!json || typeof json !== "object" || (json as { v?: unknown }).v !== 1) return null;
-  const r = parsePageDocument(json, { kind, mediaBase: null });
+  const r = parse(json, { kind, mediaBase: null, storedImages: true });
   return r.ok ? r.value : null;
+}
+
+/**
+ * The render-time re-check of a stored document's images: any image not in
+ * this store's media folder now (another store's, a typed-in address, or any
+ * image at all when storage is not configured) is dropped, the rest of the
+ * section still renders.
+ */
+export function withAllowedImages(doc: PageDocument, mediaBase: string | null): PageDocument {
+  return {
+    ...doc,
+    sections: doc.sections.map((s) => {
+      if (s.type !== "hero" && s.type !== "text_image") return s;
+      const url = s.settings.imageUrl;
+      return url && !isAllowedImageUrl(url, mediaBase) ? ({ ...s, settings: { ...s.settings, imageUrl: "" } } as Section) : s;
+    }),
+  };
 }
 
 /** A fresh section id (lower-case alphanumerics, as the parser requires). */
