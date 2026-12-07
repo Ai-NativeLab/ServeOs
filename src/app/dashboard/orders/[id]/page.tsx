@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeft, Bike, Clock, Pencil, Printer, ShoppingBag, StickyNote } from "lucide-react";
+import { ArrowLeft, Bike, Clock, MessageCircle, Pencil, Printer, ShoppingBag, StickyNote } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
@@ -26,6 +26,7 @@ import { listOrderNotes } from "@/server/ordering/notes";
 import { listAssignableStaff } from "@/server/ordering/assignment";
 import { getOrderEditability, listOrderEdits } from "@/server/ordering/edit";
 import { describeOrderEdit } from "@/server/ordering/edit-summary";
+import { customerOrderWhatsappLink } from "@/lib/whatsapp";
 import { Button } from "@/components/ui/button";
 import { assignOrderAction } from "./actions";
 import { OrderNotes } from "./OrderNotes";
@@ -49,6 +50,11 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const timezone = tenant?.timezone ?? "Africa/Cairo";
   const notes = await listOrderNotes(tenantId, id);
   const staff = await listAssignableStaff(tenantId);
+  // G7: click-to-chat with the customer, prefilled with the order. Null for a
+  // walk-in sale or a number that cannot be messaged — then no link is shown.
+  const whatsappHref = customerOrderWhatsappLink(order, {
+    name: tenant?.name ?? "", country: tenant?.country, defaultLocale: tenant?.defaultLocale,
+  });
   // G7: the Edit entry point is offered only to a role that may edit AND only
   // while something on this order is still editable — the edit page and the
   // service enforce both again.
@@ -142,7 +148,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <h2 className="eyebrow text-primary mb-3">Customer</h2>
           <div className="text-sm space-y-1.5">
             <div className="font-medium text-ink">{order.customerName}</div>
-            <div className="font-mono">{order.customerPhone}</div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-mono">{order.customerPhone}</span>
+              {whatsappHref && (
+                <a
+                  href={whatsappHref} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                >
+                  <MessageCircle className="size-4" strokeWidth={1.5} /> Message on WhatsApp
+                </a>
+              )}
+            </div>
             <div className="flex items-center gap-1.5 text-muted-foreground">
               {order.fulfillmentType === "delivery"
                 ? <><Bike className="size-4" strokeWidth={1.5} />Delivery — {order.deliveryAreaNameSnapshot ?? ""}{order.deliveryAddressText ? `, ${order.deliveryAddressText}` : ""}</>

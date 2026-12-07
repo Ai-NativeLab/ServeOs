@@ -2,12 +2,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bike, FileText, Package, ShoppingBag, StickyNote } from "lucide-react";
+import { Bike, FileText, MessageCircle, Package, ShoppingBag, StickyNote } from "lucide-react";
 import type { OrderListRow } from "@/server/ordering/search";
 import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents, RELAXED_POLL_MS } from "@/lib/realtime-client";
 import { cn } from "@/lib/utils";
 import { formatDayTime } from "@/lib/datetime";
+import { customerOrderWhatsappLink } from "@/lib/whatsapp";
 import { StatusBadge } from "@/components/dashboard/StatusBadge";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import {
@@ -54,6 +55,20 @@ function RowAction({ href, label, external, children }: {
   );
 }
 
+/** Opens a WhatsApp chat with the customer, prefilled with the order. Renders
+ *  nothing for a walk-in sale or a number that cannot be messaged. */
+function WhatsappAction({ row, store }: { row: OrderListRow; store: { name: string; country: string; defaultLocale: string } }) {
+  const href = customerOrderWhatsappLink(row, store);
+  if (!href) return null;
+  return (
+    <span className="flex items-center">
+      <RowAction href={href} external label={`Message the customer on WhatsApp about order ${row.orderNumber}`}>
+        <MessageCircle className="size-4" strokeWidth={1.5} />
+      </RowAction>
+    </span>
+  );
+}
+
 const CHANNEL_LABEL: Record<string, string> = { web: "Web", pos: "POS", whatsapp: "WhatsApp" };
 
 /** A web order, a status change, or a till's queue landing after an outage —
@@ -82,9 +97,11 @@ const COALESCE_MS = 300;
  * event, and on a poll that relaxes while realtime is joined. The re-render
  * goes through the same session, permission check and RLS as the first one.
  */
-export function OrdersTable({ rows, timezone, filtered, realtime }: {
+export function OrdersTable({ rows, timezone, filtered, realtime, store }: {
   rows: OrderListRow[];
   timezone: string;
+  /** Who the WhatsApp message is from, and how to read a local phone number. */
+  store: { name: string; country: string; defaultLocale: string };
   /** Whether any search term or filter is applied — picks the empty-state copy. */
   filtered: boolean;
   realtime: TenantRealtimeConfig | null;
@@ -170,6 +187,7 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
               </div>
               <ScheduledChip iso={r.scheduledFor} timezone={timezone} />
             </Link>
+            <WhatsappAction row={r} store={store} />
           </li>
         ))}
       </ul>
@@ -238,6 +256,7 @@ export function OrdersTable({ rows, timezone, filtered, realtime }: {
                 {/* Row actions: done from the list, without opening the order. */}
                 <TableCell onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1">
+                    <WhatsappAction row={r} store={store} />
                     <RowAction href={`/dashboard/orders/${r.id}/print/invoice`} label={`Print invoice for order ${r.orderNumber}`}>
                       <FileText className="size-4" strokeWidth={1.5} />
                     </RowAction>

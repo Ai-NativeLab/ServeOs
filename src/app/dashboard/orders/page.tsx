@@ -111,6 +111,7 @@ export default async function OrdersPage({
           rows={page.rows}
           timezone={timezone}
           filtered={filtered}
+          store={{ name: tenant?.name ?? "", country: tenant?.country ?? "EG", defaultLocale: tenant?.defaultLocale ?? "ar" }}
           // Minted here, from the session that already proved this tenant — the
           // browser never names the tenant it wants to listen to.
           realtime={tenantRealtimeConfig(tenantId)}
