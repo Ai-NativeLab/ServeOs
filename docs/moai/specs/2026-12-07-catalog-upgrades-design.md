@@ -125,10 +125,13 @@ approved review shows on the product.
 - **Formula injection:** any exported cell beginning with `=`, `+`, `-`, `@`,
   tab or carriage return is prefixed with `'`. Import strips that one guard
   character back off, so an export round-trips.
-- **Import** (`/dashboard/menu/import`): upload a CSV (max **1 MB**, max
-  **2,000 data rows**). Header must contain `sku`, `name_en`, `name_ar`,
+- **Import** (`/dashboard/menu/import`): upload a CSV (max **900 KB** — under Next's 1 MB
+  server-action body limit the file travels through — and max **2,000 data
+  rows**). Header must contain `sku`, `name_en`, `name_ar`,
   `price`, `category_en`; unknown columns are an error. Arabic-Indic digits are
   accepted in numbers.
+- Blank cells on an update leave the stored value unchanged (an empty
+  description column never wipes a description). On a create they are empty.
 - Rows are matched **by product SKU** among non-archived products: found →
   update, not found → create. SKU is required on every row. A SKU that
   matches an archived product, or two live products, is a row error.

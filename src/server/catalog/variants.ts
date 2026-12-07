@@ -5,7 +5,7 @@
 // those columns are dropped once inStock reads on-hand from the ledger
 // (spec Migration §5 / follow-up). New code must go through the inventory service.
 import { and, asc, desc, eq, isNull } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { getTenantById } from "@/server/tenancy";
 import { requireCapability, type VerticalId } from "@/server/verticals";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
@@ -87,17 +87,7 @@ export async function deleteVariant(tenantId: string, variantId: string, audit?:
 export async function setVariantStock(tenantId: string, variantId: string, qty: number | null, audit?: AuditActorInput): Promise<void> {
   await requireTenantCapability(tenantId, "inventory");
   await withTenant(tenantId, async (tx) => {
-    const [before] = await tx.select({ stockQuantity: productVariants.stockQuantity, productId: productVariants.productId })
-      .from(productVariants).where(eq(productVariants.id, variantId)).limit(1);
-    await tx.update(productVariants).set({ stockQuantity: qty }).where(eq(productVariants.id, variantId));
-    if (before?.productId) {
-      await reconcileLinkedOnHand(tx, tenantId, before.productId, variantId, qty, audit);
-    }
-    await recordAuditEvent(auditCtx(tenantId, audit), {
-      action: "catalog.stock.set", entityType: "product_variant", entityId: variantId,
-      summary: `Variant stock ${before?.stockQuantity ?? "∅"} → ${qty ?? "∅"}`,
-      metadata: auditMeta(audit, { before: before?.stockQuantity ?? null, after: qty }), actorType: audit?.actorType,
-    }, tx);
+    await applyVariantStockOnTx(tx, tenantId, variantId, qty, audit);
     // Stock crossing to/from zero flips inStock on the published menu — a
     // catalog-visible change with no row's updated_at to show for it.
     await bumpCatalogVersion(tenantId, tx);
@@ -107,16 +97,40 @@ export async function setVariantStock(tenantId: string, variantId: string, qty: 
 export async function setProductStock(tenantId: string, productId: string, qty: number | null, audit?: AuditActorInput): Promise<void> {
   await requireTenantCapability(tenantId, "inventory");
   await withTenant(tenantId, async (tx) => {
-    const [before] = await tx.select({ stockQuantity: products.stockQuantity }).from(products).where(eq(products.id, productId)).limit(1);
-    await tx.update(products).set({ stockQuantity: qty, trackStock: qty !== null }).where(eq(products.id, productId));
-    await reconcileLinkedOnHand(tx, tenantId, productId, null, qty, audit);
-    await recordAuditEvent(auditCtx(tenantId, audit), {
-      action: "catalog.stock.set", entityType: "product", entityId: productId,
-      summary: `Product stock ${before?.stockQuantity ?? "∅"} → ${qty ?? "∅"}`,
-      metadata: auditMeta(audit, { before: before?.stockQuantity ?? null, after: qty }), actorType: audit?.actorType,
-    }, tx);
+    await applyProductStockOnTx(tx, tenantId, productId, qty, audit);
     await bumpCatalogVersion(tenantId, tx);
   });
+}
+
+/**
+ * The body of setVariantStock on a caller's transaction (G9: the spreadsheet
+ * import applies many of these atomically). The caller checks the
+ * `inventory` capability and bumps the catalog version once.
+ */
+export async function applyVariantStockOnTx(tx: Tx, tenantId: string, variantId: string, qty: number | null, audit?: AuditActorInput): Promise<void> {
+  const [before] = await tx.select({ stockQuantity: productVariants.stockQuantity, productId: productVariants.productId })
+    .from(productVariants).where(eq(productVariants.id, variantId)).limit(1);
+  await tx.update(productVariants).set({ stockQuantity: qty }).where(eq(productVariants.id, variantId));
+  if (before?.productId) {
+    await reconcileLinkedOnHand(tx, tenantId, before.productId, variantId, qty, audit);
+  }
+  await recordAuditEvent(auditCtx(tenantId, audit), {
+    action: "catalog.stock.set", entityType: "product_variant", entityId: variantId,
+    summary: `Variant stock ${before?.stockQuantity ?? "∅"} → ${qty ?? "∅"}`,
+    metadata: auditMeta(audit, { before: before?.stockQuantity ?? null, after: qty }), actorType: audit?.actorType,
+  }, tx);
+}
+
+/** The body of setProductStock on a caller's transaction — see applyVariantStockOnTx. */
+export async function applyProductStockOnTx(tx: Tx, tenantId: string, productId: string, qty: number | null, audit?: AuditActorInput): Promise<void> {
+  const [before] = await tx.select({ stockQuantity: products.stockQuantity }).from(products).where(eq(products.id, productId)).limit(1);
+  await tx.update(products).set({ stockQuantity: qty, trackStock: qty !== null }).where(eq(products.id, productId));
+  await reconcileLinkedOnHand(tx, tenantId, productId, null, qty, audit);
+  await recordAuditEvent(auditCtx(tenantId, audit), {
+    action: "catalog.stock.set", entityType: "product", entityId: productId,
+    summary: `Product stock ${before?.stockQuantity ?? "∅"} → ${qty ?? "∅"}`,
+    metadata: auditMeta(audit, { before: before?.stockQuantity ?? null, after: qty }), actorType: audit?.actorType,
+  }, tx);
 }
 
 /**
@@ -129,7 +143,7 @@ export async function setProductStock(tenantId: string, productId: string, qty: 
  * nothing to reconcile and the integer stands alone.
  */
 async function reconcileLinkedOnHand(
-  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+  tx: Tx,
   tenantId: string, productId: string, variantId: string | null,
   qty: number | null, audit?: AuditActorInput,
 ): Promise<void> {

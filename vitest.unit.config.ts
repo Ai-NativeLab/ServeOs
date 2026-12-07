@@ -26,6 +26,7 @@ export default defineConfig({
       "src/app/register/**/*.test.ts",
       "src/app/_components/**/*.test.ts",
       "src/lib/price-change.test.ts",
+      "src/server/catalog/csv.test.ts",
     ],
     env: { NODE_ENV: "test" },
   },
