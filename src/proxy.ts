@@ -3,6 +3,7 @@ import { classifyHost } from "./middleware-routing";
 import { declaresLocaleInQuery, marketingLocaleAction, queryLocale } from "./marketing-locale";
 import { FALLBACK_LOCALE, STOREFRONT_LOCALE_COOKIE, isLocale, type Locale } from "./lib/i18n";
 import { getTenantDefaultLocale } from "./server/tenancy/default-locale";
+import { CHECKOUT_COOKIE, CHECKOUT_COOKIE_MAX_AGE_S, newCheckoutCookieValue } from "./server/missed-orders/checkout-token";
 
 /** How long the proxy waits for a store's default locale before guessing. */
 export const LOCALE_LOOKUP_TIMEOUT_MS = 300;
@@ -117,7 +118,23 @@ export async function proxy(req: NextRequest) {
     }
   }
 
+  // The checkout cookie (G6, #236 review fix): the checkout token is bound to
+  // it, so a token copied to another client is worth nothing there. Set with
+  // the checkout page — and written into this request too, because the page
+  // that signs the token renders in this same request.
+  let checkoutCookie: string | null = null;
+  if (req.nextUrl.pathname === "/checkout" && !req.cookies.get(CHECKOUT_COOKIE)?.value) {
+    checkoutCookie = newCheckoutCookieValue();
+    const sent = requestHeaders.get("cookie");
+    requestHeaders.set("cookie", `${sent ? `${sent}; ` : ""}${CHECKOUT_COOKIE}=${checkoutCookie}`);
+  }
+
   const res = NextResponse.next({ request: { headers: requestHeaders } });
+  if (checkoutCookie) {
+    res.cookies.set(CHECKOUT_COOKIE, checkoutCookie, {
+      path: "/", maxAge: CHECKOUT_COOKIE_MAX_AGE_S, sameSite: "lax", secure: isHttps(req), httpOnly: true,
+    });
+  }
   if (rememberLocale) {
     res.cookies.set(STOREFRONT_LOCALE_COOKIE, rememberLocale, {
       path: "/",

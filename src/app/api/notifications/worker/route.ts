@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { purgeCheckoutPhoneCodes } from "@/server/risk/phone-confirmation";
 import { activeEmailProvider } from "@/server/email";
 import { drainOutbox } from "@/server/notifications/worker";
 import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
@@ -63,6 +64,8 @@ export async function GET(req: NextRequest) {
       purged: (await purgeMissedOrders()).deleted,
       // The cross-store limit ledger only ever looks back a day.
       platformRateEventsPurged: await purgePlatformRateEvents(),
+      // Order protection (G6, #236): checkout phone codes live a day.
+      checkoutPhoneCodesPurged: await purgeCheckoutPhoneCodes(),
     };
   } catch (error) {
     console.error("missed order follow-ups failed", error);

@@ -17,7 +17,8 @@ export type CheckoutSubmitOutcome =
   | {
       kind: "response";
       ok: boolean;
-      data: { error?: string; code?: string; statusToken?: string; orderNumber?: number };
+      /** `sentTo`: the masked number a phone code went to (G6, `phone_confirmation_required`). */
+      data: { error?: string; code?: string; statusToken?: string; orderNumber?: number; sentTo?: string };
       /** The prescription this order claimed (fresh upload or earlier one), or null. */
       prescriptionId: string | null;
       /** The receipt upload this order named (fresh upload or earlier one), or null. */

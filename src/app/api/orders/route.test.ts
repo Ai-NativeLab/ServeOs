@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from "vitest";
 import { NextRequest } from "next/server";
 
+const { CHECKOUT_COOKIE_VALUE, jar } = vi.hoisted(() => {
+  const value = "test-browser-cookie-aaaaaaaaaaaaaaaa";
+  return { CHECKOUT_COOKIE_VALUE: value, jar: { checkout: value as string | undefined } };
+});
+
 /**
  * Test-gap pins from the PR #187 review:
  *  1. `/api/orders` builds its input from an explicit allowlist — a client
@@ -48,8 +53,9 @@ vi.mock("@/server/missed-orders", () => ({
   missedOrderOnPlaced: (t: string, i: Record<string, unknown>) => onPlacedMock(t, i),
 }));
 
+// The browser's checkout cookie (G6 review fix: the checkout token is bound to it).
 vi.mock("next/headers", () => ({
-  cookies: async () => ({ get: () => undefined }),
+  cookies: async () => ({ get: (name: string) => (name === "serveos_checkout" && jar.checkout ? { value: jar.checkout } : undefined) }),
 }));
 
 import { POST } from "./route";
@@ -212,13 +218,13 @@ describe("/api/orders missed orders (G5, #228)", () => {
     const { OutOfStockError } = await import("@/server/ordering/errors");
     placeOrderMock.mockImplementationOnce(async () => { throw new OutOfStockError("Pie", "فطيرة"); });
     captureMock.mockClear();
-    const checkoutToken = issueCheckoutToken("t-1")!;
+    const checkoutToken = issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE)!;
     const res = await POST(req({ checkoutToken, sessionId: "chosen-by-client", whatsappConsent: true }));
     expect(res.status).toBe(422);
     expect(captureMock).toHaveBeenCalledTimes(1);
     expect(captureMock.mock.lastCall?.[1]).toMatchObject({
       phone: "01012345678", reason: "refused", reasonDetail: "out_of_stock", whatsappConsent: true,
-      sessionId: verifyCheckoutToken("t-1", checkoutToken)!.sessionId,
+      sessionId: verifyCheckoutToken("t-1", checkoutToken, CHECKOUT_COOKIE_VALUE)!.sessionId,
     });
   });
 
@@ -226,14 +232,14 @@ describe("/api/orders missed orders (G5, #228)", () => {
     const { OutOfStockError } = await import("@/server/ordering/errors");
     placeOrderMock.mockImplementationOnce(async () => { throw new OutOfStockError("Pie", "فطيرة"); });
     captureMock.mockClear();
-    expect((await POST(req({ sessionId: "victim", checkoutToken: issueCheckoutToken("another-store") }))).status).toBe(422);
+    expect((await POST(req({ sessionId: "victim", checkoutToken: issueCheckoutToken("another-store", CHECKOUT_COOKIE_VALUE) }))).status).toBe(422);
     expect(captureMock).not.toHaveBeenCalled();
   });
 
   it("keeps an attempt the field registry refused", async () => {
     fieldRows.current = [{ key: "phone2", labelEn: "P2", labelAr: "ه", placeholderEn: null, placeholderAr: null, required: true, active: true, position: 3 }];
     captureMock.mockClear();
-    await POST(req({ checkoutToken: issueCheckoutToken("t-1") }));
+    await POST(req({ checkoutToken: issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE) }));
     expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "validation_failed", reasonDetail: "checkout_field_required" });
     fieldRows.current = [];
   });
@@ -241,12 +247,12 @@ describe("/api/orders missed orders (G5, #228)", () => {
   it("a placed order captures nothing, and closes the shopper's missed orders on the order's transaction", async () => {
     captureMock.mockClear();
     onPlacedMock.mockClear();
-    const checkoutToken = issueCheckoutToken("t-1")!;
+    const checkoutToken = issueCheckoutToken("t-1", CHECKOUT_COOKIE_VALUE)!;
     const res = await POST(req({ checkoutToken, restoreToken: "link-token" }));
     expect(res.status).toBe(201);
     expect(captureMock).not.toHaveBeenCalled();
     expect(onPlacedMock).toHaveBeenCalledWith("t-1", {
-      phone: "01012345678", timeZone: "Africa/Cairo", sessionId: verifyCheckoutToken("t-1", checkoutToken)!.sessionId, restoreToken: "link-token",
+      phone: "01012345678", timeZone: "Africa/Cairo", sessionId: verifyCheckoutToken("t-1", checkoutToken, CHECKOUT_COOKIE_VALUE)!.sessionId, restoreToken: "link-token",
     });
     expect(typeof (placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).onPlaced).toBe("function");
   });

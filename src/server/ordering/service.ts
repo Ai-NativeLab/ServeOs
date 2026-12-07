@@ -38,6 +38,10 @@ import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
+import { assertShopperMayOrder, assertUnderDailyLimit, isProtectedShopperOrder, type StorefrontContext } from "@/server/risk/enforce";
+import { assertPhoneNotBlocked } from "@/server/risk/blocklist";
+import { PhoneCodeNeededSignal, sendPhoneCode } from "@/server/risk/phone-confirmation";
+import { getOrderProtection } from "@/server/risk/settings";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -160,6 +164,9 @@ export type PlaceOrderInput = {
    */
   expectedPromotionIds?: string[];
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
+  /** The storefront request's context for the store's order protection
+   *  (G6, #236): phone code and bot check. Set only by `/api/orders`. */
+  storefront?: StorefrontContext;
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
    * for what actually happened at its till while it was offline — the server
@@ -303,6 +310,21 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // channel as the transactional backstop.
   const channel = input.channel ?? "web";
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
+
+  // Order protection (G6, #236): the store's own rules for a shopper's order
+  // on the storefront or WhatsApp — never a POS sale, a replay, or an order
+  // the merchant's staff placed. The bot check runs here, first; the
+  // blocklist and the daily limit run on the transaction below, after the
+  // order is validated (review fix).
+  const protection = isProtectedShopperOrder(input) ? await getOrderProtection(tenantId) : null;
+  // Set when the phone still needs a WhatsApp code: the code is sent only
+  // after the whole order below has been validated (review fix).
+  const phoneGate = protection
+    ? await assertShopperMayOrder(tenantId, {
+      phone: input.customerPhone, protection, storefront: input.storefront,
+      locale: input.locale === "ar" ? "ar" : "en", now,
+    })
+    : null;
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {
@@ -635,12 +657,21 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       throw new TotalMismatchError(input.expectedTotal, totals.total);
     }
 
+    // G6 (#236): the blocklist, only now that the cart, prices, stock, area
+    // and minimum have passed — so it never answers a junk order (review fix).
+    if (protection) await assertPhoneNotBlocked(tx, input.customerPhone);
+
     // 5. Order number (per-tenant max+1). Acquire the per-tenant advisory lock
     // only now — after all validation I/O — so concurrent checkouts serialize
     // for just the read-max-then-insert window, not the whole transaction. No
     // explicit tenant filter needed: FORCE RLS scopes this MAX to the tenant
     // via app.tenant_id (set by withTenant), same as every other query here.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId})::bigint)`);
+    // G6 (#236): the per-phone daily limit, counted under that same lock so
+    // the count and this order's insert are one atomic step.
+    if (protection?.maxOrdersPerPhonePerDay) {
+      await assertUnderDailyLimit(tx, { phone: input.customerPhone, limit: protection.maxOrdersPerPhonePerDay, timeZone: tz, now });
+    }
     const [{ next }] = await tx.select({ next: sql<number>`COALESCE(MAX(${orders.orderNumber}), 0) + 1` }).from(orders);
     const orderNumber = Number(next);
     const statusToken = randomUUID();
@@ -689,6 +720,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // The shopper's payment receipt, claimed by id inside this transaction
     // (row-locked, so two orders cannot share one). Offline methods only.
     const proof = paymentMethod !== "cash" ? await findClaimableProof(tx, input.paymentProofId, now) : null;
+
+    // G6 (#236): every other check has passed — only now may the phone code
+    // be asked for. Rolls this transaction back; the code is sent below,
+    // outside it and its locks.
+    if (phoneGate) throw new PhoneCodeNeededSignal();
 
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
@@ -863,6 +899,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // the order, its items, the stock deduction, and order.placed together.
     await input.onPlaced?.(tx, placed);
     return placed;
+  }).catch(async (e: unknown) => {
+    if (phoneGate && e instanceof PhoneCodeNeededSignal) await sendPhoneCode(phoneGate);
+    throw e;
   });
 
   // Meter usage (control table, outside the tenant tx). By design (spec §2)

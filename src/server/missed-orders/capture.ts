@@ -17,7 +17,7 @@ import { isUuid } from "@/lib/uuid";
 import { cartFromCatalogue } from "./cart";
 import { claimPlatformSlot } from "./platform-ledger";
 import {
-  missedOrders, missedOrderRestoreLinks, type MissedFormValues, type MissedOrderReason, type MissedSource,
+  missedOrders, missedOrderRestoreLinks, isProtectionRefusal, type MissedFormValues, type MissedOrderReason, type MissedSource,
 } from "./schema";
 
 /** Minutes after capture the WhatsApp follow-up becomes due (spec §5). */
@@ -143,7 +143,9 @@ export async function captureMissedOrder(tenantId: string, input: CaptureMissedO
   const judged = sanitizeCapturedAnswers(await getCheckoutFieldsForCountry(tenantId, country), { answers: raw.answers, notes: raw.notes }, country);
   const formValues: MissedFormValues = { ...loose, answers: judged.answers, notes: judged.notes };
   const source = sanitizeSource(input.source);
-  const consent = input.whatsappConsent === true;
+  // A request refused as automated never records consent (G6 review fix):
+  // nobody can be signed up for a WhatsApp message by a script.
+  const consent = input.whatsappConsent === true && input.reason !== "bot_suspected";
   const delay = (await getTenantSettings(tenantId)).missedOrderFollowUpMinutes ?? DEFAULT_FOLLOW_UP_MINUTES;
 
   const timeZone = tenant?.timezone ?? "Africa/Cairo";
@@ -152,7 +154,9 @@ export async function captureMissedOrder(tenantId: string, input: CaptureMissedO
     // A shopper who ordered today is not a missed order (review fix). Under
     // the same lock the placement takes, so the two cannot interleave.
     await lockShopperPhone(tx, tenantId, key);
-    if (await orderedToday(tx, key, day, timeZone)) return { status: "skipped", reason: "ordered" };
+    // A refusal by the store's own protection rules (G6, #236) is kept even
+    // then: a per-phone limit refusal means the phone did order today.
+    if (!isProtectionRefusal(input.reason) && await orderedToday(tx, key, day, timeZone)) return { status: "skipped", reason: "ordered" };
     let branchId: string | null = null;
     if (isUuid(input.branchId)) {
       const [b] = await tx.select({ id: branches.id }).from(branches).where(eq(branches.id, input.branchId)).limit(1);
@@ -189,8 +193,12 @@ export async function captureMissedOrder(tenantId: string, input: CaptureMissedO
       ))
       .limit(1).for("update");
     if (open) {
+      // A refusal by the store's protection rules stays one (G6 review fix):
+      // a later page snapshot from the same session never relabels it into
+      // something a follow-up could be sent for.
+      const reason = isProtectionRefusal(open.reason) && !isProtectionRefusal(input.reason) ? open.reason : input.reason;
       await tx.update(missedOrders).set({
-        ...values, ...consentFields,
+        ...values, reason, ...consentFields,
         ...(consent && !open.followUpDueAt ? { followUpDueAt: new Date(now.getTime() + delay * 60_000) } : {}),
       }).where(eq(missedOrders.id, open.id));
       return { status: "updated", id: open.id };

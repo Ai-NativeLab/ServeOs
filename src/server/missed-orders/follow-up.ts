@@ -1,11 +1,11 @@
-import { and, eq, isNull, lte } from "drizzle-orm";
+import { and, eq, isNull, lte, notInArray } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { toWhatsappId } from "@/lib/phone";
-import { missedOrders, type MissedOrder } from "./schema";
+import { missedOrders, isProtectionRefusal, PROTECTION_REFUSAL_REASONS, type MissedOrder } from "./schema";
 import { createRestoreLinkToken } from "./service";
 import { claimPlatformSlot } from "./platform-ledger";
 
@@ -18,7 +18,8 @@ import { claimPlatformSlot } from "./platform-ledger";
  *
  * A sender cannot send on its own say-so (review fix): `send` takes a
  * `FollowUpPermit`, and only `grantFollowUpPermit` makes one — after checking
- * that the consent was given in the very checkout session that entered the
+ * that the store's own order protection did not refuse the attempt (G6), that
+ * the consent was given in the very checkout session that entered the
  * phone, that the sender reports no opt-out, and that the number has had no
  * follow-up from ANY store in the last 24 hours (the slot is claimed in the
  * platform ledger before the send, so a failed send still counts).
@@ -37,7 +38,8 @@ export interface FollowUpSender {
 }
 
 /** Why no permit was granted; stored as the record's `follow_up_skip_reason`. */
-export type FollowUpRefusal = "no_consent" | "consent_other_session" | "opted_out" | "whatsapp_not_connected" | "number_recently_contacted";
+export type FollowUpRefusal = "no_consent" | "consent_other_session" | "opted_out" | "whatsapp_not_connected" | "number_recently_contacted"
+  | "protection_refusal";
 
 /** At most this many follow-ups per WhatsApp number in this window, across all stores. */
 export const FOLLOW_UPS_PER_NUMBER = { windowMs: 24 * 60 * 60 * 1000, max: 1 };
@@ -50,8 +52,11 @@ export function isFollowUpPermit(value: unknown): value is FollowUpPermit {
 
 export async function grantFollowUpPermit(
   sender: FollowUpSender, tenantId: string,
-  row: Pick<MissedOrder, "id" | "whatsappConsent" | "sessionId" | "consentSessionId">, waId: string, now = new Date(),
+  row: Pick<MissedOrder, "id" | "reason" | "whatsappConsent" | "sessionId" | "consentSessionId">, waId: string, now = new Date(),
 ): Promise<{ permit: FollowUpPermit } | { refused: FollowUpRefusal }> {
+  // The store's own protection refused this attempt (G6 review fix): a
+  // blocked number, the daily limit, a failed phone code or a suspected bot.
+  if (isProtectionRefusal(row.reason)) return { refused: "protection_refusal" };
   if (!row.whatsappConsent) return { refused: "no_consent" };
   if (!row.sessionId || row.consentSessionId !== row.sessionId) return { refused: "consent_other_session" };
   const availability = await sender.availability(tenantId, waId);
@@ -89,6 +94,7 @@ export async function drainMissedOrderFollowUps(
   for (const store of stores) {
     const due: MissedOrder[] = await withTenant(store.id, (tx) => tx.select().from(missedOrders).where(and(
       eq(missedOrders.status, "open"), eq(missedOrders.whatsappConsent, true),
+      notInArray(missedOrders.reason, [...PROTECTION_REFUSAL_REASONS]),
       lte(missedOrders.followUpDueAt, now), isNull(missedOrders.followedUpAt), isNull(missedOrders.followUpSkipReason),
     )).limit(opts.limitPerTenant ?? 50));
     for (const row of due) {

@@ -23,6 +23,16 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { findBlockedPhone, customerHistory, CUSTOMER_REFUSED_REASON, type HistoryBand } from "@/server/risk";
+import { blockPhoneAction, unblockPhoneAction } from "../../settings/protection/actions";
+
+const BAND_LABEL: Record<HistoryBand, string> = { new: "New", good: "Good", mixed: "Mixed", poor: "Poor" };
+const BAND_CLASS: Record<HistoryBand, string> = {
+  new: "bg-muted text-muted-foreground",
+  good: "bg-status-ready/10 text-status-ready-fg",
+  mixed: "bg-status-pending/10 text-status-pending-fg",
+  poor: "bg-status-danger/10 text-status-danger-fg",
+};
 
 const STATUS_LABEL: Record<string, string> = {
   confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
@@ -86,6 +96,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     order.paymentStatus !== "pending_verification" &&
     (saleFiscal === null || (saleFiscal.docType === "e_receipt" && saleFiscal.status === "rejected"));
 
+  // Order protection (G6, #236): the number's block state, and Block/Unblock
+  // for the people who manage customers. Not for a POS walk-in sale.
+  const shopperOrder = order.channel !== "pos";
+  const blocked = shopperOrder ? await findBlockedPhone(tenantId, order.customerPhone) : null;
+  const canBlock = shopperOrder && can(ctx.roleKeys, "customers:manage");
+  // This number's history at this store only (spec §7), this order excluded.
+  const history = shopperOrder ? await customerHistory(tenantId, order.customerPhone, { excludeOrderId: order.id }) : null;
+
   return (
     <>
       <Link href="/dashboard/orders" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
@@ -102,7 +120,24 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <h2 className="eyebrow text-primary mb-3">Customer</h2>
           <div className="text-sm space-y-1.5">
             <div className="font-medium text-ink">{order.customerName}</div>
-            <div className="font-mono">{order.customerPhone}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono">{order.customerPhone}</span>
+              {blocked && <span className="rounded-full bg-status-danger/10 px-2 py-0.5 text-xs font-medium text-status-danger-fg" data-testid="phone-blocked">Blocked</span>}
+              {canBlock && (blocked ? (
+                <ConfirmActionButton
+                  action={unblockPhoneAction.bind(null, blocked.id, order.id)}
+                  label="Unblock" variant="outline" size="sm"
+                  title="Unblock this number?" description="Orders from this number will be accepted again."
+                  confirmLabel="Unblock" successMessage="Number unblocked"
+                />
+              ) : (
+                <ToastForm action={blockPhoneAction} successMessage="Number blocked">
+                  <input type="hidden" name="phone" value={order.customerPhone} />
+                  <input type="hidden" name="orderId" value={order.id} />
+                  <SubmitButton variant="outline" size="sm">Block this number</SubmitButton>
+                </ToastForm>
+              ))}
+            </div>
             <div className="flex items-center gap-1.5 text-muted-foreground">
               {order.fulfillmentType === "delivery"
                 ? <><Bike className="size-4" strokeWidth={1.5} />Delivery — {order.deliveryAreaNameSnapshot ?? ""}{order.deliveryAddressText ? `, ${order.deliveryAddressText}` : ""}</>
@@ -139,6 +174,23 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             {order.notes && (
               <div className="flex items-start gap-1.5 text-muted-foreground">
                 <StickyNote className="size-4 mt-0.5" strokeWidth={1.5} />{order.notes}
+              </div>
+            )}
+            {history && (
+              <div className="mt-2 grid gap-1 rounded-lg border border-border p-2.5" data-testid="customer-history">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="eyebrow text-muted-foreground">History at this store</span>
+                  <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", BAND_CLASS[history.band])}>{BAND_LABEL[history.band]}</span>
+                </div>
+                <div className="font-medium text-ink">
+                  {history.completed + history.refused === 0
+                    ? (history.placed === 0 ? "First order from this number" : "No finished orders yet")
+                    : `Completed ${history.completed} of ${history.completed + history.refused} past orders`}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {history.placed} placed · {history.completed} completed · {history.refused} refused · {history.cancelled} cancelled · {history.open} open
+                </div>
+                <div className="text-xs text-muted-foreground">Refused = the customer refused the order after it was confirmed. Your own rejections and cancellations count as cancelled.</div>
               </div>
             )}
           </div>
@@ -228,6 +280,18 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             successMessage={`Order ${to}`}
           />
         ))}
+        {/* The shopper refused a confirmed order (G6 review fix): only this
+            counts as "refused" in the number's history, never the store's own
+            cancellation or rejection. */}
+        {danger.includes("cancelled") && order.status !== "pending" && order.channel !== "pos" && (
+          <ConfirmActionButton
+            action={transitionOrderAction.bind(null, id, "cancelled", CUSTOMER_REFUSED_REASON)}
+            label="Customer refused"
+            title="The customer refused this order?"
+            description="The order will be cancelled and counted as refused in this number's history at your store. This can't be undone."
+            successMessage="Order cancelled: customer refused"
+          />
+        )}
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">

@@ -40,6 +40,16 @@ export type TenantSettingsData = {
   allowNegativeStock?: boolean;
   /** Minutes after a missed checkout before the WhatsApp follow-up (G5, #228). Default 30. */
   missedOrderFollowUpMinutes?: number;
+  /** Order protection (G6, #236). Read and validated through `@/server/risk`. */
+  orderProtection?: OrderProtectionSettings;
+};
+
+/** Stored shape of the order-protection settings; defaults live in `@/server/risk/settings`. */
+export type OrderProtectionSettings = {
+  maxOrdersPerPhonePerDay?: number | null;
+  phoneConfirmation?: boolean;
+  botCheck?: boolean;
+  minSecondsOnPage?: number;
 };
 
 const E164_RE = /^\+[1-9]\d{6,14}$/;
@@ -246,6 +256,27 @@ export async function setMissedOrderFollowUpMinutes(tenantId: string, minutes: n
       action: "settings.missed_order_follow_up_changed", entityType: "settings", entityId: "missed_orders",
       summary: `Missed-order follow-up delay set to ${minutes} minutes`,
       metadata: { minutes, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+  });
+}
+
+/**
+ * Order protection (G6, #236): replaces the stored settings with `value`
+ * (already validated by `@/server/risk`). Audited with before and after.
+ */
+export async function setOrderProtectionSettings(
+  tenantId: string, value: OrderProtectionSettings, audit?: AuditActorInput,
+  /** The effective settings before the change (defaults filled in), for the audit record. */
+  previous?: OrderProtectionSettings,
+): Promise<void> {
+  await withTenant(tenantId, async (tx) => {
+    const stored = await applySettingsPatch(tx, tenantId, { orderProtection: value });
+    const before = { orderProtection: previous ?? stored.orderProtection };
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "settings.order_protection_changed", entityType: "settings", entityId: "order_protection",
+      summary: "Order protection settings changed",
+      metadata: { before: before.orderProtection ?? {}, after: value, roleKey: audit?.roleKey ?? null },
+      actorType: audit?.actorType,
     }, tx);
   });
 }

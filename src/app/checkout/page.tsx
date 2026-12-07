@@ -1,4 +1,4 @@
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { currentCustomer } from "@/server/customers/require-customer";
 import { isTenantServable, getCheckoutPricing } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
@@ -18,7 +18,7 @@ import { loadPromotionRules } from "@/server/promotions";
 import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 import { resolveAccountForTenant } from "@/server/whatsapp/routing";
 import { findByRestoreToken } from "@/server/missed-orders";
-import { issueCheckoutToken } from "@/server/missed-orders/checkout-token";
+import { CHECKOUT_COOKIE, issueCheckoutToken } from "@/server/missed-orders/checkout-token";
 import { restoredCheckout } from "./restore/restored-checkout";
 
 export default async function CheckoutPage({
@@ -130,7 +130,9 @@ export default async function CheckoutPage({
           initialAddress={restored?.address || me?.defaultAddressText || ""}
           initialCart={restored?.cart}
           restoreToken={restored?.token ?? null}
-          checkoutToken={issueCheckoutToken(tenant.id)}
+          // Bound to this browser's checkout cookie, which the proxy set with
+          // this page (G6 review fix).
+          checkoutToken={issueCheckoutToken(tenant.id, (await cookies()).get(CHECKOUT_COOKIE)?.value)}
           initialEmail={fiscalEnabled ? (me?.email ?? "") : ""}
           fiscalEnabled={fiscalEnabled}
           branchId={branch.id}

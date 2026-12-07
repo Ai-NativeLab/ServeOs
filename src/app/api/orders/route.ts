@@ -12,7 +12,8 @@ import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 import { CheckoutFieldError } from "@/server/checkout-config/errors";
 import { validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail } from "@/lib/checkout-fields";
 import { captureMissedOrder, missedOrderOnPlaced, type CaptureMissedOrderInput } from "@/server/missed-orders";
-import { verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
+import { CHECKOUT_COOKIE, verifyCheckoutToken } from "@/server/missed-orders/checkout-token";
+import { OrderProtectionError, PhoneConfirmationRequiredError } from "@/server/risk/errors";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -51,8 +52,12 @@ export async function POST(req: NextRequest) {
   // to change the answer: a failed capture is logged and forgotten.
   // The checkout session comes from the token the store's checkout page was
   // served with (review fix) — never from the body. No valid token, no capture.
-  const sessionId = verifyCheckoutToken(tenant.id, body.checkoutToken)?.sessionId ?? null;
-  const customerSessionCookie = (await cookies()).get(CUSTOMER_COOKIE)?.value;
+  // The token is good only with the browser cookie it was issued to (G6
+  // review fix): copied to another client, it carries no session there.
+  const jar = await cookies();
+  const checkoutSession = verifyCheckoutToken(tenant.id, body.checkoutToken, jar.get(CHECKOUT_COOKIE)?.value);
+  const sessionId = checkoutSession?.sessionId ?? null;
+  const customerSessionCookie = jar.get(CUSTOMER_COOKIE)?.value;
   const keepMissed = async (reason: CaptureMissedOrderInput["reason"], detail: string) => {
     if (!sessionId) return;
     try {
@@ -149,6 +154,20 @@ export async function POST(req: NextRequest) {
     // Storefront placement — the actor stays a `customer`; capture the request
     // fingerprint (IP/UA) for the audit trail.
     audit: { fingerprint: webFingerprint(req) },
+    // Order protection (G6, #236): the session and its issue time come from
+    // the signed token; the honeypot and the shopper's code from the body.
+    storefront: {
+      sessionId,
+      tokenId: checkoutSession?.tokenId ?? null,
+      // When the session's checkout page was served: the time floor.
+      tokenIssuedAt: checkoutSession?.startedAt ?? null,
+      // The hidden field travels as `trap` (review fix): its input has a name
+      // no browser autofill fills.
+      honeypot: typeof body.trap === "string" && body.trap ? body.trap.slice(0, 200) : null,
+      phoneCode: typeof body.phoneCode === "string" && body.phoneCode.trim() ? body.phoneCode.trim().slice(0, 12) : null,
+      resendPhoneCode: body.resendPhoneCode === true,
+      ip: webFingerprint(req).ip,
+    },
     // On the order's own transaction, in a savepoint (a failure there never
     // costs the order): the shopper's open missed orders for the day are
     // closed, and a cart link's record becomes converted.
@@ -163,8 +182,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result, { status: 201 });
   } catch (e) {
     if (e instanceof DomainError) {
-      await keepMissed("refused", e.code);
-      return NextResponse.json({ error: e.messageFor(locale), code: e.code }, { status: 422 });
+      // A refusal by the store's own protection rules is kept under its own
+      // reason; a request for a phone code is not a refusal and is not kept.
+      const reason = e instanceof OrderProtectionError ? e.missedReason : "refused";
+      if (reason) await keepMissed(reason, e.code);
+      const extra = e instanceof PhoneConfirmationRequiredError ? { sentTo: e.sentTo } : {};
+      return NextResponse.json({ error: e.messageFor(locale), code: e.code, ...extra }, { status: 422 });
     }
     console.error("placeOrder failed", { tenantId: tenant.id, error: e });
     return NextResponse.json({ error: "Something went wrong", code: "server_error" }, { status: 500 });

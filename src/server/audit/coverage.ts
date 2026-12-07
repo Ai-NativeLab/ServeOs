@@ -127,6 +127,11 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/missed-orders/capture.ts",
   "src/server/missed-orders/service.ts",
   "src/server/missed-orders/follow-up.ts",
+  // Order protection (G6, #236): the blocklist and its settings.
+  "src/server/risk/blocklist.ts",
+  "src/server/risk/settings.ts",
+  // Checkout phone codes: anonymous writes, allowlisted below with the reason.
+  "src/server/risk/phone-confirmation.ts",
 
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
@@ -263,6 +268,10 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  "phone-confirmation.preparePhoneConfirmation": "an anonymous storefront shopper's own code bookkeeping (attempt count, confirmation), bounded by the rate ledger and kept out of the hash-chained trail like the missed-order capture (order-protection spec §5); the order it unlocks is audited by placeOrder",
+  "phone-confirmation.sendPhoneCode": "deletes the anonymous shopper's own code when its send failed, so the next submit sends one (order-protection review fix); bookkeeping kept out of the audit trail like the code itself (spec §5)",
+  "phone-confirmation.issueCode": "stores an anonymous shopper's checkout code and its rate-ledger rows; kept out of the audit trail so a stranger's request cannot grow it (order-protection spec §5)",
+  "phone-confirmation.purgeCheckoutPhoneCodes": "deletes day-old one-time codes, which are bookkeeping, not merchant data; nothing a store owns is removed (order-protection spec §2)",
   "capture.captureMissedOrder": "an anonymous storefront visitor's capture, rate-limited and kept out of the hash-chained trail like a receipt upload (missed-orders spec §2); every merchant action on the record emits",
   // Conversation rows are the bot's internal cursor, not a domain mutation.
   // The domain event — the order — is audited inside the same turn:

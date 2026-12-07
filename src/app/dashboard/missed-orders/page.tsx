@@ -13,6 +13,8 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@
 
 const REASON_LABEL: Record<MissedOrderReason, string> = {
   validation_failed: "Form error", refused: "Refused", abandoned: "Left checkout",
+  // Order protection (G6, #236).
+  blocked_phone: "Blocked number", phone_limit: "Daily limit", phone_unconfirmed: "Phone not confirmed", bot_suspected: "Automated",
 };
 const STATUS_LABEL: Record<MissedOrderStatus, string> = {
   open: "Open", converted: "Converted", dismissed: "Dismissed", followed_up: "Followed up",

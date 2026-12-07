@@ -18,6 +18,7 @@ import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 import { groupAreas, OTHER_AREAS, type CheckoutArea } from "./area-choice";
 import { createMissedCapture, sendMissedSnapshot, type MissedSnapshot } from "./missed-capture";
+import { CHECKOUT_TOKEN_RENEW_EVERY_MS, renewCheckoutToken } from "./checkout-session";
 import { checkoutStoragePolicy } from "./restore/restored-checkout";
 import {
   resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail, COLUMN_FIELDS,
@@ -168,6 +169,33 @@ export function CheckoutForm({
   }
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  // The checkout token (G6 review fix): two hours, bound to this browser's
+  // cookie, renewed silently while the page stays open.
+  const [sessionToken, setSessionToken] = useState<string | null>(checkoutToken);
+  const sessionTokenRef = useRef(sessionToken);
+  useEffect(() => { sessionTokenRef.current = sessionToken; }, [sessionToken]);
+  useEffect(() => {
+    if (checkoutToken === null) return; // this deployment signs no tokens
+    const renew = () => {
+      void renewCheckoutToken(slug, sessionTokenRef.current).then((next) => { if (next) setSessionToken(next); });
+    };
+    const timer = window.setInterval(renew, CHECKOUT_TOKEN_RENEW_EVERY_MS);
+    const onVisible = () => { if (document.visibilityState === "visible") renew(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [checkoutToken, slug]);
+  // Order protection (G6, #236): the masked number a WhatsApp code went to
+  // when the store asks for one, and the code the shopper types.
+  const [codeAsk, setCodeAsk] = useState<{ phone: string; sentTo: string } | null>(null);
+  const [phoneCode, setPhoneCode] = useState("");
+  // The bot check's honeypot (G6, #236): off-screen, never focused by a
+  // person, so only a script that fills every input sends a value.
+  const honeypotRef = useRef<HTMLInputElement>(null);
+  // A code belongs to the number it was sent to: editing the phone drops the box.
+  const codeSentTo = codeAsk && codeAsk.phone === phone ? codeAsk.sentTo : null;
 
   // Promotions (#225): automatic offers from the page, plus the one coupon
   // the shopper applied. Totals come from the same evaluator placeOrder runs.
@@ -286,7 +314,7 @@ export function CheckoutForm({
 
   const phoneValid = isValidCustomerPhone(phone, country);
   const snapshot = (reason: MissedSnapshot["reason"], reasonDetail?: string): MissedSnapshot => ({
-    checkoutToken: checkoutToken ?? "", branchId, reason, reasonDetail, customerName: name, customerPhone: phone, whatsappConsent,
+    checkoutToken: sessionToken ?? "", branchId, reason, reasonDetail, customerName: name, customerPhone: phone, whatsappConsent,
     // Ids and quantities only: the server names and prices the cart from the catalogue.
     lines: cart.lines.map((l) => ({
       productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds, dimensions: l.dimensions,
@@ -304,7 +332,7 @@ export function CheckoutForm({
   // shopper stops typing, and one more when the page goes away. Never without
   // a valid phone or a checkout token; never once submit has started, never
   // after the order was placed (`capture`, review fix).
-  const canCapture = checkoutToken !== null && phoneValid && cart.lines.length > 0;
+  const canCapture = sessionToken !== null && phoneValid && cart.lines.length > 0;
   const snapshotRef = useRef<(() => MissedSnapshot) | null>(null);
   useEffect(() => {
     snapshotRef.current = canCapture ? () => snapshot("abandoned") : null;
@@ -334,7 +362,7 @@ export function CheckoutForm({
     if (canCapture) capture.refused(snapshot("validation_failed", detail));
   }
 
-  async function submit() {
+  async function submit(opts: { resendCode?: boolean } = {}) {
     setError(null);
     if (hasRxLine && !customer) {
       refuse(t("checkout.errSignInForRx"), "rx_sign_in");
@@ -426,10 +454,14 @@ export function CheckoutForm({
           // Missed orders (G5, #228): the server keeps a refused attempt under
           // this page's checkout token, and closes the shopper's missed orders
           // once the order is placed; a cart link's record becomes converted.
-          checkoutToken: checkoutToken ?? undefined,
+          checkoutToken: sessionToken ?? undefined,
           whatsappConsent,
           restoreToken: restoreToken ?? undefined,
           missedFormValues: snapshot("refused").formValues,
+          // Order protection (G6, #236): the code the shopper typed, or a resend.
+          phoneCode: codeSentTo !== null && !opts.resendCode && phoneCode.trim() ? phoneCode.trim() : undefined,
+          resendPhoneCode: opts.resendCode ? true : undefined,
+          trap: honeypotRef.current?.value || undefined,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
@@ -471,6 +503,27 @@ export function CheckoutForm({
           setError(t("checkout.promotionChanged"));
         } else if (data.code === "out_of_stock") {
           setError(t("checkout.errOutOfStock", { error: apiErrorMessage({ t, locale }, data) }));
+        } else if (data.code === "phone_confirmation_required") {
+          // Not a refusal: the store sent a code to the phone on WhatsApp.
+          setCodeAsk({ phone, sentTo: data.sentTo ?? "" });
+          setPhoneCode("");
+        } else if (data.code === "order_retry_later") {
+          // The bot check's time floor or hidden field tripped (review fix):
+          // nothing the shopper typed is lost; they place it again in a moment.
+          // A browser that filled the hidden field gets it cleared for the retry.
+          if (honeypotRef.current) honeypotRef.current.value = "";
+          setError(t("checkout.tryAgainMoment"));
+        } else if (data.code === "checkout_session_expired" && checkoutToken !== null) {
+          // This page's session is used up or gone (G6 review fix): start a
+          // new one, keep everything the shopper typed, and ask them to try
+          // again in a moment (a new session's time floor starts now).
+          const next = await renewCheckoutToken(slug, sessionTokenRef.current, true);
+          if (next) setSessionToken(next);
+          setCodeAsk(null);
+          setError(next ? t("checkout.tryAgainMoment") : apiErrorMessage({ t, locale }, data));
+        } else if (data.code === "phone_code_locked" || data.code === "phone_code_rate_limited" || data.code === "phone_code_send_failed") {
+          setCodeAsk(null);
+          setError(apiErrorMessage({ t, locale }, data));
         } else if (data.code === "rx_required") {
           // The server judged this basket prescription-gated. Drop a consumed
           // upload id so the field re-arms for a fresh photo (#185).
@@ -1008,15 +1061,44 @@ export function CheckoutForm({
         )}
       </div>
 
+      {/* The bot check's hidden field (review fix): a meaningless name that no
+          autofill or password manager recognises, autocomplete off, out of
+          the tab order and hidden from assistive technology. */}
+      <div aria-hidden="true" className="absolute -start-[9999px] h-px w-px overflow-hidden opacity-0">
+        <input
+          ref={honeypotRef} name="sv_hp_ref" id="sv_hp_ref" type="text" tabIndex={-1} autoComplete="off"
+          aria-hidden="true" data-1p-ignore="true" data-lpignore="true" data-form-type="other" defaultValue=""
+        />
+      </div>
+
+      {codeSentTo !== null && (
+        <div className="grid gap-2 rounded-lg border border-border p-3" data-testid="phone-code">
+          <p className="text-sm font-semibold text-ink">{t("checkout.phoneCodeTitle")}</p>
+          <p className="text-xs text-muted-foreground">{t("checkout.phoneCodeBody", { phone: codeSentTo })}</p>
+          <label className="grid gap-1 text-sm">
+            <span>{t("checkout.phoneCodeLabel")}</span>
+            <input
+              value={phoneCode} onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              inputMode="numeric" autoComplete="one-time-code" dir="ltr"
+              className="rounded-lg border border-border bg-background px-3 py-2 font-mono tracking-widest"
+            />
+          </label>
+          <button type="button" className="justify-self-start text-xs underline" disabled={submitting} onClick={() => submit({ resendCode: true })}>
+            {t("checkout.phoneCodeResend")}
+          </button>
+        </div>
+      )}
+
       {error && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive">{error}</p>}
 
       <Button
-        onClick={submit}
+        onClick={() => submit()}
         disabled={submitting || proofPreparing || !name || !phone || minShortfall > 0 || missingPaymentRef}
         className="card-lift w-full rounded-full py-6 text-base transition-all active:scale-[0.98]"
       >
         {submitting
           ? t("checkout.placing")
+          : codeSentTo !== null ? t("checkout.phoneCodeConfirm")
           : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
