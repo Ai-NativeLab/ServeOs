@@ -2,10 +2,11 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { getStorefrontMetadata, PLATFORM_ICONS } from "@/server/tenancy/storefront-metadata";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
-import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
+import { getRequestPublishedTheme } from "@/server/themes/storefront";
+import { storefrontBodyStyle } from "@/server/themes/render";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { ServiceWorkerRegister } from "./sw-register";
-import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
+import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic, THEME_FONT_VARIABLES } from "./fonts";
 import "./globals.css";
 
 const PLATFORM_METADATA: Metadata = {
@@ -30,18 +31,21 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // correct dir/lang ship in the first byte: no client-side flip, no reflow.
   // Dashboard and admin get no x-locale, so en/ltr as before.
   const locale = h.get("x-locale") === "ar" ? "ar" : "en";
-  // A merchant colour is set on <body> so it also reaches the storefront pages
-  // outside the template shell (checkout, order status, account). With no
-  // merchant colour this is empty and those pages look exactly as before.
+  // The store's published theme — or, without one, its merchant colour — is
+  // set on <body> so it also reaches the storefront pages outside the template
+  // shell (checkout, order status, account). With neither this is empty and
+  // those pages look exactly as before.
   const slug = h.get("x-tenant-slug");
   const tenant = isStorefront && slug ? await getRequestTenantBySlug(slug) : null;
-  const brand = tenant ? resolveStorefrontAccent(tenant.primaryColor, "") : null;
-  const bodyStyle = brand?.source === "merchant" ? brandStyle(brand) : undefined;
+  const published = tenant ? await getRequestPublishedTheme(tenant.id) : null;
+  const bodyStyle = tenant ? storefrontBodyStyle(tenant.primaryColor, published) : undefined;
   return (
     <html
       lang={locale}
       dir={locale === "ar" ? "rtl" : "ltr"}
-      className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}`}
+      // Theme font variables only on the storefront: no other surface can
+      // reference (and so download) a theme family.
+      className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}${isStorefront ? ` ${THEME_FONT_VARIABLES}` : ""}`}
     >
       <head>{isStorefront && <link rel="manifest" href="/manifest.webmanifest" />}</head>
       <body data-surface={surface ?? undefined} style={bodyStyle as React.CSSProperties | undefined}>

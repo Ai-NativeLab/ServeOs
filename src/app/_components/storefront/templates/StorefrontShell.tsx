@@ -37,6 +37,12 @@ export type StorefrontTemplateProps = {
   locale?: Locale;
   /** Shop verticals inject their catalog UI here; undefined = restaurant menu. */
   catalog?: React.ReactNode;
+  /**
+   * The published (or previewed) theme's compiled variables, from
+   * `storefrontThemeStyle`. Null/absent = no theme: the store renders through
+   * the pre-theme expression below, unchanged.
+   */
+  themeStyle?: Record<string, string> | null;
 };
 
 export function StorefrontShell(props: StorefrontTemplateProps) {
@@ -51,6 +57,9 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
   // chosen by contrast); otherwise the vertical's accent, exactly as before.
   const brand = resolveStorefrontAccent(tenant.primaryColor, verticalAccent);
   const { accent } = brand;
+  // A theme (#196) carries every token, its own brand colour included; without
+  // one the store keeps exactly the expression it always had.
+  const style = props.themeStyle ?? { "--primary": accent, "--primary-ink": brand.ink, ...brandStyle(brand) };
 
   return (
     // The accent is scoped onto --primary for the whole storefront
@@ -60,7 +69,9 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
     // and every NEW control would have inherited that bug unless someone
     // remembered to pass accent down. Overriding the token fixes them all at
     // once and keeps future components correct by default.
-    <main className="min-h-screen bg-background" style={{ "--primary": accent, "--primary-ink": brand.ink, ...brandStyle(brand) } as React.CSSProperties}>
+    // data-sf-theme-root: the preview bridge re-themes this element, and the
+    // storefront font rules in globals.css resolve the theme's type here.
+    <main data-sf-theme-root="" className="min-h-screen bg-background" style={style as React.CSSProperties}>
       <Hero
         name={tenant.name}
         logoUrl={tenant.logoUrl}

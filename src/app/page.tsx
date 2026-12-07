@@ -20,11 +20,15 @@ import { RetailStorefront } from "./_components/storefront/templates/RetailStore
 import { PharmacyStorefront } from "./_components/storefront/templates/PharmacyStorefront";
 import { TimberStorefront } from "./_components/storefront/templates/TimberStorefront";
 import { EmptyState } from "@/components/dashboard/EmptyState";
+import { resolveStorefrontTheme } from "@/server/themes/storefront";
+import { storefrontThemeStyle } from "@/server/themes/render";
+import { buildTenantUrl } from "@/lib/urls";
+import { ThemePreviewBridge } from "./_components/storefront/ThemePreviewBridge";
 
 export default async function Home({
   searchParams,
 }: {
-  searchParams: Promise<{ branch?: string; handoff?: string }>;
+  searchParams: Promise<{ branch?: string; handoff?: string; themePreview?: string }>;
 }) {
   const h = await headers();
   const surface = h.get("x-surface");
@@ -50,7 +54,7 @@ export default async function Home({
       );
     }
 
-    const { branch: branchId, handoff } = await searchParams;
+    const { branch: branchId, handoff, themePreview } = await searchParams;
 
     // A WhatsApp cart handed to the storefront. Redeemed server-side,
     // single-use, and scoped by RLS to THIS host's tenant — a token minted for
@@ -58,13 +62,16 @@ export default async function Home({
     // our brand. The tenant comes from the host header, never from the token.
     const handoffToken = handoff ? await redeemHandoff(tenant.id, handoff) : null;
 
-    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet] = await Promise.all([
+    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet, theme] = await Promise.all([
       getActiveBanners(tenant.id),
       getPublishedMenu(tenant.id, branchId),
       listBranches(tenant.id),
       hasFeature(tenant.id, "online_ordering"),
       getWhatsappNumber(tenant.id),
       getPopularProductIds(tenant.id),
+      // The published theme, or — for the customizer's preview iframe, with
+      // this store's live preview token — the unpublished draft.
+      resolveStorefrontTheme(tenant.id, typeof themePreview === "string" ? themePreview : undefined),
     ]);
 
     const activeBranch =
@@ -124,6 +131,9 @@ export default async function Home({
 
     return (
       <>
+        {theme.preview && (
+          <ThemePreviewBridge dashboardOrigin={new URL(buildTenantUrl("app")).origin} label={t("theme.previewBanner")} />
+        )}
         {handoffLines.length > 0 && (
           <HandoffCartSeed branchId={handoffToken?.branchId ?? activeBranch?.id ?? null} lines={handoffLines} />
         )}
@@ -152,6 +162,7 @@ export default async function Home({
         etaLabel={etaLabel}
         minOrderLabel={minOrderLabel}
         locale={locale}
+        themeStyle={storefrontThemeStyle(theme.theme)}
         />
       </>
     );
