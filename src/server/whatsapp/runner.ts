@@ -9,7 +9,8 @@ import { lastWhatsappCart, CONVERSATION_TTL_MS } from "./reorder";
 import { placeOrder } from "@/server/ordering/service";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { computeCartTotals } from "@/lib/order-totals";
+import { computeCartTotals, computeCheckoutTotals } from "@/lib/order-totals";
+import { loadPromotionRulesTx } from "@/server/promotions/service";
 import { getCheckoutPricing } from "@/server/tenancy/settings";
 import { reduce, type CatalogSlice } from "./reducer";
 import { whatsappConversations, whatsappOrderReceipts, type WhatsappAccount, type CartLine } from "./schema";
@@ -146,7 +147,22 @@ async function runPlaceOrder(
     const product = catalog.products.find((p) => p.id === l.productId);
     return { unitPrice: variant?.price ?? product?.price ?? 0, quantity: l.quantity };
   });
-  const totals = computeCartTotals(pricing, priced, 0);
+  // Automatic offers (#225) apply to chat orders exactly as placeOrder will
+  // apply them, so the expected total below already includes them. Codes are
+  // NOT accepted in the chat: the bot is taps-only by design (WhatsApp spec D5)
+  // and its confirm step is a button message — a shopper with a code finishes
+  // on the storefront. A tenant with no offers keeps the original path.
+  const rules = await loadPromotionRulesTx(tx, { channel: "whatsapp", branchId });
+  let expectedTotal = computeCartTotals(pricing, priced, 0).total;
+  if (rules.length > 0) {
+    const tenant = await getTenantById(account.tenantId);
+    expectedTotal = computeCheckoutTotals({
+      pricing,
+      lines: cart.map((l, i) => ({ productId: l.productId, unitPrice: priced[i].unitPrice, quantity: l.quantity })),
+      rules,
+      context: { now: new Date(), timeZone: tenant?.timezone ?? "Africa/Cairo", channel: "whatsapp", branchId, deliveryFee: 0 },
+    }).total;
+  }
 
   const lines = cart.map((l) => ({
     productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: [] as string[],
@@ -159,7 +175,7 @@ async function runPlaceOrder(
     customerPhone: `+${msg.waId}`,
     channel: "whatsapp",
     lines,
-    expectedTotal: totals.total,
+    expectedTotal,
     audit: { fingerprint: emptyFingerprint(), actorType: "customer" },
   });
 
