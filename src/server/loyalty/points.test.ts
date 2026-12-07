@@ -150,12 +150,13 @@ describe("points at the till", () => {
     expect((await getPhoneBalance(s.tenantId, PHONE))?.balance.points).toBe(Math.floor(s.total / 10));
   });
 
-  it("an offline sale earns when it replays, dated from the sale", async () => {
+  it("an offline sale earns when it replays, dated from the server's receipt of it (review #1), not the till's clock", async () => {
     const at = new Date(Date.now() - 2 * 86_400_000);
     const s = await tillSale(1, PHONE, at);
     const [earn] = (await ledgerFor(s.tenantId)).filter((r) => r.entryType === "earn");
     expect(Number(earn.amount)).toBe(Math.floor(s.total / 10));
-    expect(Math.abs(earn.expiresAt!.getTime() - new Date(at).setUTCMonth(at.getUTCMonth() + 12))).toBeLessThan(86_400_000 * 2);
+    const now = new Date();
+    expect(Math.abs(earn.expiresAt!.getTime() - new Date(now).setUTCMonth(now.getUTCMonth() + 12))).toBeLessThan(3_600_000);
   });
 
   it("a walk-in sale with no phone earns nothing", async () => {

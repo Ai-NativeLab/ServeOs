@@ -120,13 +120,28 @@ Every till sale is replayed and a replay is never refused, so a balance can only
   limit: it counts against the balance until the sale redeems it or the till releases it, so an
   outage between claim and sync can never let the balance be spent twice.
 - The sale carries `loyalty: {phone, claimId}` and tenders `store_credit` / `points` equal to the
-  claim. Recording the sale redeems the claim (only the device that holds it, once) and appends
-  the `redeem` entries without re-checking. Live: a loyalty tender without a matching claim is
-  refused. Replay: recorded and audited (`loyalty.tender_unclaimed`), never refused.
+  claim. Live (a till posting the sale directly): a loyalty tender without a matching claim is
+  refused.
+- **Replay is how every till sale arrives** (the outbox → `sync-ingest`, `replay=true`), and a
+  replay is never refused. The wallet is debited **exactly what was tendered** — the receipt and
+  the ledger always agree, so a refund's credit/points share (computed from the ledger) is what
+  the customer actually spent. The hold decides only whether that debit was reserved. It is
+  *covered* when a hold this device took on this wallet is unspent, unreleased, verified when it
+  needed a code (§6a), at least as large as each tender, and the points are within the
+  programme's maximum share of the **server's** total of the sale (not the till's ticket total).
+  A covered sale is audited `loyalty.redeemed`. Anything else is still debited — to the hold's
+  wallet, else the phone's, and the balance may go below zero — and audited
+  `loyalty.tender_anomaly` with the figures (tendered, held, debited, the sale total and the
+  points cap) and its causes (`no_wallet`, `no_claim`, `claim_released`, `claim_redeemed`,
+  `claim_other_device`, `claim_unverified`, `over_hold`, `points_over_cap`). The owner gets one
+  in-app alert per cause per store day; later sales with the same cause are in the audit log.
+  A balance tender with neither a phone nor a hold debits nobody — the anomaly is the record.
+- Points earned by a replayed sale are dated by the **server's receipt** of the sale, never the
+  till's `occurredAt`, so a till clock cannot shorten or extend a lot's life.
 - `POST /api/pos/v1/loyalty/claims/{id}/release` when the cashier removes it or clears the ticket.
   A hold the till never redeemed nor released (a crashed till) is released by the sweep after 24
-  hours; a sale replaying a released claim is still recorded, debits the wallet (it may go below
-  zero) and is audited as `loyalty.claim_late`.
+  hours; a sale replaying a released claim is still recorded and debited (cause
+  `claim_released`).
 - **Offline** the till shows the last balances it looked up but cannot spend: the claim call is
   the gate. **Earning** works offline: the sale event carries the phone, and points are credited
   when the event replays.
@@ -170,7 +185,7 @@ ledger, adjustments.
 Programme settings and adjustments need `loyalty:manage` (owner, manager); every mutation emits an
 audit event (`loyalty.settings_updated`, `loyalty.adjusted`, `loyalty.credit_issued`,
 `loyalty.redeemed`, `loyalty.returned`, `loyalty.earned`, `loyalty.reversed`, `loyalty.expired`,
-`loyalty.claimed`, `loyalty.claim_released`, `loyalty.claim_late`, `loyalty.tender_unclaimed`).
+`loyalty.claimed`, `loyalty.claim_released`, `loyalty.tender_anomaly`).
 The orders refund form prefills the loyalty share and asks for the customer's phone when a walk-in
 sale is refunded to credit.
 

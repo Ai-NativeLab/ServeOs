@@ -7,7 +7,8 @@ import { tenants } from "@/server/tenancy/schema";
 import { customers } from "@/server/customers/schema";
 import { orders } from "@/server/ordering/schema";
 import { phoneKey } from "@/lib/phone";
-import { minorToMoney, toMinor, type LoyaltyRules } from "@/lib/loyalty";
+import { DEFAULT_LOYALTY_RULES, minorToMoney, toMinor, type LoyaltyRules } from "@/lib/loyalty";
+import { notify } from "@/server/notifications/service";
 import { loyaltyClaims } from "./schema";
 import { getLoyaltyRulesTx, isProgrammeOn } from "./program";
 import { appendEntries, findWallet, lockWallet, lockWalletById, settleExpiry, walletBalance, walletKey, type LoyaltyCtx } from "./ledger";
@@ -149,23 +150,44 @@ export async function releaseLoyaltyClaim(ctx: TillContext, claimId: string): Pr
 export type SaleLoyaltyInput = {
   orderId: string;
   orderNumber: number;
-  /** The phone the sale names (earns and, for a late claim, is debited). */
+  /** The phone the sale names (earns and, with no usable hold, is debited). */
   phone: string | null;
   claimId: string | null;
   creditTenderedMinor: number;
   pointsTenderedMinor: number;
+  /** The server's own total of the sale — the points share cap is checked against it, never the till's. */
+  saleTotalMinor: number;
   replay: boolean;
 };
+
+/** Why a replayed balance tender was not covered by a hold (review #1). One alert per cause per day. */
+export type TenderAnomalyCause =
+  | "no_wallet" | "no_claim" | "claim_released" | "claim_redeemed" | "claim_other_device" | "claim_unverified"
+  | "over_hold" | "points_over_cap";
+
+type ClaimState = "missing" | "held" | "released" | "redeemed" | "other_device" | "unverified";
 
 /**
  * Spends a till sale's loyalty tenders, on the sale's transaction (spec §6).
  *
- * The claim the online till took is redeemed — only by the device that holds
- * it, once — and its amounts are appended as `redeem` entries without a
- * second balance check (the hold already reserved them). Live, the tenders
- * must equal the claim or the sale is refused. A replay is never refused: a
- * claim that was released meanwhile (or never existed) still debits the
- * phone's wallet, which may go below zero, and is audited.
+ * LIVE (an online till posting the sale directly): the tenders must equal the
+ * claim the till holds, or the sale is refused.
+ *
+ * REPLAY — which is how EVERY till sale arrives (the outbox): the sale already
+ * happened, so it is never refused, and the wallet is debited exactly what the
+ * receipt says was TENDERED — never the held amount, or a receipt showing 500
+ * in credit could leave a ledger showing 1.00 and a refund paying 499 out as
+ * cash. The hold only decides whether that debit was reserved:
+ *   - covered — a hold this device took on this wallet, unspent, unreleased,
+ *     verified when it needed a code, at least as large as each tender, and
+ *     points within the programme's share of the SERVER's total: `loyalty.redeemed`;
+ *   - anything else is still debited (to the claim's wallet, else the phone's;
+ *     the balance may go below zero) and recorded as `loyalty.tender_anomaly`
+ *     with the figures, and the owner is alerted once per cause per day. A
+ *     tender with neither a phone nor a claim debits nobody — the anomaly is
+ *     the record.
+ * Refund shares are computed from these ledger entries, i.e. from what was
+ * actually debited.
  */
 export async function redeemSaleLoyaltyTx(tx: Tx, ctx: TillContext, input: SaleLoyaltyInput): Promise<void> {
   if (input.creditTenderedMinor === 0 && input.pointsTenderedMinor === 0) return;
@@ -174,64 +196,109 @@ export async function redeemSaleLoyaltyTx(tx: Tx, ctx: TillContext, input: SaleL
   const claim = input.claimId
     ? (await tx.select().from(loyaltyClaims).where(eq(loyaltyClaims.id, input.claimId)).limit(1))[0]
     : undefined;
-  const usable = claim && claim.deviceId === ctx.deviceId && !claim.redeemedAt && !claim.releasedAt;
-  if (usable) {
-    await lockWalletById(tx, ctx.tenantId, claim.walletId);
-    const credit = toMinor(claim.creditAmount);
-    const value = toMinor(claim.pointsValue);
-    const drift = credit !== input.creditTenderedMinor || value !== input.pointsTenderedMinor;
-    if (drift && !input.replay) throw new LoyaltyValidationError("the balance tenders must equal what the till held");
-    const redeemed = await tx.update(loyaltyClaims).set({ redeemedAt: new Date(), redeemedOrderId: input.orderId })
-      .where(and(eq(loyaltyClaims.id, claim.id), isNull(loyaltyClaims.redeemedAt), isNull(loyaltyClaims.releasedAt)))
-      .returning({ id: loyaltyClaims.id });
-    if (redeemed.length === 1) {
-      await appendEntries(tx, lctx, claim.walletId, [
-        { currency: "credit", entryType: "redeem", amount: -credit, orderId: input.orderId, claimId: claim.id },
-        { currency: "points", entryType: "redeem", amount: -claim.points, valueMinor: value, orderId: input.orderId, claimId: claim.id },
-      ]);
-      await recordAuditEvent(auditOf(ctx), {
-        action: "loyalty.redeemed", entityType: "order", entityId: input.orderId,
-        summary: `Till sale #${input.orderNumber} paid ${minorToMoney(credit)} with store credit and ${claim.points} points`,
-        metadata: {
-          walletId: claim.walletId, claimId: claim.id, credit: minorToMoney(credit), points: claim.points, pointsValue: minorToMoney(value),
-          ...(drift ? { tillCredit: minorToMoney(input.creditTenderedMinor), tillPointsValue: minorToMoney(input.pointsTenderedMinor) } : {}),
-        },
-        actorType: "user",
-      }, tx);
-      return;
+  const state: ClaimState = !claim ? "missing"
+    : claim.deviceId !== ctx.deviceId ? "other_device"
+    : claim.redeemedAt ? "redeemed"
+    : claim.releasedAt ? "released"
+    : "held";
+
+  if (!input.replay) {
+    if (state !== "held") throw new LoyaltyValidationError("a balance can only be used through the till's claim");
+    if (toMinor(claim!.creditAmount) !== input.creditTenderedMinor || toMinor(claim!.pointsValue) !== input.pointsTenderedMinor) {
+      throw new LoyaltyValidationError("the balance tenders must equal what the till held");
     }
   }
-  if (!input.replay) throw new LoyaltyValidationError("a balance can only be used through the till's claim");
 
-  // Replay with no usable claim: the customer paid with a balance at the
-  // counter. Record it against the phone's wallet — never refuse the sale.
-  const wallet = input.phone ? await lockWallet(tx, ctx.tenantId, input.phone, { create: true }) : null;
-  const pointValue = toMinor(rules?.pointValue ?? "0.10") || 10;
-  const points = Math.round(input.pointsTenderedMinor / pointValue);
+  // Whose balance paid: the hold's wallet, else the phone's.
+  const wallet = claim && (state === "held" || !input.phone)
+    ? await lockWalletById(tx, ctx.tenantId, claim.walletId)
+    : input.phone ? await lockWallet(tx, ctx.tenantId, input.phone, { create: true }) : null;
+  const held = state === "held" && claim && wallet && claim.walletId === wallet.id ? claim : null;
+
+  // Points tendered → points debited, at the hold's rate when there is one.
+  const pointValueMinor = held && held.points > 0
+    ? toMinor(held.pointsValue) / held.points
+    : toMinor(rules?.pointValue ?? DEFAULT_LOYALTY_RULES.pointValue) || 1;
+  const points = Math.ceil(input.pointsTenderedMinor / pointValueMinor - 1e-9);
+  const credit = input.creditTenderedMinor;
+  const heldCredit = held ? toMinor(held.creditAmount) : 0;
+  const heldPoints = held ? held.points : 0;
+  const capMinor = Math.floor((input.saleTotalMinor * (rules?.maxRedeemPercent ?? DEFAULT_LOYALTY_RULES.maxRedeemPercent)) / 100);
+
+  const causes: TenderAnomalyCause[] = [];
+  if (!wallet) causes.push("no_wallet");
+  else if (state === "missing") causes.push("no_claim");
+  else if (state === "released") causes.push("claim_released");
+  else if (state === "redeemed") causes.push("claim_redeemed");
+  else if (state === "other_device") causes.push("claim_other_device");
+  else if (!held) causes.push("no_claim");
+  else if (credit > heldCredit || points > heldPoints) causes.push("over_hold");
+  if (input.pointsTenderedMinor > 0 && input.pointsTenderedMinor > capMinor) causes.push("points_over_cap");
+
+  if (held) {
+    await tx.update(loyaltyClaims).set({ redeemedAt: new Date(), redeemedOrderId: input.orderId })
+      .where(eq(loyaltyClaims.id, held.id));
+  }
   if (wallet) {
     await appendEntries(tx, lctx, wallet.id, [
-      { currency: "credit", entryType: "redeem", amount: -input.creditTenderedMinor, orderId: input.orderId, claimId: input.claimId },
+      { currency: "credit", entryType: "redeem", amount: -credit, orderId: input.orderId, claimId: input.claimId },
       { currency: "points", entryType: "redeem", amount: -points, valueMinor: input.pointsTenderedMinor, orderId: input.orderId, claimId: input.claimId },
     ]);
   }
+
+  const figures = {
+    walletId: wallet?.id ?? null, claimId: input.claimId, claimState: state,
+    tenderedCredit: minorToMoney(credit), tenderedPointsValue: minorToMoney(input.pointsTenderedMinor),
+    debitedCredit: minorToMoney(wallet ? credit : 0), debitedPoints: wallet ? points : 0,
+    heldCredit: minorToMoney(heldCredit), heldPoints, heldPointsValue: minorToMoney(held ? toMinor(held.pointsValue) : 0),
+    saleTotal: minorToMoney(input.saleTotalMinor), pointsCap: minorToMoney(capMinor),
+  };
+  if (causes.length === 0) {
+    await recordAuditEvent(auditOf(ctx), {
+      action: "loyalty.redeemed", entityType: "order", entityId: input.orderId,
+      summary: `Till sale #${input.orderNumber} paid ${minorToMoney(credit)} with store credit and ${points} points`,
+      metadata: { ...figures, credit: minorToMoney(credit), points, pointsValue: minorToMoney(input.pointsTenderedMinor) },
+      actorType: "user",
+    }, tx);
+    return;
+  }
+  const summary = wallet
+    ? `Till sale #${input.orderNumber} tendered ${minorToMoney(credit)} credit and ${minorToMoney(input.pointsTenderedMinor)} in points beyond what the till held (${causes.join(", ")}); the wallet was debited the tendered amounts`
+    : `Till sale #${input.orderNumber} tendered ${minorToMoney(credit)} credit and ${minorToMoney(input.pointsTenderedMinor)} in points with no phone and no hold; no balance was debited`;
   await recordAuditEvent(auditOf(ctx), {
-    action: wallet ? "loyalty.claim_late" : "loyalty.tender_unclaimed", entityType: "order", entityId: input.orderId,
-    summary: wallet
-      ? `Till sale #${input.orderNumber} used a balance whose hold was gone; debited at replay`
-      : `Till sale #${input.orderNumber} tendered a balance with no claim and no phone`,
-    metadata: {
-      claimId: input.claimId, walletId: wallet?.id ?? null,
-      credit: minorToMoney(input.creditTenderedMinor), pointsValue: minorToMoney(input.pointsTenderedMinor), points,
-      claimState: !claim ? "missing" : claim.deviceId !== ctx.deviceId ? "other_device" : claim.redeemedAt ? "redeemed" : "released",
-    },
-    actorType: "user",
+    action: "loyalty.tender_anomaly", entityType: "order", entityId: input.orderId,
+    summary, metadata: { ...figures, causes }, actorType: "user",
+  }, tx);
+  for (const cause of causes) await alertOwnerOncePerDay(tx, ctx.tenantId, cause, input.orderId, summary);
+}
+
+/**
+ * One in-app alert to the owner per anomaly cause per store day (the store's
+ * timezone). Runs after the audit event, so the tenant advisory lock it took
+ * serialises two replays racing to be the first of the day.
+ */
+async function alertOwnerOncePerDay(tx: Tx, tenantId: string, cause: TenderAnomalyCause, orderId: string, summary: string): Promise<void> {
+  const { rows } = await tx.execute<{ n: number }>(sql`
+    SELECT count(*)::int AS n
+    FROM notifications n JOIN tenants t ON t.id = n.tenant_id
+    WHERE n.tenant_id = ${tenantId} AND n.entity_type = ${ANOMALY_ENTITY} AND n.entity_id = ${cause}
+      AND (n.created_at AT TIME ZONE t.timezone)::date = (now() AT TIME ZONE t.timezone)::date`);
+  if (Number(rows[0]?.n ?? 0) > 0) return;
+  await notify({ tenantId }, {
+    type: "system_alert", severity: "warning",
+    title: "A till sale used a balance it had not reserved",
+    body: `${summary}. Order ${orderId}. Further sales with this cause today are in the audit log (loyalty.tender_anomaly).`,
+    entityType: ANOMALY_ENTITY, entityId: cause,
+    targets: [{ role: "owner" }], channels: ["in_app"],
   }, tx);
 }
+
+const ANOMALY_ENTITY = "loyalty_tender_anomaly";
 
 /**
  * Releases holds no sale redeemed within `olderThanMs` (a crashed till) —
  * the daily sweep (spec §6). A sale replaying one later is still recorded
- * (`loyalty.claim_late`).
+ * (`loyalty.tender_anomaly`, cause `claim_released`).
  */
 export async function releaseStaleLoyaltyClaims(now = new Date(), olderThanMs = 24 * 3_600_000): Promise<number> {
   const all = await db.select({ id: tenants.id }).from(tenants);

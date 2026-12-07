@@ -377,6 +377,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
         orderId: placed.orderId, orderNumber: placed.orderNumber, phone: loyaltyPhone,
         claimId: input.loyalty?.claimId ?? null,
         creditTenderedMinor: tenderedMinor("store_credit"), pointsTenderedMinor: tenderedMinor("points"),
+        saleTotalMinor: Math.round(placed.total * 100),
         replay: isReplay,
       });
 
@@ -419,14 +420,17 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
 
       // Loyalty (G13): a till sale completes when it is recorded paid — the
       // goods leave the counter — so that is when it earns (spec §1). On
-      // replay too: that is how an offline sale earns.
+      // replay too: that is how an offline sale earns. The lot is dated by
+      // the SERVER's receipt of the sale, never the till's `occurredAt` — a
+      // till clock (or a payload) must not be able to backdate or extend
+      // expiry (review #1).
       if (loyaltyPhone && paymentStatus === "paid") {
         await earnForOrderTx(tx, {
           tenantId: ctx.tenantId, branchId: ctx.branchId, actorUserId: ctx.cashierUserId, actorType: "user", fingerprint: ctx.fingerprint,
         }, {
           id: placed.orderId, orderNumber: placed.orderNumber, total: money(placed.total), deliveryFee: "0",
           customerId: null, customerPhone: loyaltyPhone,
-        }, input.replay?.occurredAt ?? new Date());
+        }, new Date());
       }
 
       // Emit the audit chain for this sale on the SAME tx. order.placed was already

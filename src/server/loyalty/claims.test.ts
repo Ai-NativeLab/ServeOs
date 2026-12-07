@@ -146,8 +146,10 @@ describe("till claims: spending needs the server", () => {
     });
     expect(receipt.orderId).toBeTruthy();
     expect((await getPhoneBalance(s.tenantId, PHONE))!.balance.creditMinor).toBe(-5000);
-    const actions = (await withTenant(s.tenantId, (tx) => tx.select().from(auditEvents))).map((e) => e.action);
-    expect(actions).toContain("loyalty.claim_late");
+    // Review #1: a released hold no longer covers the tender — recorded as an anomaly, with its cause.
+    const anomalies = (await withTenant(s.tenantId, (tx) => tx.select().from(auditEvents))).filter((e) => e.action === "loyalty.tender_anomaly");
+    expect(anomalies).toHaveLength(1);
+    expect(anomalies[0].metadata).toMatchObject({ causes: ["claim_released"], debitedCredit: "50.00", claimState: "released" });
   });
 });
 
