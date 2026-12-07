@@ -57,6 +57,11 @@ describe("home page with a published section layout", () => {
     expect(withoutBanners).not.toContain("https://cdn.example/b1.jpg");
   });
 
+  it("a store with no banners renders no banners section at all (not an empty wrapper)", () => {
+    const html = render(React.createElement(RestaurantStorefront, { ...GOLDEN_PROPS, banners: [], locale: "en", sectionLayout: layout }));
+    expect([...html.matchAll(/data-section-type="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["faq", "catalog", "video"]);
+  });
+
   it("works for the shop templates too (their own catalog)", () => {
     const shop = render(React.createElement(RetailStorefront, { ...GOLDEN_PROPS, locale: "ar", sectionLayout: layout }));
     expect([...shop.matchAll(/data-section-type="([a-z_]+)"/g)].map((m) => m[1])).toEqual(["faq", "catalog", "banners", "video"]);

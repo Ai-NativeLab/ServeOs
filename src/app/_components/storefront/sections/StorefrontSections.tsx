@@ -82,9 +82,9 @@ function renderSection(
 ): ReactNode | null {
   switch (s.type) {
     case "catalog":
-      return slots.catalog ?? null;
+      return slots.catalog || null;
     case "banners":
-      return slots.banners ?? null;
+      return slots.banners || null;
     case "hero": {
       const st = s.settings;
       const heading = i18n.text(st.headingEn, st.headingAr);
