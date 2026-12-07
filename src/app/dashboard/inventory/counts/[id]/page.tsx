@@ -25,7 +25,8 @@ export default async function StockCountPage({ params, searchParams }: {
   const filter = FILTERS.find((f) => f === query.filter) ?? "all";
   // A non-uuid can name no count, and would reach Postgres as a type error.
   // A junk page number is NaN, which the read treats as page one.
-  const sheet = isUuid(id) ? await getCountSheet(ctx.tenantId, id, { page: Number(query.page), filter }) : null;
+  const q = typeof query.q === "string" ? query.q : "";
+  const sheet = isUuid(id) ? await getCountSheet(ctx.tenantId, id, { page: Number(query.page), filter, q }) : null;
   if (!sheet) notFound();
 
   const { count, locationName, branchName, rows, totals, page, pageSize, totalRows } = sheet;
@@ -81,6 +82,7 @@ export default async function StockCountPage({ params, searchParams }: {
           pageSize={pageSize}
           totalRows={totalRows}
           filter={filter}
+          query={q.trim()}
           currency={ctx.tenant.currency}
           saveAction={saveCountAction.bind(null, count.id)}
           reviewAction={reviewCountAction.bind(null, count.id)}

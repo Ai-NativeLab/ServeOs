@@ -161,6 +161,7 @@ export type CountTotals = {
 export type CountSheetFilter = "all" | "review" | "uncounted" | "counted";
 export type CountSheet = {
   count: StockCount; locationName: string; branchName: string;
+  /** `totalRows` is how many lines match the filter and search; `totals` is always the whole count. */
   rows: CountSheetRow[]; page: number; pageSize: number; totalRows: number;
   totals: CountTotals;
 };
@@ -233,7 +234,7 @@ async function countTotals(tx: Tx, count: StockCount): Promise<CountTotals> {
  */
 export async function getCountSheet(
   tenantId: string, countId: string,
-  opts: { page?: number; pageSize?: number; filter?: CountSheetFilter } = {},
+  opts: { page?: number; pageSize?: number; filter?: CountSheetFilter; q?: string } = {},
 ): Promise<CountSheet | null> {
   return withTenant(tenantId, async (tx) => {
     const [found] = await tx.select({
@@ -251,10 +252,23 @@ export async function getCountSheet(
       all: sql``, review: sql`AND ${needsReview}`,
       uncounted: sql`AND l.counted_qty IS NULL`, counted: sql`AND l.counted_qty IS NOT NULL`,
     }[filter];
-    const totalRows = {
+    // Search by name or SKU. Paging took away the browser's own find-in-page —
+    // an item on page four is not in the document — so the sheet has to offer it.
+    // `%`, `_` and `\` are escaped: they are text to find, not wildcards.
+    const q = (opts.q ?? "").trim().slice(0, 100);
+    const pattern = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    const matching = q
+      ? sql`AND (i.name_en ILIKE ${pattern} OR i.name_ar ILIKE ${pattern} OR i.sku ILIKE ${pattern})`
+      : sql``;
+
+    let totalRows = {
       all: totals.lines, review: totals.needsReview,
       uncounted: totals.lines - totals.counted, counted: totals.counted,
     }[filter];
+    if (q) {
+      const { rows: [n] } = await tx.execute<{ n: number }>(sql`SELECT COUNT(*)::int AS n ${from} ${only} ${matching}`);
+      totalRows = n.n;
+    }
 
     const pageSize = Number.isFinite(opts.pageSize) ? Math.min(Math.max(Math.trunc(opts.pageSize as number), 1), MAX_LIMIT) : COUNT_SHEET_PAGE_SIZE;
     const lastPage = Math.max(1, Math.ceil(totalRows / pageSize));
@@ -267,7 +281,7 @@ export async function getCountSheet(
     }>(sql`
       SELECT l.item_id, i.name_en, i.base_uom, l.system_qty, l.snapshot_at, l.counted_qty, l.variance_qty,
              l.version, l.acknowledged_movement_qty, ${movement} AS movement, ${needsReview} AS needs_review
-      ${from} ${only}
+      ${from} ${only} ${matching}
       ORDER BY i.name_en, i.id
       LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`);
 

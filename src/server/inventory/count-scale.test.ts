@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import pg from "pg";
 import { withTenant } from "@/db/with-tenant";
 import { getCountSheet } from "./read";
-import { adjustStock, completeCount, onHand, saveCountEntries, startCount } from "./service";
+import { addNewItemsToCount, adjustStock, completeCount, onHand, saveCountEntries, startCount } from "./service";
 import { seedInventoryTenant, seedItem, seedLocation, stockLot } from "./test-helpers";
 
 /** A kitchen with `n` items (Item 01 … Item n), 10 of each on the shelf, and a count started. */
@@ -56,6 +56,26 @@ describe("stock count at scale", () => {
     expect((await getCountSheet(tenantId, countId, { filter: "uncounted", pageSize: 3 }))!)
       .toMatchObject({ totalRows: 4, rows: [{ nameEn: "Item 02" }, { nameEn: "Item 03" }, { nameEn: "Item 04" }] });
     expect((await getCountSheet(tenantId, countId, { filter: "counted" }))!.totalRows).toBe(3);
+  });
+
+  it("finds items by name across the whole sheet, since a paged sheet cannot be searched in the browser", async () => {
+    const { tenantId, items, countId } = await kitchenWith(7);
+    const sugar = await seedItem(tenantId, { nameEn: "Brown Sugar 100%", baseUom: "g" });
+    await withTenant(tenantId, (tx) => addNewItemsToCount(tx, tenantId, countId));
+    await withTenant(tenantId, (tx) => saveCountEntries(tx, tenantId, countId, [{ itemId: items[6], countedQty: 9 }]));
+
+    // "item 0" is on every page of a 3-per-page sheet; the search spans them all.
+    const found = (await getCountSheet(tenantId, countId, { q: "item 0", pageSize: 3, page: 3 }))!;
+    expect(found).toMatchObject({ totalRows: 7, page: 3, rows: [{ nameEn: "Item 07" }] });
+    expect(found.totals.lines).toBe(8); // totals stay those of the whole count
+
+    expect((await getCountSheet(tenantId, countId, { q: "  SUGAR " }))!.rows.map((r) => r.itemId)).toEqual([sugar]);
+    // % and _ are text to find, not wildcards.
+    expect((await getCountSheet(tenantId, countId, { q: "100%" }))!.rows.map((r) => r.itemId)).toEqual([sugar]);
+    expect((await getCountSheet(tenantId, countId, { q: "%" }))!.totalRows).toBe(1);
+    expect((await getCountSheet(tenantId, countId, { q: "_" }))!.totalRows).toBe(0);
+    // A search narrows within a filter.
+    expect((await getCountSheet(tenantId, countId, { q: "item", filter: "counted" }))!.rows.map((r) => r.nameEn)).toEqual(["Item 07"]);
   });
 
   it("saves and completes a count in the same number of statements however many lines it has", async () => {

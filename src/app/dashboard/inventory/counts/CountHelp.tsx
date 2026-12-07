@@ -16,7 +16,7 @@ export function CountHelp() {
           shown: counted minus the system figure.
         </p>
         <p>
-          <span className="font-medium text-foreground">Stock that moves during the count.</span> Sales, deliveries
+          <span className="font-medium text-foreground">Stock that moves during the count.</span>{" "} Sales, deliveries
           and transfers after the figure was recorded appear under &quot;Moved since&quot;. If you counted the shelf
           before the stock moved, tick Acknowledge: the variance you see is still right. If you counted after it moved,
           or are not sure, press Recount: the system figure is taken again at that moment and you count the item
@@ -29,7 +29,7 @@ export function CountHelp() {
           item empty if you did not count it: it is not adjusted.
         </p>
         <p>
-          <span className="font-medium text-foreground">Lots and expiry.</span> A shortage is taken from the earliest
+          <span className="font-medium text-foreground">Lots and expiry.</span>{" "} A shortage is taken from the earliest
           lots first (for perishable items the soonest expiry first, so expired lots are written down before fresh
           ones). A surplus is added as a new lot marked COUNT-SURPLUS at the item&apos;s default cost, with no expiry
           date, because the system cannot know which delivery the extra stock came from. If surplus stock is

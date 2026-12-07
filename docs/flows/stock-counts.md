@@ -58,6 +58,17 @@ Worked example: system 10, counted 10, then 3 are sold.
 - Completing first shows a summary of the whole count and posts only the revision that was reviewed
   (`stock_counts.revision`): a line saved by anyone in between refuses the completion.
 
+## A long sheet
+
+The sheet is one line per item, so it is paged (50 lines) and searchable by name or SKU; the search
+exists because a paged sheet cannot be searched with the browser's own find. Filters show the lines not
+yet counted and the lines needing review. Counts, totals and the completion summary are always for the
+whole count, not the page on screen. Unsaved figures are saved before the page changes.
+
+Saving and completing send a fixed number of statements however many lines the count has: lines are
+written in batches, a shortage's lot draws are planned in memory and applied in one guarded update, and
+completion remains a single transaction.
+
 ## Quantities
 
 Counts are entered in the item's base unit. An item held in `each` takes whole numbers; any other unit

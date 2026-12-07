@@ -35,6 +35,30 @@ async function ownerStocksAnItem(browser: Browser, name: string, qty: string) {
   await context.close();
 }
 
+/**
+ * Starts (or resumes) the count on Roma's kitchen and brings `item` into view.
+ *
+ * The specs share one seeded database. A count left open by an earlier run is
+ * resumed rather than restarted, and an item created since it started is not on
+ * its sheet until it is added; and the sheet is paged, so the item is searched
+ * for by name rather than assumed to be on the first page.
+ */
+async function openKitchenCountOn(page: Page, item: string) {
+  // The option names its branch: every branch has a "Kitchen".
+  await page.getByLabel("Storage location").selectOption({ label: "Main Branch — Kitchen · kitchen" });
+  await page.getByRole("button", { name: "Start count" }).click();
+  await expect(page).toHaveURL(/\/dashboard\/inventory\/counts\/[0-9a-f-]{36}$/);
+  await expect(page.getByRole("button", { name: "Save progress" })).toBeVisible();
+  const addNew = page.getByRole("button", { name: /^Add (it|them) to the count$/ });
+  if (await addNew.isVisible()) {
+    await addNew.click();
+    await expect(page.getByText("Items added to the count")).toBeVisible();
+  }
+  await page.getByLabel("Find an item").fill(item);
+  await page.getByRole("button", { name: "Search" }).click();
+  await expect(page.getByRole("row", { name: new RegExp(item) })).toBeVisible();
+}
+
 test("staff counts a shelf from the dashboard and the ledger takes the adjustment", async ({ page, browser }) => {
   const item = `Count Flour ${Date.now()}`;
   await ownerStocksAnItem(browser, item, "10");
@@ -56,6 +80,10 @@ test("staff counts a shelf from the dashboard and the ledger takes the adjustmen
   // toHaveCount(0) would simply wait for the toast to time out and then pass.
   await page.waitForTimeout(1500);
   expect(await page.locator("[data-sonner-toast]").allInnerTexts()).toEqual([]);
+  // Back to the list and in again through the helper, which copes with a count
+  // an earlier run left open and with a sheet longer than one page.
+  await page.goto("/dashboard/inventory/counts");
+  await openKitchenCountOn(page, item);
 
   const row = page.getByRole("row", { name: new RegExp(item) });
   const counted = page.getByLabel(`Counted quantity for ${item}`);
@@ -87,12 +115,14 @@ test("staff counts a shelf from the dashboard and the ledger takes the adjustmen
   await expect(listed).toBeVisible();
   await listed.getByRole("link", { name: "Continue" }).click();
   await expect(page).toHaveURL(countUrl);
+  await page.getByLabel("Find an item").fill(item);
+  await page.getByRole("button", { name: "Search" }).click();
   await expect(page.getByLabel(`Counted quantity for ${item}`)).toHaveValue("7.5");
 
   // Completing first shows what will be posted, over the whole count.
   await page.getByRole("button", { name: "Complete count" }).click();
   const summary = page.getByRole("alertdialog");
-  await expect(summary.getByText(/^1 of \d+ items counted/)).toBeVisible();
+  await expect(summary.getByText(/^\d+ of \d+ items counted/)).toBeVisible();
   await expect(summary.getByText("Under (less on the shelf than the system held)")).toBeVisible();
   await summary.getByRole("button", { name: "Complete and post adjustments" }).click();
   await expect(page.getByText("Count completed — adjustments posted")).toBeVisible();
@@ -119,9 +149,7 @@ test("stock that moves during a count is flagged until the line is recounted, an
 
   await signIn(page, "staff@roma.com", "staff1234");
   await page.goto("/dashboard/inventory/counts");
-  await page.getByLabel("Storage location").selectOption({ label: "Main Branch — Kitchen · kitchen" });
-  await page.getByRole("button", { name: "Start count" }).click();
-  await expect(page).toHaveURL(/\/dashboard\/inventory\/counts\/[0-9a-f-]{36}$/);
+  await openKitchenCountOn(page, item);
 
   const row = page.getByRole("row", { name: new RegExp(item) });
   await page.getByLabel(`Counted quantity for ${item}`).fill("10");
@@ -144,7 +172,7 @@ test("stock that moves during a count is flagged until the line is recounted, an
   await page.reload();
   await expect(row.getByRole("cell").nth(2)).toHaveText(/^10\s*as of/);
   await expect(row.getByRole("cell").nth(3)).toHaveText("+5");
-  await expect(page.getByText("1 counted item has stock movement to review")).toBeVisible();
+  await expect(page.getByText(/\d+ counted items? ha(s|ve) stock movement to review/)).toBeVisible();
   // …and completing is held back until it is dealt with.
   await page.getByRole("button", { name: "Complete count" }).click();
   await expect(page.getByRole("alertdialog").getByText(/stock movement to review/)).toBeVisible();

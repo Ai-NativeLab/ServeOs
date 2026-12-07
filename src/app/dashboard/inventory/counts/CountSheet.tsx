@@ -53,11 +53,14 @@ const time = (d: Date) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2
  * against the old one is dropped and the row shows what is stored.
  */
 export function CountSheet({
-  rows, totals, page, pageSize, totalRows, filter, currency,
+  rows, totals, page, pageSize, totalRows, filter, query, currency,
   saveAction, reviewAction, completeAction, recountAction, addNewItemsAction, cancelAction, onNavigate,
 }: {
   rows: CountSheetRow[]; totals: CountTotals; page: number; pageSize: number; totalRows: number;
-  filter: CountSheetFilter; currency: string;
+  filter: CountSheetFilter;
+  /** The search the rows were fetched with ("" for none). */
+  query: string;
+  currency: string;
   saveAction: (entries: ChangedCountEntry[]) => Promise<CountActionResult>;
   reviewAction: (entries: ChangedCountEntry[]) => Promise<{ review: CountReview } | CountActionError>;
   completeAction: (entries: ChangedCountEntry[], expectedRevision?: number) => Promise<CountActionResult>;
@@ -70,6 +73,7 @@ export function CountSheet({
   const [edits, setEdits] = useState<Record<string, { text: string; version: number }>>({});
   const [acks, setAcks] = useState<Record<string, number>>({});
   const [review, setReview] = useState<CountReview | null>(null);
+  const [search, setSearch] = useState(query);
   const [busy, startBusy] = useTransition();
 
   const savedText = (row: CountSheetRow) => (row.countedQty === null ? "" : String(row.countedQty));
@@ -131,9 +135,10 @@ export function CountSheet({
     if (went(await completeAction([], reviewed.revision))) toast.success("Count completed — adjustments posted");
   });
 
-  const href = (to: { page?: number; filter?: CountSheetFilter }) => {
+  const href = (to: { page?: number; filter?: CountSheetFilter; query?: string }) => {
     const f = to.filter ?? filter;
-    return `?page=${to.page ?? 1}${f === "all" ? "" : `&filter=${f}`}`;
+    const q = (to.query ?? query).trim();
+    return `?page=${to.page ?? 1}${f === "all" ? "" : `&filter=${f}`}${q ? `&q=${encodeURIComponent(q)}` : ""}`;
   };
   const lastPage = Math.max(1, Math.ceil(totalRows / pageSize));
 
@@ -167,6 +172,29 @@ export function CountSheet({
           </p>
         </Card>
       )}
+
+      {/* A paged sheet cannot be searched with the browser's find: most of it
+          is not on the page. Its own form, so Enter searches rather than saves. */}
+      <form
+        role="search" className="mb-3 flex flex-wrap items-center gap-2"
+        onSubmit={(e) => { e.preventDefault(); leave(href({ query: search })); }}
+      >
+        <Input
+          type="search" aria-label="Find an item" placeholder="Find an item by name or SKU"
+          className="h-9 w-full sm:w-72" value={search} onChange={(e) => setSearch(e.target.value)}
+        />
+        <Button type="submit" variant="outline" size="sm" disabled={busy}>Search</Button>
+        {query && (
+          <>
+            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setSearch(""); leave(href({ query: "" })); }}>
+              Clear
+            </Button>
+            <span className="text-sm text-muted-foreground">
+              {totalRows === 1 ? "1 item matches" : `${totalRows} items match`} &quot;{query}&quot;
+            </span>
+          </>
+        )}
+      </form>
 
       <div className="mb-3 flex flex-wrap gap-2">
         {FILTERS.map((f) => (
@@ -343,9 +371,14 @@ export function CountSheet({
 function ReviewSummary({ totals: t, currency }: { totals: CountTotals; currency: string }) {
   const varianceLines = t.over + t.under;
   const costed = varianceLines - t.uncostedVarianceLines;
+  const uncounted = t.lines - t.counted;
   return (
     <div className="space-y-2 text-sm">
-      <p>{t.counted} of {t.lines} items counted. The {t.lines - t.counted} not counted are left as they are.</p>
+      <p>
+        {t.counted} of {t.lines} items counted.
+        {uncounted === 1 && " The 1 item not counted is left as it is."}
+        {uncounted > 1 && ` The ${uncounted} items not counted are left as they are.`}
+      </p>
       <ul className="space-y-1">
         <li className="flex justify-between gap-4">
           <span>Over (more on the shelf than the system held)</span>

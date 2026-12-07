@@ -17,7 +17,7 @@ const totals: CountTotals = {
 };
 const noop = async () => {};
 const sheet = (over: Partial<React.ComponentProps<typeof CountSheet>> = {}) => React.createElement(CountSheet, {
-  rows, totals, page: 1, pageSize: 50, totalRows: 3, filter: "all", currency: "EGP",
+  rows, totals, page: 1, pageSize: 50, totalRows: 3, filter: "all", query: "", currency: "EGP",
   saveAction: noop, reviewAction: async () => ({ review: { revision: 1, totals } }), completeAction: noop,
   recountAction: noop, addNewItemsAction: noop, cancelAction: noop, onNavigate: () => {},
   ...over,
@@ -74,6 +74,15 @@ describe("stock count sheet screen", () => {
     expect(html).toContain("Page 2 of 3");
     expect(html).toContain("Previous");
     expect(html).toContain("Next");
+  });
+
+  it("has a search box for finding an item on a sheet too long for one page, showing what is being searched for", () => {
+    const html = visible(renderToString(sheet({ query: "flo", rows: [rows[1]], totalRows: 1 })));
+
+    expect(html).toMatch(/<input[^>]*aria-label="Find an item"[^>]*value="flo"/);
+    expect(html).toContain("Search");
+    expect(html).toContain("Clear");
+    expect(html).toContain("1 item matches");
   });
 
   it("offers items created since the count started, a way to cancel, and says how variances reach the lots", () => {
