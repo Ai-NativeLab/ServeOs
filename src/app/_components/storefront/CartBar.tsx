@@ -9,7 +9,7 @@ export function CartBar({ count, subtotal, onOpen, currency }: { count: number; 
       <button
         type="button"
         onClick={onOpen}
-        className="card-lift flex w-full items-center justify-between rounded-full bg-primary px-5 py-3.5 text-primary-foreground transition-transform active:scale-[0.98]"
+        className="card-lift flex w-full items-center justify-between rounded-[var(--sf-button-radius,9999px)] bg-primary px-5 py-3.5 text-primary-foreground transition-transform active:scale-[0.98]"
       >
         <span className="font-sans font-semibold">
           {tn("cart.viewCart", count)}

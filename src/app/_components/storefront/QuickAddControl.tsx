@@ -49,7 +49,7 @@ export function QuickAddControl({
   }, [quantity]);
 
   const button =
-    "grid size-10 shrink-0 place-items-center rounded-full bg-primary leading-none text-primary-foreground shadow-sm transition-transform active:scale-90";
+    "grid size-10 shrink-0 place-items-center rounded-[var(--sf-button-radius,9999px)] bg-primary leading-none text-primary-foreground shadow-sm transition-transform active:scale-90";
 
   if (configurable || quantity === 0) {
     return (

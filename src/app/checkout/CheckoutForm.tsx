@@ -299,7 +299,7 @@ export function CheckoutForm({
         </p>
         <a
           href={`/checkout?slug=${encodeURIComponent(slug)}&branch=${cart.branchId}`}
-          className="mt-4 inline-flex rounded-full bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary/90 active:scale-[0.98]"
+          className="mt-4 inline-flex rounded-[var(--sf-button-radius,9999px)] bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition-all hover:bg-primary/90 active:scale-[0.98]"
         >
           {t("checkout.continueWithCartBranch")}
         </a>
@@ -387,7 +387,7 @@ export function CheckoutForm({
               </p>
               <a
                 href={`/account?next=${encodeURIComponent(`/checkout?slug=${slug}&branch=${branchId}`)}`}
-                className="mt-3 inline-flex items-center rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
+                className="mt-3 inline-flex items-center rounded-[var(--sf-button-radius,9999px)] bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90"
               >
                 {t("checkout.rxSignInCta")}
               </a>
@@ -718,7 +718,7 @@ export function CheckoutForm({
       <Button
         onClick={submit}
         disabled={submitting || proofPreparing || !name || !phone || minShortfall > 0 || missingPaymentRef}
-        className="card-lift w-full rounded-full py-6 text-base transition-all active:scale-[0.98]"
+        className="card-lift w-full rounded-[var(--sf-button-radius,9999px)] py-6 text-base transition-all active:scale-[0.98]"
       >
         {submitting
           ? t("checkout.placing")

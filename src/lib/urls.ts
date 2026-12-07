@@ -39,3 +39,18 @@ export function buildTenantUrl(
   const path = pathAndQuery.startsWith("/") ? pathAndQuery : `/${pathAndQuery}`;
   return `${protocol}://${host}${path}`;
 }
+
+/**
+ * The origins the merchant dashboard is served from — the only windows a
+ * storefront's theme preview accepts edits from. `app.<root>` everywhere;
+ * when the platform itself runs on a local root domain (dev, the e2e suite)
+ * plain localhost too, which is how those environments open the dashboard.
+ */
+export function dashboardOrigins(): string[] {
+  const app = new URL(buildTenantUrl("app")).origin;
+  const rootDomain = process.env.ROOT_DOMAIN ?? (process.env.NODE_ENV === "development" ? "serveos.localhost" : "serveos.tech");
+  if (!(rootDomain.includes("localhost") || rootDomain.startsWith("127.0.0.1"))) return [app];
+  const port = new URL(app).port;
+  const suffix = port ? `:${port}` : "";
+  return [app, `http://localhost${suffix}`, `http://127.0.0.1${suffix}`];
+}

@@ -150,7 +150,7 @@ export function ProductSheet({
               onAdd(product, selected, quantity);
               onOpenChange(false);
             }}
-            className="flex-1 rounded-full"
+            className="flex-1 rounded-[var(--sf-button-radius,9999px)]"
           >
             {product.inStock ? t("product.add", { price: money(total, currency) }) : t("common.outOfStock")}
           </Button>

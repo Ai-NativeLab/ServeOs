@@ -1,5 +1,7 @@
+import Link from "next/link";
 import { requireTenantManagePermission } from "../profile-permission";
 import { getTenantById } from "@/server/tenancy";
+import { getPublishedTheme } from "@/server/themes";
 import { updateTenantProfileAction } from "./actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -16,6 +18,8 @@ export default async function BusinessProfilePage() {
   const { tenantId } = await requireTenantManagePermission();
   const tenant = await getTenantById(tenantId);
   if (!tenant) throw new Error(`Tenant not found: ${tenantId}`);
+  // While a theme is published it owns the storefront's colours (#196).
+  const themed = (await getPublishedTheme(tenantId)) !== null;
 
   return (
     <>
@@ -52,6 +56,13 @@ export default async function BusinessProfilePage() {
               />
               <span className="font-mono text-sm text-muted-foreground">{tenant.primaryColor}</span>
             </div>
+            {themed && (
+              <p className="text-xs text-muted-foreground" data-testid="theme-owns-colour">
+                Your storefront uses a published theme, so its colours come from{" "}
+                <Link href="/dashboard/settings/theme" className="underline">Settings → Theme</Link>. This colour applies again
+                only if you revert to your original look.
+              </p>
+            )}
           </div>
           <div className="grid md:grid-cols-2 gap-4">
             <div className="grid gap-1.5">

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { buildTenantUrl } from "./urls";
+import { buildTenantUrl, dashboardOrigins } from "./urls";
 
 describe("buildTenantUrl", () => {
   beforeEach(() => {
@@ -54,5 +54,23 @@ describe("buildTenantUrl", () => {
 
     expect(buildTenantUrl("roma", "menu")).toBe("https://roma.serveos.tech/menu");
     expect(buildTenantUrl("roma", "/menu")).toBe("https://roma.serveos.tech/menu");
+  });
+});
+
+describe("dashboardOrigins (who may drive a theme preview)", () => {
+  beforeEach(() => vi.unstubAllEnvs());
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("is only the app host in production", () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    expect(dashboardOrigins()).toEqual(["https://app.serveos.tech"]);
+  });
+
+  it("also accepts plain localhost when the platform itself runs on a local domain", () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.localhost");
+    delete process.env.PORT;
+    expect(dashboardOrigins()).toEqual([
+      "http://app.serveos.localhost:3000", "http://localhost:3000", "http://127.0.0.1:3000",
+    ]);
   });
 });

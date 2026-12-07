@@ -107,3 +107,30 @@ describe("proxy locale handling on the marketing surface", () => {
     expect(res.headers.get("x-middleware-request-x-locale")).toBeNull();
   });
 });
+
+describe("proxy and the theme preview link (#196)", () => {
+  const preview = (host: string, path: string, headers: Record<string, string> = {}) =>
+    proxy(new NextRequest(`http://${host}${path}`, { headers: { host, cookie: "serveos-locale=en", ...headers } }));
+
+  it("declares the preview token to the root layout, so <body> carries the draft from the first byte", async () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    const res = await preview("roma.serveos.tech", "/?themePreview=abc_DEF-123");
+    expect(res.headers.get("x-middleware-request-x-theme-preview")).toBe("abc_DEF-123");
+  });
+
+  it("marks the preview response noindex and no-referrer, so the link never leaks or gets indexed", async () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    const res = await preview("roma.serveos.tech", "/?themePreview=abc");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+  });
+
+  it("strips a spoofed header and sets nothing without a token, or off the storefront", async () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    const plain = await preview("roma.serveos.tech", "/", { "x-theme-preview": "forged" });
+    expect(plain.headers.get("x-middleware-request-x-theme-preview")).toBeNull();
+    expect(plain.headers.get("x-robots-tag")).toBeNull();
+    const dashboard = await preview("app.serveos.tech", "/?themePreview=abc", { "x-theme-preview": "forged" });
+    expect(dashboard.headers.get("x-middleware-request-x-theme-preview")).toBeNull();
+  });
+});

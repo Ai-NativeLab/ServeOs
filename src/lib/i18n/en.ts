@@ -39,6 +39,8 @@ export const en = {
   "store.closed": "Closed",
   "store.closedOpens": "Closed · opens {time}",
   "store.minOrder": "Min {amount}",
+  "theme.previewBanner": "Theme preview — shoppers will not see this until you publish it.",
+  "theme.previewExpired": "This preview link has expired. Refresh the preview in your dashboard.",
   "store.notTakingOrders": "Not taking orders right now.",
   "store.closedPreorderAt": "Closed · pre-order for when we open at {time}",
   "store.closedPreorder": "Closed · pre-orders welcome",

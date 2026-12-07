@@ -204,7 +204,8 @@
   text-transform: uppercase;
   font-weight: 500;
   background: var(--accent);
-  color: #a2331c;
+  /* A published theme sets this to a shade that reads on its accent (#196). */
+  color: var(--sf-badge-soft-fg, #a2331c);
   padding: 3px 8px;
   border-radius: 100px;
 }
@@ -218,7 +219,7 @@
 [dir="rtl"] body[data-surface="storefront"] .eyebrow,
 [dir="rtl"] body[data-surface="storefront"] .sf-badge,
 [dir="rtl"] body[data-surface="storefront"] .sf-badge-soft {
-  font-family: var(--font-plex-arabic), var(--font-sans);
+  font-family: var(--sf-font-arabic, var(--font-plex-arabic)), var(--sf-font-sans, var(--font-sans));
   letter-spacing: 0;
 }
 [dir="rtl"] body[data-surface="storefront"] .eyebrow { font-size: 12px; }
@@ -227,10 +228,24 @@
 /* Prices and headings keep their Latin faces for digits; Arabic currency
    names and headings fall through to the Arabic sans rather than a system font. */
 [dir="rtl"] body[data-surface="storefront"] .font-display {
-  font-family: var(--font-bricolage), var(--font-plex-arabic), ui-sans-serif, sans-serif;
+  font-family: var(--sf-font-display-rtl, var(--font-bricolage), var(--font-plex-arabic), ui-sans-serif, sans-serif);
 }
 [dir="rtl"] body[data-surface="storefront"] .font-mono {
-  font-family: var(--font-jetbrains), var(--font-plex-arabic), ui-monospace, monospace;
+  font-family: var(--font-jetbrains), var(--sf-font-arabic, var(--font-plex-arabic)), ui-monospace, monospace;
+}
+
+/* Storefront theme type (#196). A published theme sets the --sf-font-* stacks
+   on <body> (every storefront page) and on the template root
+   ([data-sf-theme-root], which may carry a preview draft). Each fallback is
+   today's exact stack, so a store without a theme renders exactly as before.
+   Storefront-scoped: dashboard, admin and marketing never match these rules. */
+body[data-surface="storefront"],
+body[data-surface="storefront"] [data-sf-theme-root],
+body[data-surface="storefront"] .font-sans {
+  font-family: var(--sf-font-sans, var(--font-space-grotesk), var(--font-plex-arabic), ui-sans-serif, system-ui, sans-serif);
+}
+body[data-surface="storefront"] .font-display {
+  font-family: var(--sf-font-display, var(--font-bricolage), var(--font-space-grotesk), ui-sans-serif, sans-serif);
 }
 
 /* Marketing hero: the docket re-enters when the trade changes, so the switch reads

@@ -27,3 +27,8 @@ export const plexArabic = IBM_Plex_Sans_Arabic({
   variable: "--font-plex-arabic",
   display: "swap",
 });
+
+// The storefront theme families (#196) are NOT here: next/font ships a
+// family's CSS with whichever route imports it, and this module is imported by
+// the root layout (every surface). They live in
+// src/app/_components/storefront/theme-fonts.ts, imported only by storefront routes.

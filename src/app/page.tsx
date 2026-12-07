@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { isTenantServable } from "@/server/tenancy";
@@ -20,6 +21,22 @@ import { RetailStorefront } from "./_components/storefront/templates/RetailStore
 import { PharmacyStorefront } from "./_components/storefront/templates/PharmacyStorefront";
 import { TimberStorefront } from "./_components/storefront/templates/TimberStorefront";
 import { EmptyState } from "@/components/dashboard/EmptyState";
+import { resolveStorefrontTheme } from "@/server/themes/storefront";
+import { storefrontThemeStyle } from "@/server/themes/render";
+import { dashboardOrigins } from "@/lib/urls";
+import { ThemePreviewBridge, ThemePreviewExpired } from "./_components/storefront/ThemePreviewBridge";
+import { StorefrontThemeFonts } from "./_components/storefront/StorefrontThemeFonts";
+
+/**
+ * The customizer's preview link is a secret: its page is never indexed and
+ * never sends the link on as a referrer (as account/verify and reset do; the
+ * proxy also sets the matching response headers).
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const h = await headers();
+  if (h.get("x-surface") !== "storefront" || !h.get("x-theme-preview")) return {};
+  return { referrer: "no-referrer", robots: { index: false, follow: false } };
+}
 
 export default async function Home({
   searchParams,
@@ -48,6 +65,16 @@ export default async function Home({
           <EmptyState title={tenant.name} description={terms.gettingReadyBody[locale]} />
         </main>
       );
+    }
+
+    // The published theme, or — for the customizer's preview iframe, with one
+    // of this store's live preview tokens (declared by the proxy) — the draft.
+    // The same cached read the root layout made for <body>.
+    const theme = await resolveStorefrontTheme(tenant.id, h.get("x-theme-preview"));
+    if (theme.status === "expired") {
+      // Never pass the live look off as the draft: the customizer is told and
+      // offers a refresh.
+      return <ThemePreviewExpired dashboardOrigins={dashboardOrigins()} label={t("theme.previewExpired")} />;
     }
 
     const { branch: branchId, handoff } = await searchParams;
@@ -124,6 +151,10 @@ export default async function Home({
 
     return (
       <>
+        <StorefrontThemeFonts />
+        {theme.status === "preview" && (
+          <ThemePreviewBridge dashboardOrigins={dashboardOrigins()} label={t("theme.previewBanner")} />
+        )}
         {handoffLines.length > 0 && (
           <HandoffCartSeed branchId={handoffToken?.branchId ?? activeBranch?.id ?? null} lines={handoffLines} />
         )}
@@ -152,6 +183,7 @@ export default async function Home({
         etaLabel={etaLabel}
         minOrderLabel={minOrderLabel}
         locale={locale}
+        themeStyle={storefrontThemeStyle(theme.theme)}
         />
       </>
     );

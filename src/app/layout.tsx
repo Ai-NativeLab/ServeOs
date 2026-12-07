@@ -2,7 +2,8 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { getStorefrontMetadata, PLATFORM_ICONS } from "@/server/tenancy/storefront-metadata";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
-import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
+import { resolveStorefrontTheme } from "@/server/themes/storefront";
+import { storefrontBodyStyle } from "@/server/themes/render";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { ServiceWorkerRegister } from "./sw-register";
 import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
@@ -30,17 +31,23 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // correct dir/lang ship in the first byte: no client-side flip, no reflow.
   // Dashboard and admin get no x-locale, so en/ltr as before.
   const locale = h.get("x-locale") === "ar" ? "ar" : "en";
-  // A merchant colour is set on <body> so it also reaches the storefront pages
-  // outside the template shell (checkout, order status, account). With no
-  // merchant colour this is empty and those pages look exactly as before.
+  // The store's published theme — or, without one, its merchant colour — is
+  // set on <body> so it also reaches the storefront pages outside the template
+  // shell (checkout, order status, account) and the pop-ups rendered into
+  // <body>. With neither this is empty and those pages look exactly as before.
+  // On the customizer's preview link (the proxy's x-theme-preview, verified
+  // here) it is the DRAFT from the first byte — the same cached read the page
+  // makes, so the page's shell and <body> always agree.
   const slug = h.get("x-tenant-slug");
   const tenant = isStorefront && slug ? await getRequestTenantBySlug(slug) : null;
-  const brand = tenant ? resolveStorefrontAccent(tenant.primaryColor, "") : null;
-  const bodyStyle = brand?.source === "merchant" ? brandStyle(brand) : undefined;
+  const theme = tenant ? (await resolveStorefrontTheme(tenant.id, h.get("x-theme-preview"))).theme : null;
+  const bodyStyle = tenant ? storefrontBodyStyle(tenant.primaryColor, theme) : undefined;
   return (
     <html
       lang={locale}
       dir={locale === "ar" ? "rtl" : "ltr"}
+      // The storefront theme families are not loaded here: their CSS ships
+      // only with the storefront's own routes (<StorefrontThemeFonts>).
       className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}`}
     >
       <head>{isStorefront && <link rel="manifest" href="/manifest.webmanifest" />}</head>

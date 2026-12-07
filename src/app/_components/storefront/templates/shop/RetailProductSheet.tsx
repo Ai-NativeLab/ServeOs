@@ -171,7 +171,7 @@ export function RetailProductSheet({
               onAdd(product, variantId, quantity, isDimensional ? (parsedDims as CartLine["dimensions"]) : undefined);
               onOpenChange(false);
             }}
-            className="flex-1 rounded-full"
+            className="flex-1 rounded-[var(--sf-button-radius,9999px)]"
           >
             {t("product.add", { price: money(unitPrice * quantity, currency) })}
           </Button>

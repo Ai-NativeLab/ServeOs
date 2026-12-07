@@ -123,7 +123,7 @@ export function CartDrawer({
           {cart.lines.length > 0 && (
             <a
               href={`/checkout?slug=${encodeURIComponent(slug)}${cart.branchId ? `&branch=${cart.branchId}` : ""}`}
-              className="card-lift mt-4 block rounded-full bg-primary p-3.5 text-center font-sans font-semibold text-primary-foreground transition-all hover:bg-primary/90 active:scale-[0.98]"
+              className="card-lift mt-4 block rounded-[var(--sf-button-radius,9999px)] bg-primary p-3.5 text-center font-sans font-semibold text-primary-foreground transition-all hover:bg-primary/90 active:scale-[0.98]"
             >
               {t("cart.checkout")}
             </a>
