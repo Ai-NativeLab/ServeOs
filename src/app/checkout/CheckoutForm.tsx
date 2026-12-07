@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { EXIT_OFFER_EVENT } from "./exit-offer";
 import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_components/cart";
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
@@ -134,6 +135,12 @@ export function CheckoutForm({
   // the shopper applied. Totals come from the same evaluator placeOrder runs.
   const [offers, setOffers] = useState<PromotionRule[]>(promotionRules);
   const [couponInput, setCouponInput] = useState("");
+  // The exit offer (#237) hands its code to this field; Apply stays the shopper's.
+  useEffect(() => {
+    const onCode = (e: Event) => setCouponInput(String((e as CustomEvent<{ code?: string }>).detail?.code ?? ""));
+    window.addEventListener(EXIT_OFFER_EVENT, onCode);
+    return () => window.removeEventListener(EXIT_OFFER_EVENT, onCode);
+  }, []);
   const [couponRule, setCouponRule] = useState<PromotionRule | null>(null);
   const [couponError, setCouponError] = useState<string | null>(null);
   const [couponBusy, setCouponBusy] = useState(false);

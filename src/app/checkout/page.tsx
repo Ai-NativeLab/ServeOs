@@ -14,6 +14,8 @@ import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
+import { ExitOffer } from "./ExitOffer";
+import { getConversionSettings } from "@/server/conversion";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { loadPromotionRules } from "@/server/promotions";
 
@@ -65,6 +67,8 @@ export default async function CheckoutPage({
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
   ]);
   const bundleProductIds = (await listBundles(tenant.id)).map((b) => b.bundleProductId);
+  // Exit or idle offer (#237): off unless the store turned it on.
+  const { exitOffer } = await getConversionSettings(tenant.id);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
     branches.length === 1 ? branches[0] : (branches.find((b) => b.id === branchParam) ?? null);
@@ -131,6 +135,9 @@ export default async function CheckoutPage({
           promotionRules={promotionRules}
           timeZone={tenant.timezone}
         />
+        {exitOffer.enabled && exitOffer.couponCode && (
+          <ExitOffer couponCode={exitOffer.couponCode} messageEn={exitOffer.messageEn} messageAr={exitOffer.messageAr} />
+        )}
       </div>
     </main>
   );
