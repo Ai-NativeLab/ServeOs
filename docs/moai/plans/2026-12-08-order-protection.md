@@ -37,5 +37,5 @@ per item; push after each item whose tests pass.
 - [x] `/dashboard/settings/protection` (`customers:manage`), all settings, audited.
 
 ## Verification
-- [ ] `npx tsc --noEmit`, `npx eslint`, targeted tests per item; full `npm run test`;
-      Playwright for a blocked phone and a per-phone limit if the e2e suite runs.
+- [x] `npx tsc --noEmit`, `npx eslint`, targeted tests per item; full `npm run test` (301 files, 2,766 tests);
+      Playwright spec `tests/e2e/order-protection.spec.ts` written but NOT run: port 3000 was held by another worktree's dev server.
