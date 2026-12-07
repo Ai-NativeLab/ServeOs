@@ -10,6 +10,7 @@ import { createCategory, createProduct, updateProduct } from "@/server/catalog/s
 import { setVatEnabled } from "@/server/tenancy/settings";
 import { placeOrder } from "@/server/ordering/service";
 import { orders } from "@/server/ordering/schema";
+import { products } from "@/server/catalog/schema";
 import { lowStockCounts, recentOrderNotices } from "./urgency";
 
 // Conversion spec §0, §6: urgency from real records only.
@@ -48,34 +49,83 @@ describe("low stock", () => {
 });
 
 describe("recently ordered", () => {
+  type Setup = Awaited<ReturnType<typeof setup>>;
+  /** One completed order of `productId`, delivered to `areaId` or picked up. */
+  async function completedOrder(s: Setup, productId: string, areaId: string | null, who = "Mona Hassan", phone = "01012345678") {
+    const placed = await placeOrder(s.t.id, {
+      branchId: s.branch.id, customerName: who, customerPhone: phone,
+      ...(areaId ? { fulfillmentType: "delivery" as const, areaId, addressText: "Flat 4, 9 Road 233" } : { fulfillmentType: "pickup" as const }),
+      lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
+    });
+    await withTenant(s.t.id, (tx) => tx.update(orders).set({ status: "completed" }).where(eq(orders.id, placed.orderId)));
+    return placed;
+  }
+
   it("comes from completed orders in the window: product and area only, never a name or a phone", async () => {
-    const { t, branch, tea, cake, area } = await setup("urg-recent");
-    const delivered = await placeOrder(t.id, {
-      branchId: branch.id, fulfillmentType: "delivery", areaId: area.id, addressText: "Flat 4, 9 Road 233",
-      customerName: "Mona Hassan", customerPhone: "01012345678",
-      lines: [{ productId: tea.id, quantity: 1, selectedOptionIds: [] }],
+    const s = await setup("urg-recent");
+    for (let i = 0; i < 3; i++) await completedOrder(s, s.tea.id, s.area.id);
+    await completedOrder(s, s.cake.id, null, "Omar", "01198765432");
+    await completedOrder(s, s.cake.id, null, "Omar", "01198765432");
+    await placeOrder(s.t.id, { // pending: never shown
+      branchId: s.branch.id, fulfillmentType: "pickup", customerName: "Pending", customerPhone: "01011111111",
+      lines: [{ productId: s.cake.id, quantity: 1, selectedOptionIds: [] }],
     });
-    const pickedUp = await placeOrder(t.id, {
-      branchId: branch.id, fulfillmentType: "pickup", customerName: "Omar", customerPhone: "01198765432",
-      lines: [{ productId: cake.id, quantity: 1, selectedOptionIds: [] }],
-    });
-    await placeOrder(t.id, { // pending: never shown
-      branchId: branch.id, fulfillmentType: "pickup", customerName: "Pending", customerPhone: "01011111111",
-      lines: [{ productId: cake.id, quantity: 1, selectedOptionIds: [] }],
-    });
-    for (const id of [delivered.orderId, pickedUp.orderId]) {
-      await withTenant(t.id, (tx) => tx.update(orders).set({ status: "completed" }).where(eq(orders.id, id)));
-    }
-    const notices = await recentOrderNotices(t.id, 48);
-    expect(notices).toHaveLength(2);
+    const notices = await recentOrderNotices(s.t.id, 48);
+    expect(notices).toHaveLength(5);
     expect(notices.map((n) => [n.productNameEn, n.areaNameEn, n.areaNameAr]).sort()).toEqual([
-      ["Cake", null, null], ["Tea", "Maadi", "المعادي"],
+      ["Cake", null, null], ["Cake", null, null], ["Tea", "Maadi", "المعادي"], ["Tea", "Maadi", "المعادي"], ["Tea", "Maadi", "المعادي"],
     ]);
     // The payload carries nothing that could identify or reach a customer.
     const payload = JSON.stringify(notices);
     for (const secret of ["Mona", "Hassan", "Omar", "0101", "0119", "Flat", "Road 233"]) expect(payload).not.toContain(secret);
-    expect(Object.keys(notices[0]).sort()).toEqual(["areaNameAr", "areaNameEn", "minutesAgo", "productNameAr", "productNameEn"]);
+    expect(Object.keys(notices[0]).sort()).toEqual(["areaNameAr", "areaNameEn", "hoursAgo", "productNameAr", "productNameEn"]);
     // Outside the window: nothing.
-    expect(await recentOrderNotices(t.id, 1, new Date(Date.now() + 5 * 3_600_000))).toEqual([]);
+    expect(await recentOrderNotices(s.t.id, 1, new Date(Date.now() + 5 * 3_600_000))).toEqual([]);
+  });
+
+  it("shows nothing until the store had five qualifying orders in the window", async () => {
+    const s = await setup("urg-five");
+    for (let i = 0; i < 4; i++) await completedOrder(s, s.tea.id, null);
+    expect(await recentOrderNotices(s.t.id, 48)).toEqual([]);
+    await completedOrder(s, s.cake.id, null);
+    expect(await recentOrderNotices(s.t.id, 48)).toHaveLength(5);
+  });
+
+  it("never names an area that had fewer than three orders in the window", async () => {
+    const s = await setup("urg-area");
+    const quiet = await createDeliveryArea(s.t.id, s.branch.id, { nameEn: "Quiet Lane", nameAr: "حارة", deliveryFee: "10", minOrderAmount: "0" });
+    for (let i = 0; i < 3; i++) await completedOrder(s, s.tea.id, s.area.id);
+    await completedOrder(s, s.cake.id, quiet.id);
+    await completedOrder(s, s.cake.id, quiet.id);
+    const notices = await recentOrderNotices(s.t.id, 48);
+    expect(notices).toHaveLength(5);
+    expect(JSON.stringify(notices)).not.toContain("Quiet Lane");
+    expect(JSON.stringify(notices)).not.toContain("حارة");
+    expect(notices.filter((n) => n.areaNameEn === "Maadi")).toHaveLength(3);
+    expect(notices.filter((n) => n.productNameEn === "Cake").every((n) => n.areaNameEn === null && n.areaNameAr === null)).toBe(true);
+  });
+
+  it("never shows a prescription-only product, and those orders do not count toward the five", async () => {
+    const s = await setup("urg-rx");
+    const pill = await createProduct(s.t.id, { nameEn: "Pill", nameAr: "حبوب", basePrice: "50", categoryId: s.tea.categoryId });
+    await updateProduct(s.t.id, pill.id, { isPublished: true });
+    await withTenant(s.t.id, (tx) => tx.update(products).set({ requiresPrescription: true }).where(eq(products.id, pill.id)));
+    for (let i = 0; i < 4; i++) await completedOrder(s, s.tea.id, null);
+    await completedOrder(s, pill.id, null);
+    expect(await recentOrderNotices(s.t.id, 48)).toEqual([]);
+    await completedOrder(s, s.cake.id, null);
+    const notices = await recentOrderNotices(s.t.id, 48);
+    expect(notices).toHaveLength(5);
+    expect(JSON.stringify(notices)).not.toContain("Pill");
+  });
+
+  it("rounds the time to the hour", async () => {
+    const s = await setup("urg-hour");
+    for (let i = 0; i < 5; i++) await completedOrder(s, s.tea.id, null);
+    const latest = Math.max(...(await withTenant(s.t.id, (tx) => tx.select().from(orders))).map((o) => o.placedAt.getTime()));
+    const placedAt = new Date(latest);
+    const at = (ms: number) => new Date(placedAt.getTime() + ms);
+    expect((await recentOrderNotices(s.t.id, 48, at(7 * 60_000)))[0].hoursAgo).toBe(1);
+    expect((await recentOrderNotices(s.t.id, 48, at(155 * 60_000)))[0].hoursAgo).toBe(3);
   });
 });

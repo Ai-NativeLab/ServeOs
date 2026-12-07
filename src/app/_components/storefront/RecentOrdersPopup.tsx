@@ -42,9 +42,8 @@ export function RecentOrdersPopup({ slug }: { slug: string }) {
   if (!shown) return null;
   const product = text(shown.productNameEn, shown.productNameAr);
   const area = shown.areaNameEn ? text(shown.areaNameEn, shown.areaNameAr ?? shown.areaNameEn) : null;
-  const ago = shown.minutesAgo < 60
-    ? t("urgency.minutesAgo", { count: Math.max(1, shown.minutesAgo) })
-    : t("urgency.hoursAgo", { count: Math.round(shown.minutesAgo / 60) });
+  // To the hour only (review #237): a minute-exact time can point at one shopper.
+  const ago = t("urgency.hoursAgo", { count: shown.hoursAgo });
   return (
     <div role="status" aria-live="polite" data-testid="recent-order"
       className="fixed bottom-24 start-4 z-40 max-w-xs rounded-xl border border-border bg-card px-4 py-3 text-sm shadow-lg">
