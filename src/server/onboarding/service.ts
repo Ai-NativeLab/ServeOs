@@ -8,7 +8,8 @@ import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { onboardingApplications } from "./schema";
 import { isDemoSlug } from "@/server/demo/entry";
-import { VERTICAL_IDS, type VerticalId } from "@/server/verticals";
+import { VERTICAL_IDS, getCapabilities, type VerticalId } from "@/server/verticals";
+import { branches } from "@/server/branches/schema";
 import { isValidSlug } from "./slug";
 
 export type RegisterInput = {
@@ -122,6 +123,26 @@ export async function registerTenant(input: RegisterInput): Promise<RegisterResu
         metadata: { slug: input.slug, vertical: input.vertical }, actorType: "user" },
       tx,
     );
+
+    // S1: a business without premises never manages branches, but every order
+    // still needs one (orders.branch_id). It gets one implicit branch here —
+    // empty opening hours mean "always open" (withinOpeningHours), so the store
+    // takes orders around the clock until the seller pauses it. Inserted
+    // directly rather than through createBranch: it is the tenant's first
+    // branch, inside the registration transaction, so there is no quota to ask.
+    if (!getCapabilities(input.vertical).premises) {
+      const [branch] = await tx
+        .insert(branches)
+        .values({ tenantId: tenant.id, name: input.restaurantName, openingHours: [], acceptingOrders: true })
+        .returning();
+      await recordAuditEvent(
+        { tenantId: tenant.id, branchId: branch.id, actorUserId: owner.id, fingerprint: emptyFingerprint() },
+        { action: "branch.created", entityType: "branch", entityId: branch.id,
+          summary: `Branch "${branch.name}" created`,
+          metadata: { implicit: true }, actorType: "user" },
+        tx,
+      );
+    }
 
     return { tenantId: tenant.id, ownerUserId: owner.id };
   });

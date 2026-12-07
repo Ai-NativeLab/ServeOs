@@ -17,3 +17,25 @@ describe("onboardingSteps", () => {
     expect(steps.every((s) => s.href.startsWith("/dashboard/"))).toBe(true);
   });
 });
+
+describe("onboardingSteps without premises (online store, S1)", () => {
+  const base = { branchCount: 1, publishedProductCount: 0, hasOpeningHours: false, acceptingOrders: true, premises: false, shippingZoneCount: 0 };
+
+  it("drops the branch and opening-hours steps and adds shipping zones", () => {
+    const steps = onboardingSteps(base);
+    expect(steps.map((s) => s.key)).toEqual(["menu", "shipping", "live"]);
+    expect(steps.find((s) => s.key === "menu")?.label).toBe("Publish products");
+    expect(steps.find((s) => s.key === "shipping")?.href).toBe("/dashboard/settings/shipping");
+  });
+
+  it("marks shipping done once a zone exists, and never asks for opening hours", () => {
+    const byKey = (input: typeof base) => Object.fromEntries(onboardingSteps(input).map((s) => [s.key, s.done]));
+    expect(byKey(base).shipping).toBe(false);
+    expect(byKey({ ...base, shippingZoneCount: 2, publishedProductCount: 3 })).toEqual({ menu: true, shipping: true, live: true });
+  });
+
+  it("keeps the four premises steps when premises is on", () => {
+    const steps = onboardingSteps({ ...base, premises: true });
+    expect(steps.map((s) => s.key)).toEqual(["branch", "menu", "hours", "live"]);
+  });
+});

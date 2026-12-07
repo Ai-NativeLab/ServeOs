@@ -9,6 +9,7 @@ import { listOrders } from "@/server/ordering/service";
 import { getTenantById } from "@/server/tenancy";
 import { buildTenantUrl } from "@/lib/urls";
 import { onboardingSteps } from "@/lib/onboarding";
+import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import { orderStatusMeta } from "@/lib/order-status";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
@@ -31,7 +32,9 @@ export default async function DashboardHome() {
     getTenantById(tenantId),
   ]);
 
+  const caps = getCapabilities(selectStorefrontTemplate(tenant?.vertical as VerticalId));
   const steps = onboardingSteps({
+    premises: caps.premises,
     branchCount: branches.length,
     publishedProductCount: products.filter((p) => p.isPublished).length,
     hasOpeningHours: branches.some((b) => (b.openingHours ?? []).length > 0),

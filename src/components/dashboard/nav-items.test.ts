@@ -79,3 +79,16 @@ describe("prescriptions nav (P3)", () => {
     expect(dashboardNavItems(["staff"]).map((i) => i.href)).not.toContain("/dashboard/prescriptions");
   });
 });
+
+describe("dashboardNavItems without premises (online store, S1)", () => {
+  it("hides Branches — the store's one branch is implicit", () => {
+    const hrefs = dashboardNavItems(["owner"], "Products", "EG", { premises: false }).map((i) => i.href);
+    expect(hrefs).not.toContain("/dashboard/branches");
+    expect(hrefs).toContain("/dashboard/settings");
+  });
+
+  it("keeps Branches when premises is on or unstated", () => {
+    expect(dashboardNavItems(["owner"], "Menu", "EG", { premises: true }).map((i) => i.href)).toContain("/dashboard/branches");
+    expect(dashboardNavItems(["owner"], "Menu", "EG").map((i) => i.href)).toContain("/dashboard/branches");
+  });
+});

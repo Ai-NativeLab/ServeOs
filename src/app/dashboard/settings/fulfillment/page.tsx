@@ -2,6 +2,8 @@ import { Plus } from "lucide-react";
 import { requireFulfillmentPermission } from "../fulfillment-permission";
 import { listBranches, listDeliveryAreasForTenant } from "@/server/branches/service";
 import { getVatRate } from "@/server/tenancy/settings";
+import { getTenantById } from "@/server/tenancy";
+import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import { setAcceptingOrdersAction, setOpeningHoursAction, addAreaAction, deleteAreaAction, setVatAction } from "./actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -16,11 +18,16 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export default async function FulfillmentPage() {
   const { tenantId } = await requireFulfillmentPermission();
-  const [branches, vatRate, allAreas] = await Promise.all([
+  const [branches, vatRate, allAreas, tenant] = await Promise.all([
     listBranches(tenantId),
     getVatRate(tenantId),
     listDeliveryAreasForTenant(tenantId),
+    getTenantById(tenantId),
   ]);
+  // S1: a store without premises has one implicit, always-open branch — no
+  // hours, no delivery areas. All it controls here is whether it is taking
+  // orders at all.
+  const premises = getCapabilities(selectStorefrontTemplate(tenant?.vertical as VerticalId)).premises;
   const areasByBranch = allAreas.reduce<Record<string, typeof allAreas>>((acc, a) => {
     (acc[a.branchId] ??= []).push(a);
     return acc;
@@ -31,7 +38,7 @@ export default async function FulfillmentPage() {
       <PageHeader
         eyebrow="Settings"
         title="Ordering settings"
-        description="VAT, opening hours, and delivery areas per branch."
+        description={premises ? "VAT, opening hours, and delivery areas per branch." : "VAT, and whether your store is taking orders."}
       />
 
       <Card className="p-5 max-w-2xl mb-6">
@@ -45,7 +52,31 @@ export default async function FulfillmentPage() {
         </ToastForm>
       </Card>
 
-      <div className="space-y-6">
+      {!premises && (
+        <Card className="p-5 max-w-2xl">
+          <h2 className="eyebrow text-primary mb-3">Store status</h2>
+          {branches.map((b) => (
+            <div key={b.id} className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground">
+                {b.acceptingOrders
+                  ? "Your store is open around the clock. Pause it to stop new orders."
+                  : "Your store is paused. Shoppers can browse but cannot order."}
+              </p>
+              <ToastForm
+                action={setAcceptingOrdersAction.bind(null, b.id, !b.acceptingOrders)}
+                successMessage={b.acceptingOrders ? "Orders paused" : "You're live — accepting orders"}
+              >
+                <SubmitButton variant={b.acceptingOrders ? "outline" : "default"}>
+                  <span className={`size-2 rounded-full ${b.acceptingOrders ? "bg-status-ready" : "bg-status-danger"}`} />
+                  {b.acceptingOrders ? "Accepting orders — pause" : "Paused — go live"}
+                </SubmitButton>
+              </ToastForm>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {premises && <div className="space-y-6">
         {branches.map((b) => {
           const hours = b.openingHours ?? [];
           const byDay = (d: number) => hours.find((h) => h.day === d);
@@ -132,7 +163,7 @@ export default async function FulfillmentPage() {
             </Card>
           );
         })}
-      </div>
+      </div>}
     </>
   );
 }

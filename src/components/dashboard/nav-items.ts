@@ -10,7 +10,13 @@ export type NavItem = { label: string; href: string; icon: string };
  * advertise a setup screen that can never do anything. Optional and defaulting
  * to hidden: a caller with no tenant in hand gets the pre-fiscal nav unchanged.
  */
-export function dashboardNavItems(roleKeys: RoleKey[], catalogLabel = "Menu", country?: string | null): NavItem[] {
+export function dashboardNavItems(
+  roleKeys: RoleKey[],
+  catalogLabel = "Menu",
+  country?: string | null,
+  /** `premises` is the vertical's capability; false hides the branch screens (S1). */
+  opts: { premises?: boolean } = {},
+): NavItem[] {
   const has = (p: Permission) => can(roleKeys, p);
   const items: NavItem[] = [];
 
@@ -26,7 +32,8 @@ export function dashboardNavItems(roleKeys: RoleKey[], catalogLabel = "Menu", co
   if (has("inventory:view")) items.push({ label: "Inventory", href: "/dashboard/inventory", icon: "inventory" });
   if (has("purchasing:manage")) items.push({ label: "Purchasing", href: "/dashboard/purchase-orders", icon: "receipt" });
   if (has("suppliers:manage")) items.push({ label: "Suppliers", href: "/dashboard/suppliers", icon: "store" });
-  if (has("menu:manage")) items.push({ label: "Branches", href: "/dashboard/branches", icon: "store" });
+  // A store without premises has one implicit branch it never manages (S1).
+  if (has("menu:manage") && opts.premises !== false) items.push({ label: "Branches", href: "/dashboard/branches", icon: "store" });
   if (has("menu:manage")) items.push({ label: "Banners", href: "/dashboard/banners", icon: "image" });
   if (has("fulfillment:manage")) items.push({ label: "Settings", href: "/dashboard/settings", icon: "settings" });
   // Audit log is an oversight surface — owner + manager (audit:view), never staff.
