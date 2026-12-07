@@ -20,7 +20,20 @@ export const BUTTON_STYLES = ["pill", "rounded", "square"] as const;
 export type ButtonStyleId = (typeof BUTTON_STYLES)[number];
 
 /** Preset ids. Each has a definition in presets.ts (a test enforces it). */
-export const PRESET_IDS = ["classic"] as const;
+export const PRESET_IDS = [
+  "classic",
+  // menu (restaurant)
+  "dark_luxe",
+  "warm_bistro",
+  "fresh_cafe",
+  "street_food",
+  // shop (retail, pharmacy, timber)
+  "modern_clean",
+  "vibrant_market",
+  "earthy_minimal",
+  "midnight_store",
+  "care_clinic",
+] as const;
 export type PresetId = (typeof PRESET_IDS)[number];
 
 export const COLOR_TOKENS = ["background", "surface", "text", "mutedText", "primary", "accent", "border"] as const;
