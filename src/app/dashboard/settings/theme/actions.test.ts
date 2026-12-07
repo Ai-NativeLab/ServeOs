@@ -113,4 +113,12 @@ describe("theme customizer actions", () => {
     expect(redirectMock).toHaveBeenCalledWith(expect.stringContaining("/dashboard/denied?permission=storefront%3Adesign"));
     expect((await getThemeState(tenantId)).draftSaved).toBe(false);
   });
+
+  it("on a plan without custom_theme: a preset with its brand colour publishes, a custom edit is answered with the plan message", async () => {
+    const { tenantId } = await seed("owner", "basic");
+    expect(await publishThemeAction({ ...luxe, tokens: { ...luxe.tokens, primary: "#b8860b" } })).toEqual({ ok: true });
+    const res = await publishThemeAction({ ...luxe, tokens: { ...luxe.tokens, fontPairing: "clean" } });
+    expect(res).toEqual({ error: expect.stringContaining("custom_theme") });
+    expect((await getPublishedTheme(tenantId))?.tokens.fontPairing).toBe(luxe.tokens.fontPairing);
+  });
 });

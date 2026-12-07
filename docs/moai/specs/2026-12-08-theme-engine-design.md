@@ -172,18 +172,25 @@ Checked only through `hasFeature(tenantId, "custom_theme")` from
   `FeatureNotAvailableError`.
 - **Losing the feature:** the published theme keeps rendering unchanged. The merchant
   cannot edit it (the custom fields are locked and saves are refused) but can switch
-  to a preset; reverting back into a customised theme is refused.
+  to a preset; reverting back into a customised theme, or publishing a custom draft
+  saved before the downgrade, is refused.
+- The rule lives in `src/server/themes/gating.ts` (pure); the customizer mirrors it
+  to lock fields, the service enforces it.
 
-## 9. Customizer (`/dashboard/settings/theme`, permission `tenant:manage`)
+## 9. Customizer (`/dashboard/settings/theme`, permission `storefront:design`)
 
 Preset cards with swatches; token controls (colour pickers + hex, font pairing,
 radius, density, button style) with per-token contrast notes; a live preview of the
 **real storefront** in an iframe on the store's own host
 (`/?themePreview=<token>`). The preview page renders the saved draft server-side and a
-small bridge applies unsaved edits sent by `postMessage` (origin-checked both ways,
-re-validated with the same parser). Buttons: Save draft, Reset to preset, Discard
+small bridge applies unsaved edits sent by `postMessage` (origin-checked both ways —
+the bridge accepts only `app.<root>`, plus plain localhost when the root domain is
+itself local — and re-validated with the same parser). Buttons: Save draft, Reset to preset, Discard
 changes, Publish, Revert to previous. A banner on the preview (i18n, both languages)
-says it is unpublished. Server actions re-check `tenant:manage`, pass `actionAudit`,
+says it is unpublished. `storefront:design` is a new permission held by owner and
+manager (the issue gives the page to both; `tenant:manage` is owner-only); the Theme
+tab is appended last so no role's settings landing tab changes. Server actions
+re-check `storefront:design`, pass `actionAudit`,
 map `FeatureNotAvailableError`/validation errors to messages, and `revalidatePath`.
 
 ## 10. Out of scope

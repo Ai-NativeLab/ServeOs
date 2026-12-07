@@ -10,6 +10,8 @@ import { storefrontThemes, type StorefrontThemeRow } from "./schema";
 import { isPresetId, parseStoredTheme, parseThemeTokens, type StoredTheme } from "./tokens";
 import { themeFromLegacy } from "./presets";
 import { InvalidThemeError, NoThemeDraftError, NothingToRevertError } from "./errors";
+import { requiresCustomTheme } from "./gating";
+import { hasFeature, FeatureNotAvailableError } from "@/server/entitlements";
 
 /** How long a customizer preview link stays valid. */
 export const PREVIEW_TTL_MS = 60 * 60 * 1000;
@@ -24,6 +26,8 @@ export type ThemeState = {
   publishedAt: Date | null;
   publishedBy: string | null;
   canRevert: boolean;
+  /** The plan includes `custom_theme`: tokens beyond preset + brand colour may be edited. */
+  canCustomize: boolean;
   /** What a revert would restore (null = the original look). Meaningful only when canRevert. */
   revertTarget: StoredTheme | null;
 };
@@ -48,12 +52,31 @@ function revertTargetOf(row: StorefrontThemeRow | null): { theme: StoredTheme | 
   return theme ? { theme } : null;
 }
 
-async function legacyThemeFor(tenantId: string): Promise<StoredTheme> {
+async function tenantLook(tenantId: string): Promise<{ primaryColor: string | null; vertical: VerticalId }> {
   // tenants is a control table (no RLS) → plain db, as the tenancy service does.
   const [t] = await db
     .select({ primaryColor: tenants.primaryColor, vertical: tenants.vertical })
     .from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-  return themeFromLegacy(t?.primaryColor, (t?.vertical ?? "restaurant") as VerticalId);
+  return { primaryColor: t?.primaryColor ?? null, vertical: (t?.vertical ?? "restaurant") as VerticalId };
+}
+
+async function legacyThemeFor(tenantId: string): Promise<StoredTheme> {
+  const { primaryColor, vertical } = await tenantLook(tenantId);
+  return themeFromLegacy(primaryColor, vertical);
+}
+
+/** Whether the plan includes custom_theme — via entitlements only. No plan = no. */
+async function canCustomizeTheme(tenantId: string): Promise<boolean> {
+  return hasFeature(tenantId, "custom_theme").catch(() => false);
+}
+
+/** Throws FeatureNotAvailableError when `theme` edits tokens the plan does not cover. */
+async function assertThemeAllowed(tenantId: string, theme: StoredTheme | null): Promise<void> {
+  if (!theme) return;
+  const { vertical } = await tenantLook(tenantId);
+  if (requiresCustomTheme(theme, vertical) && !(await canCustomizeTheme(tenantId))) {
+    throw new FeatureNotAvailableError("custom_theme");
+  }
 }
 
 export async function getThemeState(tenantId: string): Promise<ThemeState> {
@@ -69,6 +92,7 @@ export async function getThemeState(tenantId: string): Promise<ThemeState> {
     publishedBy: row?.publishedBy ?? null,
     canRevert: target !== null,
     revertTarget: target?.theme ?? null,
+    canCustomize: await canCustomizeTheme(tenantId),
   };
 }
 
@@ -96,6 +120,7 @@ async function writeThemeRow(tx: Tx, tenantId: string, values: Partial<Omit<Stor
 /** Saves the editor's state as the draft. Not visible to shoppers until published. */
 export async function saveThemeDraft(tenantId: string, input: ThemeDraftInput, audit?: AuditActorInput): Promise<StoredTheme> {
   const theme = validateThemeDraft(input);
+  await assertThemeAllowed(tenantId, theme);
   await withTenant(tenantId, async (tx) => {
     await writeThemeRow(tx, tenantId, { draft: theme });
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -130,6 +155,8 @@ export async function publishTheme(tenantId: string, audit?: AuditActorInput): P
     const row = await readRow(tx, tenantId);
     const draft = parseStoredTheme(row?.draft);
     if (!draft) throw new NoThemeDraftError();
+    // A custom draft saved while the plan had custom_theme cannot go live after a downgrade.
+    await assertThemeAllowed(tenantId, draft);
     const before = parseStoredTheme(row?.published);
     await writeThemeRow(tx, tenantId, {
       published: draft,
@@ -153,6 +180,7 @@ export async function revertPublishedTheme(tenantId: string, audit?: AuditActorI
     const row = await readRow(tx, tenantId);
     const target = revertTargetOf(row);
     if (!target) throw new NothingToRevertError();
+    await assertThemeAllowed(tenantId, target.theme);
     const before = parseStoredTheme(row?.published);
     await tx.update(storefrontThemes).set({
       published: target.theme,

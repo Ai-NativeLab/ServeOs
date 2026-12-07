@@ -23,6 +23,8 @@ export default async function ThemeSettingsPage() {
       />
       <ThemeCustomizer
         presets={presets}
+        vertical={vertical}
+        canCustomize={state.canCustomize}
         initial={{ preset: state.draft.preset, tokens: state.draft.tokens }}
         draftSaved={state.draftSaved}
         published={state.published ? { name: PRESETS[state.published.preset].name, at: state.publishedAt ? fmt(state.publishedAt) : null } : null}

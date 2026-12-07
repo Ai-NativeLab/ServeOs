@@ -5,6 +5,8 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { compileTheme } from "@/server/themes/compile";
+import { customizedTokens, FREE_TOKENS } from "@/server/themes/gating";
+import type { VerticalId } from "@/server/verticals";
 import { PREVIEW_MESSAGE, PREVIEW_READY } from "@/server/themes/render";
 import {
   BUTTON_STYLES, COLOR_TOKENS, DENSITIES, FONT_PAIRINGS, RADII, normalizeHex,
@@ -22,6 +24,9 @@ export type PresetCard = { id: PresetId; name: string; description: string; toke
 
 type Props = {
   presets: PresetCard[];
+  vertical: VerticalId;
+  /** The plan includes custom_theme (from entitlements, server-side). */
+  canCustomize: boolean;
   /** The saved draft, else the published theme, else the store's current look. */
   initial: EditorTheme;
   draftSaved: boolean;
@@ -32,7 +37,7 @@ type Props = {
 const segment =
   "rounded-md border px-3 py-1.5 text-sm transition-colors data-[active=true]:border-primary data-[active=true]:bg-primary data-[active=true]:text-primary-foreground";
 
-export function ThemeCustomizer({ presets, initial, draftSaved, published, revert }: Props) {
+export function ThemeCustomizer({ presets, vertical, canCustomize, initial, draftSaved, published, revert }: Props) {
   const [theme, setTheme] = useState<EditorTheme>(initial);
   const [saved, setSaved] = useState<EditorTheme>(initial);
   const [pending, startTransition] = useTransition();
@@ -53,6 +58,11 @@ export function ThemeCustomizer({ presets, initial, draftSaved, published, rever
   const compiled = useMemo(() => compileTheme(theme.tokens), [theme.tokens]);
   const dirty = isDirty(theme, saved);
   const presetName = presets.find((p) => p.id === theme.preset)?.name ?? theme.preset;
+  // The plan rule (src/server/themes/gating.ts), mirrored so the editor locks
+  // what the server would refuse. A store that lost custom_theme and still
+  // has a custom theme can switch to a preset but not save these tokens.
+  const locked = (key: keyof ThemeTokens) => !canCustomize && !FREE_TOKENS.includes(key);
+  const blocked = !canCustomize && customizedTokens({ v: 1, ...theme }, vertical).length > 0;
 
   // One preview link per visit: the iframe shows the saved draft on the
   // store's own host, and unsaved edits are posted into it below.
@@ -119,6 +129,22 @@ export function ThemeCustomizer({ presets, initial, draftSaved, published, rever
           </p>
         </Card>
 
+        {!canCustomize && (
+          <Card className="p-4 text-xs" data-testid="plan-note">
+            {blocked ? (
+              <p>
+                Your custom theme stays live, but your current plan does not include custom branding, so it can no
+                longer be edited. Pick a preset to change your look.
+              </p>
+            ) : (
+              <p>
+                Presets and your brand colour are included in every plan. Changing the other colours, fonts, corners,
+                spacing and buttons needs a plan with custom branding.
+              </p>
+            )}
+          </Card>
+        )}
+
         <Card className="p-4">
           <h2 className="mb-3 text-sm font-semibold">Presets</h2>
           <div className="grid grid-cols-2 gap-2">
@@ -151,7 +177,7 @@ export function ThemeCustomizer({ presets, initial, draftSaved, published, rever
             </Button>
           </div>
           {COLOR_TOKENS.map((key) => (
-            <ColorField key={key} name={key} value={theme.tokens[key]} onChange={(v) => setToken(key, v)} />
+            <ColorField key={key} name={key} value={theme.tokens[key]} disabled={locked(key)} onChange={(v) => setToken(key, v)} />
           ))}
           {compiled.corrections.length > 0 && (
             <ul className="grid gap-1 rounded-md bg-muted p-3 text-xs" data-testid="contrast-notes" aria-live="polite">
@@ -166,6 +192,7 @@ export function ThemeCustomizer({ presets, initial, draftSaved, published, rever
             <Label htmlFor="theme-font">Fonts</Label>
             <select
               id="theme-font"
+              disabled={locked("fontPairing")}
               value={theme.tokens.fontPairing}
               onChange={(e) => setToken("fontPairing", e.target.value as ThemeTokens["fontPairing"])}
               className="h-9 w-full rounded-md border border-input bg-transparent px-3 text-sm"
@@ -173,17 +200,17 @@ export function ThemeCustomizer({ presets, initial, draftSaved, published, rever
               {FONT_PAIRINGS.map((f) => <option key={f} value={f}>{FONT_LABELS[f]}</option>)}
             </select>
           </div>
-          <Segmented label="Corners" values={RADII} labels={RADIUS_LABELS} value={theme.tokens.radius} onChange={(v) => setToken("radius", v)} />
-          <Segmented label="Spacing" values={DENSITIES} labels={DENSITY_LABELS} value={theme.tokens.density} onChange={(v) => setToken("density", v)} />
-          <Segmented label="Buttons" values={BUTTON_STYLES} labels={BUTTON_LABELS} value={theme.tokens.buttonStyle} onChange={(v) => setToken("buttonStyle", v)} />
+          <Segmented label="Corners" disabled={locked("radius")} values={RADII} labels={RADIUS_LABELS} value={theme.tokens.radius} onChange={(v) => setToken("radius", v)} />
+          <Segmented label="Spacing" disabled={locked("density")} values={DENSITIES} labels={DENSITY_LABELS} value={theme.tokens.density} onChange={(v) => setToken("density", v)} />
+          <Segmented label="Buttons" disabled={locked("buttonStyle")} values={BUTTON_STYLES} labels={BUTTON_LABELS} value={theme.tokens.buttonStyle} onChange={(v) => setToken("buttonStyle", v)} />
         </Card>
 
         <div className="flex flex-wrap gap-2">
-          <Button type="button" variant="outline" disabled={pending || !dirty}
+          <Button type="button" variant="outline" disabled={pending || !dirty || blocked}
             onClick={() => act(() => saveThemeDraftAction(input), "Draft saved", () => setSaved(theme))}>
             Save draft
           </Button>
-          <Button type="button" disabled={pending}
+          <Button type="button" disabled={pending || blocked}
             onClick={() => act(() => publishThemeAction(input), "Theme published", () => setSaved(theme))}>
             Publish
           </Button>
@@ -236,7 +263,9 @@ export function ThemeCustomizer({ presets, initial, draftSaved, published, rever
   );
 }
 
-function ColorField({ name, value, onChange }: { name: ColorToken; value: string; onChange: (v: string) => void }) {
+function ColorField({ name, value, disabled, onChange }: {
+  name: ColorToken; value: string; disabled: boolean; onChange: (v: string) => void;
+}) {
   // What is being typed, until it is a valid colour or the field is left.
   const [typing, setTyping] = useState<string | null>(null);
   const id = `theme-${name}`;
@@ -244,6 +273,7 @@ function ColorField({ name, value, onChange }: { name: ColorToken; value: string
     <div className="grid grid-cols-[auto_1fr_6.5rem] items-center gap-2">
       <input
         type="color"
+        disabled={disabled}
         aria-label={COLOR_LABELS[name].label}
         value={value}
         onChange={(e) => onChange(e.target.value.toLowerCase())}
@@ -255,6 +285,7 @@ function ColorField({ name, value, onChange }: { name: ColorToken; value: string
       </label>
       <input
         id={id}
+        disabled={disabled}
         value={typing ?? value}
         onChange={(e) => {
           setTyping(e.target.value);
@@ -269,15 +300,15 @@ function ColorField({ name, value, onChange }: { name: ColorToken; value: string
   );
 }
 
-function Segmented<T extends string>({ label, values, labels, value, onChange }: {
-  label: string; values: readonly T[]; labels: Record<T, string>; value: T; onChange: (v: T) => void;
+function Segmented<T extends string>({ label, values, labels, value, disabled, onChange }: {
+  label: string; values: readonly T[]; labels: Record<T, string>; value: T; disabled: boolean; onChange: (v: T) => void;
 }) {
   return (
     <div className="grid gap-1.5">
       <span className="text-sm font-medium">{label}</span>
       <div className="flex flex-wrap gap-1" role="radiogroup" aria-label={label}>
         {values.map((v) => (
-          <button key={v} type="button" role="radio" aria-checked={value === v} data-active={value === v} className={segment} onClick={() => onChange(v)}>
+          <button key={v} type="button" role="radio" aria-checked={value === v} data-active={value === v} disabled={disabled} className={`${segment} disabled:opacity-50`} onClick={() => onChange(v)}>
             {labels[v]}
           </button>
         ))}

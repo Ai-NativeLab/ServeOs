@@ -9,6 +9,8 @@ import { startTrial } from "@/server/subscription/service";
 import { auditEvents } from "@/server/audit/schema";
 import { verifyChain } from "@/server/audit/verifier";
 import type { AuditActorInput } from "@/server/audit/service";
+import { FeatureNotAvailableError } from "@/server/entitlements";
+import { plans, subscriptions } from "@/server/subscription/schema";
 import { storefrontThemes } from "./schema";
 import { presetTokens, themeFromLegacy } from "./presets";
 import {
@@ -163,5 +165,63 @@ describe("storefront_themes RLS", () => {
     expect(await withTenant(a.tenantId, (tx) => tx.select().from(storefrontThemes))).toHaveLength(1);
     expect(await withTenant(b.tenantId, (tx) => tx.select().from(storefrontThemes))).toHaveLength(0);
     expect(await db.select().from(storefrontThemes)).toHaveLength(0);
+  });
+});
+
+describe("plan gating (custom_theme, via entitlements)", () => {
+  async function onBasic(over: Partial<Parameters<typeof setup>[0]> = {}) {
+    const s = await setup(over);
+    const [basic] = await db.select().from(plans).where(eq(plans.key, "basic"));
+    await db.update(subscriptions).set({ planId: basic.id }).where(eq(subscriptions.tenantId, s.tenantId));
+    return s;
+  }
+  const custom = { preset: "dark_luxe", tokens: { ...presetTokens("dark_luxe", "restaurant"), radius: "xl" } };
+
+  it("every plan can save and publish a preset, with its own brand colour", async () => {
+    const { tenantId, audit } = await onBasic();
+    const t = { preset: "dark_luxe", tokens: { ...presetTokens("dark_luxe", "restaurant"), primary: "#b8860b" } };
+    await saveThemeDraft(tenantId, t, audit);
+    await publishTheme(tenantId, audit);
+    expect((await getPublishedTheme(tenantId))?.tokens.primary).toBe("#b8860b");
+    expect((await getThemeState(tenantId)).canCustomize).toBe(false);
+  });
+
+  it("custom token edits need custom_theme: save and publish are refused, nothing changes", async () => {
+    const { tenantId, audit } = await onBasic();
+    await expect(saveThemeDraft(tenantId, custom, audit)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    expect((await getThemeState(tenantId)).draftSaved).toBe(false);
+    expect(await events(tenantId, "theme.draft_saved")).toHaveLength(0);
+  });
+
+  it("a plan with custom_theme can edit any token", async () => {
+    const { tenantId, audit } = await setup(); // pro
+    await saveThemeDraft(tenantId, custom, audit);
+    await publishTheme(tenantId, audit);
+    expect((await getPublishedTheme(tenantId))?.tokens.radius).toBe("xl");
+    expect((await getThemeState(tenantId)).canCustomize).toBe(true);
+  });
+
+  it("a store that loses the feature keeps its published custom theme but cannot edit it, or revert back into one", async () => {
+    const { tenantId, audit } = await setup(); // pro
+    await saveThemeDraft(tenantId, custom, audit);
+    await publishTheme(tenantId, audit);
+    const [basic] = await db.select().from(plans).where(eq(plans.key, "basic"));
+    await db.update(subscriptions).set({ planId: basic.id }).where(eq(subscriptions.tenantId, tenantId));
+
+    // Still live, exactly as published.
+    expect((await getPublishedTheme(tenantId))?.tokens.radius).toBe("xl");
+    // Editing it (even only the brand colour, since the rest stays custom) is refused.
+    await expect(saveThemeDraft(tenantId, { ...custom, tokens: { ...custom.tokens, primary: "#123456" } }, audit))
+      .rejects.toBeInstanceOf(FeatureNotAvailableError);
+    // Republishing a custom draft saved before the downgrade is refused too.
+    await expect(publishTheme(tenantId, audit)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    expect((await getPublishedTheme(tenantId))?.tokens.radius).toBe("xl");
+
+    // Switching to a preset is allowed…
+    await saveThemeDraft(tenantId, { preset: "warm_bistro", tokens: presetTokens("warm_bistro", "restaurant") }, audit);
+    await publishTheme(tenantId, audit);
+    // …but reverting back into the custom theme is not.
+    await expect(revertPublishedTheme(tenantId, audit)).rejects.toBeInstanceOf(FeatureNotAvailableError);
+    expect((await getPublishedTheme(tenantId))?.preset).toBe("warm_bistro");
   });
 });
