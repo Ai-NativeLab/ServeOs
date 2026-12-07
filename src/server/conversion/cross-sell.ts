@@ -72,10 +72,15 @@ export async function oftenBoughtTogether(tenantId: string, now = new Date()): P
       ORDER BY placed_at DESC
       LIMIT ${TOGETHER_ORDERS_SCANNED}
     ), pairs AS (
+      -- Two components of the same bundle line were not chosen together by
+      -- the shopper — the merchant put them together — so they never pair.
       SELECT DISTINCT x.order_id, x.product_id AS a, y.product_id AS b
       FROM order_items x
       JOIN order_items y ON y.order_id = x.order_id AND y.product_id <> x.product_id
+      LEFT JOIN order_item_bundles bx ON bx.order_item_id = x.id
+      LEFT JOIN order_item_bundles by_ ON by_.order_item_id = y.id
       WHERE x.order_id IN (SELECT id FROM recent)
+        AND (bx.bundle_line IS NULL OR by_.bundle_line IS NULL OR bx.bundle_line <> by_.bundle_line)
     )
     SELECT a, b, count(*)::int AS n FROM pairs
     GROUP BY a, b

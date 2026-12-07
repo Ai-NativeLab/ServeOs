@@ -9,6 +9,7 @@ import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
 import { createBranch, updateBranchOrdering, createDeliveryArea } from "@/server/branches/service";
 import { createCategory, createProduct, updateProduct } from "@/server/catalog/service";
+import { setBundleComponents } from "@/server/catalog/bundles";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { setVatEnabled } from "@/server/tenancy/settings";
 import { placeOrder, getOrder, cancelOrderByToken, transitionStatus, markPaid } from "@/server/ordering/service";
@@ -84,6 +85,22 @@ describe("related products", () => {
     expect(map[b.id]).toEqual([a.id]);
     // Off (the default): only what the merchant chose.
     expect(await crossSellMap(t.id, { oftenBoughtTogether: false })).toEqual({ [a.id]: [d.id] });
+  });
+
+  it("often bought together never pairs a bundle's own components from bundle orders", async () => {
+    const { t, branch, a, b, c } = await setup("cs-bundle");
+    const combo = await createProduct(t.id, { nameEn: "Combo", nameAr: "Combo", basePrice: "60", categoryId: a.categoryId });
+    await updateProduct(t.id, combo.id, { isPublished: true });
+    await setBundleComponents(t.id, combo.id, [{ productId: a.id, quantity: 1 }, { productId: b.id, quantity: 1 }], audit);
+    // Two bundle orders, each with C on the side.
+    for (let i = 0; i < 2; i++) await complete(t.id, (await placeOrder(t.id, order(branch.id, [combo.id, c.id]))).orderId);
+    const together = await oftenBoughtTogether(t.id);
+    expect(together[a.id] ?? []).not.toContain(b.id);
+    expect(together[b.id] ?? []).not.toContain(a.id);
+    // What was really chosen alongside the bundle still counts.
+    expect(together[c.id]).toEqual(expect.arrayContaining([a.id, b.id]));
+    expect(together[a.id]).toEqual([c.id]);
+    expect(together[b.id]).toEqual([c.id]);
   });
 
   it("the cart suggests what its products suggest, minus what is in it, at most four", () => {
