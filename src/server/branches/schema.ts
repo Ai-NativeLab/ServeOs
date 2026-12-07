@@ -1,4 +1,5 @@
-import { pgTable, uuid, text, timestamp, boolean, integer, numeric, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, integer, numeric, jsonb, uniqueIndex, index, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 
 /** One entry per weekday. day: 0=Sunday … 6=Saturday. Times are "HH:MM" 24h,
@@ -23,6 +24,22 @@ export const branches = pgTable("branches", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * The governorate (Egypt) or region (Saudi Arabia) level above delivery areas
+ * (G4, #226). Store-wide; an area of any branch may belong to one. `code` is
+ * the built-in list's key (ISO 3166-2, e.g. `EG-C`) when the governorate came
+ * from the default list, null when the merchant made it. FORCE RLS.
+ */
+export const deliveryGovernorates = pgTable("delivery_governorates", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  code: text("code"),
+  nameEn: text("name_en").notNull(),
+  nameAr: text("name_ar").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [uniqueIndex("delivery_governorates_tenant_code").on(t.tenantId, t.code).where(sql`code IS NOT NULL`)]);
+
 export const deliveryAreas = pgTable("delivery_areas", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
@@ -34,10 +51,14 @@ export const deliveryAreas = pgTable("delivery_areas", {
   etaMinutes: integer("eta_minutes"),
   isActive: boolean("is_active").notNull().default(true),
   sortOrder: integer("sort_order").notNull().default(0),
+  /** G4 (#226): the governorate this area sits in. Null for every area made
+   *  before governorates existed — they show under "Other areas". */
+  governorateId: uuid("governorate_id").references((): AnyPgColumn => deliveryGovernorates.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [index("delivery_areas_governorate").on(t.governorateId)]);
 
 export type Branch = typeof branches.$inferSelect;
 export type NewBranch = typeof branches.$inferInsert;
 export type DeliveryArea = typeof deliveryAreas.$inferSelect;
 export type NewDeliveryArea = typeof deliveryAreas.$inferInsert;
+export type DeliveryGovernorate = typeof deliveryGovernorates.$inferSelect;

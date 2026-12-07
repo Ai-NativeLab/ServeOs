@@ -1,8 +1,13 @@
 import { Plus } from "lucide-react";
 import { requireFulfillmentPermission } from "../fulfillment-permission";
-import { listBranches, listDeliveryAreasForTenant } from "@/server/branches/service";
+import { listBranches, listDeliveryAreasForTenant, listGovernorates } from "@/server/branches/service";
+import { getTenantById } from "@/server/tenancy";
+import { defaultGovernoratesFor } from "@/server/checkout-config/default-areas";
 import { getVatRate } from "@/server/tenancy/settings";
-import { setAcceptingOrdersAction, setOpeningHoursAction, addAreaAction, deleteAreaAction, setVatAction } from "./actions";
+import {
+  setAcceptingOrdersAction, setOpeningHoursAction, addAreaAction, deleteAreaAction, setVatAction,
+  updateAreaAction, importAreasAction, createGovernorateAction,
+} from "./actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
 import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton";
@@ -16,11 +21,21 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export default async function FulfillmentPage() {
   const { tenantId } = await requireFulfillmentPermission();
-  const [branches, vatRate, allAreas] = await Promise.all([
+  const [branches, vatRate, allAreas, governorates, tenant] = await Promise.all([
     listBranches(tenantId),
     getVatRate(tenantId),
     listDeliveryAreasForTenant(tenantId),
+    listGovernorates(tenantId),
+    getTenantById(tenantId),
   ]);
+  const defaults = defaultGovernoratesFor(tenant?.country ?? "EG");
+  const govWord = tenant?.country === "SA" ? "region" : "governorate";
+  const govName = new Map(governorates.map((g) => [g.id, g.nameEn]));
+  // Areas listed by governorate (in the store's order), then the ones with none.
+  const govRank = new Map(governorates.map((g, i) => [g.id, i]));
+  const byGovernorate = (list: typeof allAreas) => [...list].sort((x, y) =>
+    (x.governorateId ? govRank.get(x.governorateId) ?? 999 : 1000) - (y.governorateId ? govRank.get(y.governorateId) ?? 999 : 1000)
+    || x.sortOrder - y.sortOrder);
   const areasByBranch = allAreas.reduce<Record<string, typeof allAreas>>((acc, a) => {
     (acc[a.branchId] ??= []).push(a);
     return acc;
@@ -42,6 +57,19 @@ export default async function FulfillmentPage() {
             <Input id="vatRate" name="vatRate" type="number" step="0.1" min="0" defaultValue={vatRate} className="w-28" />
           </div>
           <SubmitButton variant="outline">Save</SubmitButton>
+        </ToastForm>
+      </Card>
+
+      <Card className="p-5 max-w-2xl mb-6">
+        <h2 className="eyebrow text-primary mb-1">{govWord === "region" ? "Regions" : "Governorates"}</h2>
+        <p className="mb-3 text-xs text-muted-foreground">
+          Shoppers pick a {govWord}, then an area. Import them per branch from the built-in list below, or add your own here.
+          {governorates.length > 0 && <> Yours: {governorates.map((g) => g.nameEn).join(", ")}.</>}
+        </p>
+        <ToastForm action={createGovernorateAction} successMessage="Added" className="flex flex-wrap items-end gap-2">
+          <Input name="nameEn" placeholder="Name (EN)" required className="w-40" />
+          <Input name="nameAr" placeholder="Name (AR)" dir="rtl" required className="w-40" />
+          <SubmitButton variant="outline" size="sm"><Plus className="size-4" />Add {govWord}</SubmitButton>
         </ToastForm>
       </Card>
 
@@ -98,12 +126,23 @@ export default async function FulfillmentPage() {
 
                 <TabsContent value="areas" className="pt-3">
                   <ul className="rounded-lg border divide-y text-sm mb-3">
-                    {(areasByBranch[b.id] ?? []).map((a) => (
-                      <li key={a.id} className="px-3 py-2 flex items-center justify-between gap-2">
-                        <span>
+                    {byGovernorate(areasByBranch[b.id] ?? []).map((a) => (
+                      <li key={a.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2" data-testid="delivery-area">
+                        <span className="min-w-36">
                           {a.nameEn}
-                          <span className="text-muted-foreground"> — fee <span className="font-mono">{Number(a.deliveryFee).toFixed(2)}</span> · min <span className="font-mono">{Number(a.minOrderAmount).toFixed(2)}</span>{a.etaMinutes ? ` · ${a.etaMinutes}m` : ""}</span>
+                          <span className="block text-xs text-muted-foreground">{a.governorateId ? govName.get(a.governorateId) : `No ${govWord}`}{a.isActive ? "" : " · off"}</span>
                         </span>
+                        <ToastForm action={updateAreaAction.bind(null, a.id)} successMessage="Area saved" className="flex flex-wrap items-center gap-1.5">
+                          <Input name="deliveryFee" aria-label={`Fee for ${a.nameEn}`} defaultValue={a.deliveryFee} inputMode="decimal" className="h-8 w-20 font-mono" />
+                          <Input name="minOrderAmount" aria-label={`Minimum for ${a.nameEn}`} defaultValue={a.minOrderAmount} inputMode="decimal" className="h-8 w-20 font-mono" />
+                          <Input name="etaMinutes" aria-label={`ETA for ${a.nameEn}`} defaultValue={a.etaMinutes ?? ""} type="number" placeholder="ETA" className="h-8 w-16" />
+                          <select name="governorateId" aria-label={`${govWord} for ${a.nameEn}`} defaultValue={a.governorateId ?? ""} className="h-8 rounded-md border border-input bg-transparent px-2 text-xs">
+                            <option value="">No {govWord}</option>
+                            {governorates.map((g) => <option key={g.id} value={g.id}>{g.nameEn}</option>)}
+                          </select>
+                          <label className="flex items-center gap-1 text-xs"><input type="checkbox" name="isActive" defaultChecked={a.isActive} className="size-4" />On</label>
+                          <SubmitButton variant="outline" size="sm">Save</SubmitButton>
+                        </ToastForm>
                         <ConfirmActionButton
                           action={deleteAreaAction.bind(null, a.id)}
                           label="Delete"
@@ -125,8 +164,35 @@ export default async function FulfillmentPage() {
                     <Input name="deliveryFee" type="number" step="0.01" placeholder="Fee" className="w-24" />
                     <Input name="minOrderAmount" type="number" step="0.01" placeholder="Min order" className="w-28" />
                     <Input name="etaMinutes" type="number" placeholder="ETA (min)" className="w-24" />
+                    <select name="governorateId" aria-label={govWord} defaultValue="" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+                      <option value="">No {govWord}</option>
+                      {governorates.map((g) => <option key={g.id} value={g.id}>{g.nameEn}</option>)}
+                    </select>
                     <SubmitButton variant="outline" size="sm"><Plus className="size-4" />Add area</SubmitButton>
                   </ToastForm>
+
+                  <details className="mt-4 rounded-lg border p-3">
+                    <summary className="cursor-pointer text-sm font-semibold">Import from the {govWord} list</summary>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Adds each chosen {govWord} and its main areas to this branch at the fee below. Areas this branch already has are left alone; edit any area&apos;s fee afterwards.
+                    </p>
+                    <ToastForm action={importAreasAction.bind(null, b.id)} successMessage="Areas imported" className="mt-3 grid gap-3">
+                      <div className="grid grid-cols-2 gap-1.5 text-sm sm:grid-cols-3">
+                        {defaults.map((g) => (
+                          <label key={g.code} className="flex items-center gap-1.5">
+                            <input type="checkbox" name="codes" value={g.code} className="size-4" />{g.en}
+                            <span className="text-xs text-muted-foreground">({g.areas.length})</span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-end gap-2">
+                        <Input name="deliveryFee" inputMode="decimal" placeholder="Fee" required className="w-24" />
+                        <Input name="minOrderAmount" inputMode="decimal" placeholder="Min order" className="w-28" />
+                        <Input name="etaMinutes" type="number" placeholder="ETA (min)" className="w-24" />
+                        <SubmitButton variant="outline" size="sm">Import</SubmitButton>
+                      </div>
+                    </ToastForm>
+                  </details>
                 </TabsContent>
               </Tabs>
             </Card>

@@ -48,3 +48,28 @@ describe("CheckoutForm renders the store's checkout fields (G4, #226)", () => {
     expect(render("ar")).toContain("اختياري");
   });
 });
+
+describe("CheckoutForm asks for the governorate, then the area (G4, #226)", () => {
+  const gov = { id: "g-c", nameEn: "Cairo", nameAr: "القاهرة", sortOrder: 0 };
+  const areas = [
+    { id: "a-1", nameEn: "Maadi", nameAr: "المعادي", deliveryFee: "30", minOrderAmount: "0", etaMinutes: 40, governorate: gov },
+    { id: "a-2", nameEn: "Old zone", nameAr: "منطقة قديمة", deliveryFee: "15", minOrderAmount: "0", etaMinutes: null, governorate: null },
+  ];
+  const renderAreas = (locale: "en" | "ar", initialAreas: typeof areas) => renderToStaticMarkup(React.createElement(
+    LocaleProvider, { locale }, React.createElement(CheckoutForm, { ...props, initialCart: cart, initialAreas }),
+  ));
+
+  it("offers the governorates (and Other areas) first, in the shopper's language", () => {
+    const en = renderAreas("en", areas);
+    expect(en).toContain('id="co-governorate"');
+    expect(en).toMatch(/<option value="g-c">Cairo<\/option>/);
+    expect(en).toContain("Other areas");
+    expect(renderAreas("ar", areas)).toMatch(/<option value="g-c">القاهرة<\/option>/);
+  });
+
+  it("keeps the single area list for a store whose areas have no governorate", () => {
+    const html = renderAreas("en", [areas[1]]);
+    expect(html).not.toContain('id="co-governorate"');
+    expect(html).toContain("Old zone");
+  });
+});

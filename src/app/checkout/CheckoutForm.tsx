@@ -16,13 +16,14 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
+import { groupAreas, OTHER_AREAS, type CheckoutArea } from "./area-choice";
 import {
   resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, COLUMN_FIELDS,
   type ResolvedCheckoutField, type CheckoutFieldKey,
 } from "@/lib/checkout-fields";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
-type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
+type Area = CheckoutArea;
 
 const CUSTOMER_KEY = "serveos.customer";
 type SavedCustomer = { name: string; phone: string; address: string; email: string };
@@ -61,6 +62,7 @@ export function CheckoutForm({
   promotionRules = [],
   timeZone = "UTC",
   checkoutFields,
+  initialAreas,
 }: {
   slug: string;
   branchId: string;
@@ -97,6 +99,8 @@ export function CheckoutForm({
   /** The store's checkout fields (G4, #226), every one, in render order.
    *  Absent = the built-in defaults (name, phone, notes). */
   checkoutFields?: ResolvedCheckoutField[];
+  /** Test seam only: production fetches the branch's areas after mount. */
+  initialAreas?: CheckoutArea[];
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
@@ -104,8 +108,11 @@ export function CheckoutForm({
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
   const [slotIso, setSlotIso] = useState<string>(slots[0]?.iso ?? "");
   const [slotDay, setSlotDay] = useState<"Today" | "Tomorrow">(slots[0]?.day ?? "Today");
-  const [areas, setAreas] = useState<Area[]>([]);
+  const [areas, setAreas] = useState<Area[]>(initialAreas ?? []);
   const [areaId, setAreaId] = useState("");
+  // Governorate, then area (#226) — only when the store has grouped its areas.
+  const [governorateId, setGovernorateId] = useState("");
+  const areaGroups = useMemo(() => groupAreas(areas), [areas]);
   const [name, setName] = useState(initialName);
   const [phone, setPhone] = useState(initialPhone);
   const [address, setAddress] = useState(initialAddress);
@@ -178,11 +185,12 @@ export function CheckoutForm({
   }, [initialCart]);
 
   useEffect(() => {
+    if (initialAreas) return;
     fetch(`/api/delivery-areas?slug=${encodeURIComponent(slug)}&branch=${branchId}`)
       .then((r) => r.json())
       .then((d) => Array.isArray(d) && setAreas(d))
       .catch(() => {});
-  }, [slug, branchId]);
+  }, [slug, branchId, initialAreas]);
 
   const rxIds = useMemo(() => new Set(rxProductIds), [rxProductIds]);
   const hasRxLine = cart.lines.some((l) => l.requiresPrescription || rxIds.has(l.productId));
@@ -640,16 +648,37 @@ export function CheckoutForm({
         )}
         {fulfillment === "delivery" && (
           <>
+            {areaGroups.structured && (
+              <div className="grid gap-1.5">
+                <Label htmlFor="co-governorate">{t(country === "SA" ? "checkout.region" : "checkout.governorate")}</Label>
+                <select
+                  id="co-governorate"
+                  value={governorateId}
+                  onChange={(e) => {
+                    setGovernorateId(e.target.value);
+                    // An area belongs to one governorate: a new governorate clears the pick.
+                    setAreaId("");
+                  }}
+                  className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+                >
+                  <option value="">{t(country === "SA" ? "checkout.selectRegion" : "checkout.selectGovernorate")}</option>
+                  {areaGroups.governorates.map((g) => (
+                    <option key={g.id} value={g.id}>{g.id === OTHER_AREAS ? t("checkout.otherAreas") : text(g.nameEn, g.nameAr)}</option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="grid gap-1.5">
               <Label htmlFor="co-area">{t("checkout.area")}</Label>
               <select
                 id="co-area"
                 value={areaId}
+                disabled={areaGroups.structured && !governorateId}
                 onChange={(e) => setAreaId(e.target.value)}
-                className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+                className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 md:text-sm"
               >
                 <option value="">{t("checkout.selectArea")}</option>
-                {areas.map((a) => (
+                {(areaGroups.structured ? areaGroups.areasIn(governorateId) : areas).map((a) => (
                   <option key={a.id} value={a.id}>
                     {t(a.etaMinutes ? "checkout.areaOptionEta" : "checkout.areaOption", {
                       name: text(a.nameEn, a.nameAr),
