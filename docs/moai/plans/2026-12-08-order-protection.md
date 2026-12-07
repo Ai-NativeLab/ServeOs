@@ -39,3 +39,20 @@ per item; push after each item whose tests pass.
 ## Verification
 - [x] `npx tsc --noEmit`, `npx eslint`, targeted tests per item; full `npm run test` (301 files, 2,766 tests);
       Playwright spec `tests/e2e/order-protection.spec.ts` written but NOT run: port 3000 was held by another worktree's dev server.
+
+## Review fixes (security review, 2026-12-08)
+- [x] Items 1–10 of the review; see spec §11.
+
+## Notes for the PR description
+- **The daily-limit refusal has its own message by design.** A block is neutral
+  ("We could not place this order. Please contact the store.") so it reveals nothing; the
+  limit tells the shopper they reached the store's daily limit for the number, because it
+  is a published store rule they can act on and it only confirms what they already know.
+- **Country and anonymiser (VPN/proxy) blocking are deferred**: no IP-intelligence source on
+  this base and the checkout stores no addresses.
+- **Deploy (migration 0071):** plain `CREATE INDEX` on `orders` and `order_status_events`
+  (the migration runner wraps each file in a transaction, so `CONCURRENTLY` is impossible):
+  apply in a quiet window, or pre-build the two indexes `CONCURRENTLY` by hand.
+- **Set `CHECKOUT_TOKEN_SECRET`** in every deployment that turns the bot check on; the
+  settings page warns when it is missing.
+
