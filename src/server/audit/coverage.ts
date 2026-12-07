@@ -62,6 +62,9 @@ export const AUDITED_SERVICE_FILES = [
   // The scheduled purge emits one summary event per store.
   "src/server/payments/offline/proof-upload.ts",
   "src/server/payments/offline/proof-cleanup.ts",
+  // Online payment gateway (#49): every connection change, payment, flag,
+  // expiry and gateway refund emits on its own transaction.
+  "src/server/payments/gateway/config.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",

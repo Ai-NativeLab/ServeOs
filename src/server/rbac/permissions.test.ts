@@ -122,3 +122,12 @@ describe("fiscal:manage (Spec 11)", () => {
     expect(PERMISSIONS).toContain("fiscal:manage");
   });
 });
+
+describe("payments:manage (#49)", () => {
+  it("is owner only — the gateway keys move the merchant's money", () => {
+    expect(ROLE_PERMISSIONS.owner).toContain("payments:manage");
+    for (const role of ["manager", "staff", "pharmacist", "super_admin"] as const) {
+      expect(ROLE_PERMISSIONS[role]).not.toContain("payments:manage");
+    }
+  });
+});

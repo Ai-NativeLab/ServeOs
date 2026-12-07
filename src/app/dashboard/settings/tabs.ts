@@ -9,6 +9,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { label: "Fulfillment", href: "/dashboard/settings/fulfillment", permission: "fulfillment:manage" },
   { label: "Taxes", href: "/dashboard/settings/taxes", permission: "fulfillment:manage" },
   { label: "Payments", href: "/dashboard/settings/payment-methods", permission: "fulfillment:manage" },
+  { label: "Online payments", href: "/dashboard/settings/online-payments", permission: "payments:manage" },
   { label: "Staff", href: "/dashboard/settings/staff", permission: "staff:invite" },
   { label: "Billing", href: "/dashboard/settings/billing", permission: "billing:manage" },
   { label: "POS devices", href: "/dashboard/settings/pos-devices", permission: "tenant:manage" },
