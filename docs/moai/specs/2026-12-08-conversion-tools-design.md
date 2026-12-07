@@ -259,3 +259,45 @@ bundles or cross-sell (WhatsApp prices bundles and quantity offers correctly thr
 engine, it just does not advertise them); sale-price end dates as countdown sources (item
 sale prices, PR #209, are not on this base — once merged, a sale price with an end date
 becomes a second countdown source).
+
+## 10. Review decisions (2026-12-08)
+
+An independent review of the first build changed these points; where they
+differ from the sections above, this section wins.
+
+- **Replay of a bundle (§3).** When the till's price disagrees with the live
+  effective bundle price, the till's price is booked as it is — never capped at
+  today's parts. Below the parts it is the ordinary bundle discount; above
+  them each component's unit price is raised to carry its share (by gross,
+  rounded up to a whole piastre per unit, the rounding returned as a bundle
+  discount), so every line still reads unit × quantity − discount = net. The
+  `pos.replay.price_drift` event lists the line under `driftedLines` with the
+  till and live unit prices.
+- **Subtotal (§1).** `placeOrder` sums line totals in whole piastres.
+- **Scoped offers and bundles (§1–§2).** A product-scoped offer, buy X get Y or
+  quantity offer naming a bundle product is refused on save (it could never
+  apply). "One live quantity offer per product" is checked under a per-tenant
+  advisory lock.
+- **Bundle availability (§3).** A component that later gains active variants
+  (with none named) or a required choice makes the bundle unavailable on the
+  menu and refused at checkout; one predicate serves save, menu and sale.
+- **Often bought together (§4).** Two components of the same bundle line never
+  pair with each other.
+- **Post-purchase (§4).** The linked order carries the first order's
+  `scheduledFor` and fulfilment; the first order is read under a row lock; the
+  offer is not shown when the branch would refuse an order for that time; when
+  the first order is cancelled or rejected, the linked order is cancelled in the
+  same transaction (a paid one exactly as any paid order is cancelled here, its
+  payment record kept for the refund). Both dashboard order pages show the link.
+- **Coupons the offers hand out (§4–§5).** The exit-offer and post-purchase
+  coupons need a per-customer limit, and are re-checked as live on every render
+  (the offer hides otherwise). Neither code is in the page: the post-purchase
+  card only says a discount applies; the exit offer fetches its code from
+  `POST /api/storefront/exit-offer` when it fires, keyed by a per-tab checkout
+  session id and rate-limited per session and client address
+  (`exit_offer_reveal`).
+- **Honest urgency (§6).** The low-stock badge sends only "low" unless the store
+  turns on `lowStockShowCount`, then the count for products at or below the
+  threshold. "Recently ordered" never shows a prescription-only product (nor
+  counts its order), shows nothing below five qualifying orders in the window,
+  names an area only with three or more of them, and gives the time to the hour.
