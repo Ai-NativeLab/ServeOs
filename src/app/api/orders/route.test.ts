@@ -137,3 +137,18 @@ describe("/api/orders offline payment fields (R4)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentProofId).toBeUndefined();
   });
 });
+
+describe("/api/orders landingPageId (#239)", () => {
+  it("forwards a landing page id so the order goes through the same placeOrder, attributed", async () => {
+    const id = "7a1c2e0a-3b4d-4c5e-8f90-123456789abc";
+    await POST(req({ landingPageId: id }));
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).landingPageId).toBe(id);
+  });
+
+  it("drops anything that is not a UUID (never reaches a uuid column)", async () => {
+    await POST(req({ landingPageId: "'; drop table orders; --" }));
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).landingPageId).toBeUndefined();
+    await POST(req({}));
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).landingPageId).toBeUndefined();
+  });
+});

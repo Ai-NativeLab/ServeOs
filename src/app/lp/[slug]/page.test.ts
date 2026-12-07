@@ -4,6 +4,7 @@ import { createLandingPage, getLandingForEditor, publishLanding, saveLandingDraf
 import { landingStore } from "@/server/landing/test-helpers";
 import { issueThemePreviewToken } from "@/server/themes";
 import { updateProduct } from "@/server/catalog/service";
+import { createBranch } from "@/server/branches/service";
 
 let requestHeaders = new Headers();
 vi.mock("next/headers", () => ({ headers: async () => requestHeaders, cookies: async () => ({ get: () => undefined }) }));
@@ -45,6 +46,16 @@ beforeEach(() => {
 });
 
 describe("/lp/[slug] — landing pages", () => {
+  it("a store with several branches asks which one first, like /checkout", async () => {
+    const s = await published();
+    await createBranch(s.tenantId, { name: "Second" });
+    on(s.slug);
+    const html = await render("clay-mug");
+    expect(html).toContain("Choose where to order from");
+    expect(html).toContain("?branch=");
+    expect(html).not.toContain('data-testid="landing-quantity"');
+  });
+
   it("renders the product's page: hero, benefits, the order form and the phone buy bar", async () => {
     const s = await published();
     on(s.slug);
@@ -54,6 +65,10 @@ describe("/lp/[slug] — landing pages", () => {
     expect(html).toContain('id="order"');
     expect(html).toMatch(/data-testid="buy-bar"[^>]*class="[^"]*sm:hidden/);
     expect(html).toContain('href="#order"');
+    // The one-page checkout: quantity, then the storefront's own checkout form.
+    expect(html).toContain('data-testid="landing-quantity"');
+    expect(html).toContain("1× Clay mug");
+    expect(html).toContain("Place order");
     expect((await generateMetadata({ params: Promise.resolve({ slug: "clay-mug" }) })).title).toBe("Clay mug · Mugs");
   });
 

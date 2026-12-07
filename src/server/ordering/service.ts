@@ -116,6 +116,12 @@ export type PlaceOrderInput = {
    * ignored; the receipt is informational, never authoritative.
    */
   paymentProofId?: string;
+  /**
+   * The landing page the order was placed on (#239). Attribution only: it is
+   * recorded when it names one of this store's published landing pages, and
+   * otherwise ignored — it never refuses or changes the order.
+   */
+  landingPageId?: string;
   channel?: "web" | "pos" | "whatsapp";
   cashierUserId?: string;
   /** Server-resolved from the customer session — NEVER accepted from a client body. */

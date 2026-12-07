@@ -74,6 +74,9 @@ export async function POST(req: NextRequest) {
     // The receipt is named by the id the upload endpoint returned — never by a
     // URL or path of the client's choosing.
     paymentProofId: isUuid(body.paymentProofId) ? body.paymentProofId : undefined,
+    // The landing page this order was placed on (#239) — a UUID or nothing.
+    // placeOrder records it only if it is one of THIS store's published pages.
+    landingPageId: isUuid(body.landingPageId) ? body.landingPageId : undefined,
     lines: Array.isArray(body.lines)
       ? (body.lines as unknown[]).map((l): PlaceOrderLine => {
           const line = (l ?? {}) as Record<string, unknown>;

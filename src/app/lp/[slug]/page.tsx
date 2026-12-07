@@ -4,7 +4,6 @@ import { notFound } from "next/navigation";
 import { isTenantServable } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { getPublishedMenu } from "@/server/catalog/service";
-import { listBranches } from "@/server/branches/service";
 import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { selectStorefrontTemplate, getVerticalStorefrontCopy, getCapabilities, VERTICAL_ACCENTS, type VerticalId } from "@/server/verticals";
 import { resolveStorefrontTheme } from "@/server/themes/storefront";
@@ -17,6 +16,8 @@ import { ThemePreviewBridge, ThemePreviewExpired } from "@/app/_components/store
 import { StorefrontThemeFonts } from "@/app/_components/storefront/StorefrontThemeFonts";
 import { footerPageLinks } from "@/app/_components/storefront/StorefrontFooter";
 import { LandingPage } from "@/app/_components/storefront/landing/LandingPage";
+import { LandingOrderForm } from "@/app/_components/storefront/landing/LandingOrderForm";
+import { loadCheckoutContext } from "@/app/checkout/checkout-context";
 
 type Params = { params: Promise<{ slug: string }> };
 
@@ -66,20 +67,50 @@ export default async function LandingRoute({ params, searchParams }: Params & { 
     return <ThemePreviewExpired dashboardOrigins={dashboardOrigins()} label={t("theme.previewExpired")} />;
   }
   if (!landing || !menu || !product) notFound();
-  const { pagesPreview } = await searchParams;
+  const { pagesPreview, branch: branchParam } = await searchParams;
 
   // A shopper's visit counts; a preview never does. A failed count never fails the page.
   if (theme.status === "live") {
     await recordLandingView(tenant.id, landing.id).catch((error) => console.error("landing view count failed", { error }));
   }
 
-  const [branches, whatsappNumber, footerPages] = await Promise.all([
-    listBranches(tenant.id),
+  // The checkout data /checkout itself uses — same fulfilment, slots,
+  // payment methods, prescription and fiscal behaviour.
+  const [checkout, whatsappNumber, footerPages] = await Promise.all([
+    loadCheckoutContext(tenant, branchParam),
     getWhatsappNumber(tenant.id),
     getRequestFooterPages(tenant.id),
   ]);
   const vertical = selectStorefrontTemplate(tenant.vertical);
   const copy = getVerticalStorefrontCopy(vertical, locale);
+  const { branch, branches } = checkout;
+
+  const orderForm = branch ? (
+    <LandingOrderForm
+      product={product}
+      landingPageId={landing.id}
+      checkout={{
+        slug: tenant.slug, branchId: branch.id, branchName: branch.name, pricing: checkout.pricing,
+        currency: tenant.currency, openNow: checkout.openNow, slots: checkout.slots, methods: checkout.methods,
+        country: tenant.country, initialName: checkout.me?.name ?? "", initialPhone: checkout.me?.phone ?? "",
+        initialAddress: checkout.me?.defaultAddressText ?? "",
+        initialEmail: checkout.fiscalEnabled ? (checkout.me?.email ?? "") : "",
+        fiscalEnabled: checkout.fiscalEnabled,
+        customer: checkout.me ? { id: checkout.me.id, name: checkout.me.name, email: checkout.me.email } : null,
+        rxProductIds: checkout.rxProductIds,
+      }}
+    />
+  ) : (
+    // Several branches and none chosen: pick one first, as /checkout asks.
+    <nav aria-label={t("landing.chooseBranch")} className="mt-4 grid gap-2">
+      <p className="text-sm font-medium">{t("landing.chooseBranch")}</p>
+      {branches.map((b) => (
+        <a key={b.id} href={`?branch=${encodeURIComponent(b.id)}#order`} className="rounded-lg border border-border px-4 py-3 text-sm font-semibold text-ink">
+          {b.name}
+        </a>
+      ))}
+    </nav>
+  );
 
   return (
     <>
@@ -98,10 +129,10 @@ export default async function LandingRoute({ params, searchParams }: Params & { 
         doc={landing.doc}
         product={product}
         menu={menu}
-        branch={branches[0] ?? null}
+        branch={branch ?? branches[0] ?? null}
         whatsappNumber={copy.showWhatsapp ? whatsappNumber : null}
         footerPages={footerPageLinks(footerPages, locale)}
-        orderForm={null}
+        orderForm={orderForm}
       />
     </>
   );
