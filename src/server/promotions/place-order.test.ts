@@ -212,3 +212,18 @@ describe("placeOrder replay (offline till) with promotions", () => {
     expect(actions).toContain("promotion.replay_drift");
   });
 });
+
+describe("getOrderPromotions (#225, item 10)", () => {
+  it("returns which promotion and code applied, with the amount per line", async () => {
+    const { getOrderPromotions } = await import("./service");
+    const { t, branch, pizza, cola } = await setup("pp-view");
+    await createPromotion(t.id, { nameEn: "Ten", code: "TEN", type: "percentage", value: "10" }, audit);
+    const res = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }, { productId: cola.id, quantity: 3 }], { couponCode: "TEN" }));
+    const o = await getOrder(t.id, res.orderId);
+    const [view] = await getOrderPromotions(t.id, res.orderId);
+    expect(view).toMatchObject({ code: "TEN", nameEn: "Ten", lineDiscount: "16.00" });
+    const byItem = Object.fromEntries(view.lines.map((l) => [o.items.find((i) => i.id === l.orderItemId)!.nameEn, l.amount]));
+    expect(byItem).toEqual({ Margherita: "10.00", Cola: "6.00" });
+    expect(await getOrderPromotions(t.id, (await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }]))).orderId)).toEqual([]);
+  });
+});

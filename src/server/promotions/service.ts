@@ -10,7 +10,7 @@ import {
   type PromotionChannel, type PromotionRule, type PromotionType, type WeeklyWindow,
 } from "@/lib/promotion-rules";
 import { couponRejectionFor } from "@/lib/promotions";
-import { promotions, type NewPromotion, type Promotion } from "./schema";
+import { promotions, orderPromotions, orderItemPromotions, type NewPromotion, type Promotion } from "./schema";
 import { DuplicateCouponCodeError, PromotionNotFoundError, PromotionValidationError, type CouponRejection } from "./errors";
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
@@ -366,4 +366,27 @@ export function couponAvailability(
 ): CouponLookup {
   const why = ruleUnavailability(rule, ctx);
   return why === null ? { ok: true, rule } : { ok: false, reason: couponRejectionFor(why) };
+}
+
+export type OrderPromotionView = {
+  id: string; promotionId: string | null; code: string | null; nameEn: string; nameAr: string; type: PromotionType;
+  lineDiscount: string; deliveryDiscount: string; overLimit: boolean;
+  /** The amount this promotion took off each order item, by order item id. */
+  lines: { orderItemId: string; amount: string }[];
+};
+
+/** Which promotions and codes applied to an order, with the amount per line
+ *  (spec §7) — for the dashboard order page. */
+export async function getOrderPromotions(tenantId: string, orderId: string): Promise<OrderPromotionView[]> {
+  if (!isUuid(orderId)) return [];
+  return withTenant(tenantId, async (tx) => {
+    const promos = await tx.select().from(orderPromotions).where(eq(orderPromotions.orderId, orderId)).orderBy(asc(orderPromotions.createdAt));
+    if (promos.length === 0) return [];
+    const lines = await tx.select().from(orderItemPromotions).where(eq(orderItemPromotions.orderId, orderId));
+    return promos.map((p) => ({
+      id: p.id, promotionId: p.promotionId, code: p.code, nameEn: p.nameEn, nameAr: p.nameAr, type: p.type,
+      lineDiscount: p.lineDiscount, deliveryDiscount: p.deliveryDiscount, overLimit: p.overLimit,
+      lines: lines.filter((l) => l.orderPromotionId === p.id).map((l) => ({ orderItemId: l.orderItemId, amount: l.amount })),
+    }));
+  });
 }
