@@ -38,8 +38,10 @@ function LockedNote({ children }: { children: React.ReactNode }) {
  * that matters — which lines belong to the order, every price, every total —
  * so nothing shown here is trusted; it is a description of intent.
  */
-export function EditOrderForm({ orderId, items, current, products, areas, locks }: {
+export function EditOrderForm({ orderId, version, items, current, products, areas, locks }: {
   orderId: string;
+  /** The order's `updatedAt` when this screen loaded — a save from a stale screen is refused. */
+  version: string;
   items: Line[];
   current: {
     fulfillmentType: "pickup" | "delivery"; areaId: string | null; areaName: string | null; deliveryFee: number;
@@ -114,8 +116,14 @@ export function EditOrderForm({ orderId, items, current, products, areas, locks 
     if (Object.keys(patch).length === 0) { toast.message("Nothing to save"); return; }
     startTransition(async () => {
       try {
-        const res = await editOrderAction(orderId, patch);
-        if ("error" in res) { toast.error(res.error); return; }
+        const res = await editOrderAction(orderId, { ...patch, expectedUpdatedAt: version });
+        if ("error" in res) {
+          toast.error(res.error);
+          // Reload the fresh order; the page keys this form by version, so it
+          // remounts with the new lines instead of keeping the stale inputs.
+          if (res.conflict) router.refresh();
+          return;
+        }
         toast.success(res.changed ? "Order updated" : "Nothing changed");
         router.push(`/dashboard/orders/${orderId}`);
         router.refresh();

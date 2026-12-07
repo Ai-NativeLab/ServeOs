@@ -11,7 +11,7 @@ import { computeOrderTotals } from "@/lib/order-totals";
 import { placeOrder, getOrder, transitionStatus, markPaid } from "./service";
 import { orderEditEvents, orders } from "./schema";
 import { editOrder, getOrderEditability, isAnythingEditable, listOrderEdits } from "./edit";
-import { OrderNotEditableError, OrderValidationError, OutOfStockError, AreaNotDeliverableError } from "./errors";
+import { OrderNotEditableError, OrderValidationError, OutOfStockError, AreaNotDeliverableError, OrderEditConflictError } from "./errors";
 import { seedOrderingTenant, type OrderingFixture } from "./test-helpers";
 
 /** A second published product (Cola, 20.00) with 10 in stock at the branch. */
@@ -422,6 +422,37 @@ describe("editOrder — what is editable, and when", () => {
     const theirs = await place(b, [{ productId: b.productId, quantity: 1 }], { notes: "theirs" });
     await expect(editOrder(a.tenantId, theirs.orderId, { notes: "mine" }, actorOf(a))).rejects.toThrow(/not found/i);
     expect((await getOrder(b.tenantId, theirs.orderId)).notes).toBe("theirs");
+  });
+});
+
+describe("editOrder — stale screens", () => {
+  it("refuses an edit made from a screen loaded before another change, and hands back the fresh order", async () => {
+    const f = await seedOrderingTenant("ed-stale");
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }]);
+    const loaded = await getOrder(f.tenantId, o.orderId); // manager A opens the edit screen
+    const line = loaded.items[0].id;
+
+    // Manager B saves first.
+    await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 2 }], expectedUpdatedAt: loaded.updatedAt.toISOString() }, actorOf(f));
+
+    // A's save, from the screen B's change made stale, is refused — not merged over B's.
+    const stale = editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity: 5 }], expectedUpdatedAt: loaded.updatedAt.toISOString() }, actorOf(f));
+    await expect(stale).rejects.toBeInstanceOf(OrderEditConflictError);
+    const err = (await stale.catch((e: unknown) => e)) as OrderEditConflictError;
+    expect(err.messageFor("en")).toMatch(/changed since you opened it/i);
+    expect(err.current.items[0].quantity).toBe(2);
+    expect(Number(err.current.total)).toBe(228);
+    expect((await getOrder(f.tenantId, o.orderId)).items[0].quantity).toBe(2);
+    expect(await listOrderEdits(f.tenantId, o.orderId)).toHaveLength(1);
+  });
+
+  it("a status change also makes the loaded screen stale", async () => {
+    const f = await seedOrderingTenant("ed-stale2");
+    const o = await place(f, [{ productId: f.productId, quantity: 1 }], { notes: "a" });
+    const loaded = await getOrder(f.tenantId, o.orderId);
+    await transitionStatus(f.tenantId, o.orderId, "confirmed", f.userId);
+    await expect(editOrder(f.tenantId, o.orderId, { notes: "b", expectedUpdatedAt: loaded.updatedAt.toISOString() }, actorOf(f)))
+      .rejects.toBeInstanceOf(OrderEditConflictError);
   });
 });
 

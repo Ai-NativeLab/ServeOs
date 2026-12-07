@@ -32,5 +32,6 @@ export { describeOrderEdit, orderHistory, type OrderHistoryEntry } from "./edit-
 export { exportOrdersCsv, planOrdersExport, csvCell, EXPORT_ROW_CAP, EXPORTED_ORDER_FIELDS } from "./export";
 export {
   BulkLimitExceededError, OrderNoteInvalidError, OrderAssigneeInvalidError, OrderNotEditableError, PosSaleNotReversibleHereError,
+  OrderEditConflictError,
   type OrderEditRefusal,
 } from "./errors";

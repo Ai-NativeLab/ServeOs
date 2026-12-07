@@ -5,7 +5,7 @@ import { requireOrderEditPermission } from "../../../orders-permission";
 import { domainErrorValue } from "../../../action-errors";
 import { headersFingerprint } from "@/server/audit/fingerprint";
 import { editOrder, type OrderEditPatch } from "@/server/ordering/edit";
-import { OrderValidationError } from "@/server/ordering/errors";
+import { OrderEditConflictError, OrderValidationError } from "@/server/ordering/errors";
 
 const MAX_LINES = 50;
 const isStr = (v: unknown): v is string => typeof v === "string";
@@ -56,6 +56,10 @@ function parsePatch(raw: unknown): OrderEditPatch | null {
   if (p.areaId !== undefined) patch.areaId = (p.areaId as string | null) || null;
   if (p.addressText !== undefined) patch.addressText = p.addressText as string | null;
   if (p.notes !== undefined) patch.notes = p.notes as string | null;
+  if (p.expectedUpdatedAt !== undefined) {
+    if (!isStr(p.expectedUpdatedAt)) return null;
+    patch.expectedUpdatedAt = p.expectedUpdatedAt;
+  }
   return patch;
 }
 
@@ -76,7 +80,7 @@ const VALIDATION_COPY: Record<string, string> = {
 
 export async function editOrderAction(
   orderId: string, payload: OrderEditPatch,
-): Promise<{ changed: boolean } | { error: string }> {
+): Promise<{ changed: boolean } | { error: string; conflict?: true }> {
   const { tenantId, user, roleKeys } = await requireOrderEditPermission();
   const patch = parsePatch(payload);
   if (!patch) return { error: "Couldn't save the changes — the form was not understood. Reload the page and try again." };
@@ -93,6 +97,12 @@ export async function editOrderAction(
     // OrderValidationError's own message is written for a customer at checkout
     // ("review your cart"). A manager editing an order needs to know which
     // input was wrong.
+    // Someone else changed the order since this screen loaded. The page is
+    // revalidated so the form reloads with the fresh order; nothing was saved.
+    if (e instanceof OrderEditConflictError) {
+      revalidatePath(`/dashboard/orders/${orderId}/edit`);
+      return { error: e.messageFor("en"), conflict: true };
+    }
     if (e instanceof OrderValidationError) {
       return { error: `Couldn't save the changes — ${VALIDATION_COPY[e.detail] ?? e.detail}.` };
     }

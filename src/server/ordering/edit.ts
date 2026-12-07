@@ -21,7 +21,8 @@ import { money } from "./money";
 import { assertLineInStock, refusesOutOfStock, resolveCatalogLine } from "./line-resolution";
 import { orderLevelDiscount, tradeDiscountFor } from "./trade-discount";
 import {
-  AreaNotDeliverableError, OrderNotEditableError, OrderNotFoundError, OrderValidationError, type OrderEditRefusal,
+  AreaNotDeliverableError, OrderEditConflictError, OrderNotEditableError, OrderNotFoundError, OrderValidationError,
+  type OrderEditRefusal,
 } from "./errors";
 import type { OrderActor } from "./notes";
 
@@ -47,6 +48,14 @@ export type OrderEditPatch = {
   addressText?: string | null;
   /** The CUSTOMER's note — not a staff note (those are `addOrderNote`). Empty clears it. */
   notes?: string | null;
+  /**
+   * The order's `updatedAt` (ISO) when the edit screen loaded it. When given,
+   * an order that has changed since — another edit, a status change, a
+   * payment — refuses the save with `OrderEditConflictError` and the fresh
+   * order, rather than overwrite a change the editor never saw. The screen
+   * always sends it.
+   */
+  expectedUpdatedAt?: string;
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -204,6 +213,11 @@ export async function editOrder(
     // this read and the UPDATE and the edit would rewrite a confirmed order.
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1).for("update");
     if (!order) throw new OrderNotFoundError();
+    // Checked against the LOCKED row, so a change that commits after this
+    // point waits for the edit and then sees its new updatedAt in turn.
+    if (patch.expectedUpdatedAt !== undefined && order.updatedAt.toISOString() !== patch.expectedUpdatedAt) {
+      throw new OrderEditConflictError(await loadDetail(tx, order));
+    }
     const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId));
     const before = snapshot(order, items);
 

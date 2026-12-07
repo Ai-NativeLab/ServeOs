@@ -70,6 +70,16 @@ describe("editOrderAction", () => {
     expect(await listOrderEdits(f.tenantId, orderId)).toEqual([]);
   });
 
+  it("refuses a save from a stale screen with a clear message, and says so as a conflict", async () => {
+    const { f, orderId, itemId } = await setup("eda-6");
+    const loadedAt = (await getOrder(f.tenantId, orderId)).updatedAt.toISOString();
+    expect(await editOrderAction(orderId, { lines: [{ orderItemId: itemId, quantity: 2 }], expectedUpdatedAt: loadedAt })).toEqual({ changed: true });
+    expect(await editOrderAction(orderId, { lines: [{ orderItemId: itemId, quantity: 4 }], expectedUpdatedAt: loadedAt }))
+      .toEqual({ error: expect.stringMatching(/changed since you opened it/i), conflict: true });
+    expect((await getOrder(f.tenantId, orderId)).items[0].quantity).toBe(2);
+    expect(await editOrderAction(orderId, { notes: "x", expectedUpdatedAt: 5 } as never)).toEqual({ error: expect.stringMatching(/couldn't save/i) });
+  });
+
   it("re-checks orders:edit inside the action", async () => {
     const { f, orderId, itemId } = await setup("eda-5");
     deny = true;

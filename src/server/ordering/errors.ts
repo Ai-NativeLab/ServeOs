@@ -1,4 +1,5 @@
 import { DomainError, type Locale } from "@/shared/errors";
+import type { OrderDetail } from "./schema";
 
 export class OrderValidationError extends DomainError {
   readonly code = "order_validation";
@@ -271,5 +272,23 @@ export class PosSaleNotReversibleHereError extends DomainError {
     return locale === "ar"
       ? "مبيعات نقطة البيع لا تُغيَّر من هنا — استخدم الاسترجاع أو الإلغاء من الكاشير"
       : "A POS sale can't be changed from here — refund or void it at the till";
+  }
+}
+
+/**
+ * #227 review: the order changed after the edit screen was loaded (another
+ * edit, a status change, a payment). Saving would overwrite a change the
+ * editor never saw, so the save is refused and the fresh order handed back.
+ */
+export class OrderEditConflictError extends DomainError {
+  readonly code = "order_edit_conflict";
+  constructor(public readonly current: OrderDetail) {
+    super("Order changed since the edit screen was loaded");
+    this.name = "OrderEditConflictError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "تغيّر هذا الطلب منذ فتحت صفحة التعديل — تم تحميل أحدث نسخة، راجعها وأعد التعديل"
+      : "This order has changed since you opened it — the latest version is loaded; review it and make your change again";
   }
 }

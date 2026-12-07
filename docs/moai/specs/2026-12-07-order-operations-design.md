@@ -281,6 +281,15 @@ Additional refusals, each with its own error code and bilingual message:
   prescription-only product cannot be added to any order by an edit.
 - **At least one item must remain.** Emptying an order is a cancellation.
 
+### Stale screens (#227 review)
+
+The edit screen sends the order's `updatedAt` from when it loaded
+(`expectedUpdatedAt`). The service compares it with the row it has locked: if
+anything changed the order since — another edit, a status change, a payment —
+the save is refused with `OrderEditConflictError` ("This order has changed
+since you opened it"), which carries the fresh order; the screen reloads with
+it. Last-writer-wins would silently undo a colleague's change.
+
 ### How money is recomputed
 
 - **Kept lines keep the price the customer was quoted.** A quantity change
