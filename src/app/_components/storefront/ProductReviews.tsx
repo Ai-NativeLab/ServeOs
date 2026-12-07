@@ -61,7 +61,7 @@ export function ReviewItem({ review: r }: { review: StorefrontReview }) {
  * text is plain and React escapes it.
  */
 export function ProductReviews({ productId, rating }: { productId: string; rating: { average: number; count: number } | null }) {
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [state, setState] = useState<{ id: string; reviews: StorefrontReview[] | null; failed: boolean } | null>(null);
   const has = Boolean(rating && rating.count > 0);
 
