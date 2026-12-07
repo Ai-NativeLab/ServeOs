@@ -334,3 +334,166 @@ Dashboard surface, all behind the permissions above.
 - **Later — additional gateways:** `TapGateway` / `CheckoutComGateway` (for `SA` tenants), `FawryGateway` (EG reference-pay), `StripeGateway` — each a new `PaymentGateway` implementation, no change to the reconciliation layers, which only ever depend on `processorTxnId` and the settlement contract.
 - **Later — integrated POS card terminals:** promote POS `card` from record-only to a captured, gateway-backed tender via the same interface, folding POS card into layer (c) settlement alongside online payments.
 - **Owner sign-off required (roadmap open questions #1, #4):** confirm **Paymob** as the first provider before implementation, and confirm whether any tenant runs a physical card terminal that should be integrated (else POS card stays record-only).
+
+---
+
+## Addendum — 2026-12-07: Part A as built (Paymob, merchant-owned accounts)
+
+**Status:** Implementation addendum for issue #49, branch `feat/49-payment-gateway`. It supersedes Part A above where the two disagree. Part B (reconciliation) is untouched and still not built.
+
+### A1. Decisions taken by the owner (not reopened here)
+
+| Decision | Choice |
+|---|---|
+| Provider | Paymob first, behind `PaymentGateway`, mirroring `BillingProvider`. |
+| Whose account | **Merchant-owned.** Each tenant connects its own Paymob account in the dashboard. ServeOS never holds merchant funds and takes no cut. |
+| Credentials | Encrypted at rest. Never returned to the browser after saving, never logged, never in audit metadata or errors. |
+| Existing methods | Cash and the offline methods (InstaPay, Vodafone Cash, mobile wallet, bank) keep working unchanged. POS card tenders stay record-only. |
+| Plan gating | **None — all plans.** Neither this spec nor the roadmap names an entitlement for online payment, so `src/server/entitlements` is not touched. |
+
+### A2. What was verified against Paymob's own documentation
+
+Every rule the code depends on, with the page it was read from on 2026-12-07. Base for short links: `https://developers.paymob.com/paymob-docs/`. Anything not on a Paymob page is in the UNVERIFIED ledger (A9), not here.
+
+| Rule | Source page |
+|---|---|
+| Create an intention: `POST https://accept.paymob.com/v1/intention/`, header `Authorization: Token <secret key>`, JSON body. `amount` is "expressed in cents"; `currency` "must match the currency of the selected Integration ID"; `payment_methods` is an array of integration ids (integers). `billing_data.first_name`, `last_name`, `email` are marked required (the documented 400 sample also requires `phone_number`). `items[].amount` must sum to `amount`. `special_reference` "returned in the transaction callback under merchant_order_id". `notification_url` receives a POST "after the transaction succeeds or fails". `redirection_url` is "Supported for Card and Wallet payment methods only". | `intention-apis/create-intention.md`, `getting-started/overview.md` (Egypt base URL `https://accept.paymob.com/`) |
+| Intention 201 response carries `id`, `client_secret`, `intention_order_id`, `payment_keys[].order_id`, `status: "intended"`. | `intention-apis/create-intention.md` |
+| Hosted checkout: `https://eg.checkout.paymob.com/?publicKey={public_key}&clientSecret={client_secret}` (Egypt). | `checkout-experiences/unified-checkout-redirection.md` |
+| Keys: Secret Key and Public Key are per mode (test/live); "The API Key is the same for both environments"; integration ids exist per mode; the HMAC secret is shown on the API keys page and "Sub-users can't see the HMAC secret". Public key only in front-end code. | `need-help/setup-guides/getting-integration-credentials.md`, `need-help/faqs.md`, `ai-agent-skill.md` |
+| Transaction processed callback: POST, JSON `{ "type": "TRANSACTION", "obj": { … } }`; `obj.order.id` is "Paymob order ID, which you'll mostly use to correlate … the order on your system, which you bound to the Paymob order ID while creating the intention". `obj` carries `id`, `pending`, `success`, `amount_cents`, `currency`, `is_auth`, `is_capture`, `is_voided`, `is_refunded`, `has_parent_transaction`, `integration_id`, `profile_id`, `is_live`, `owner`, `source_data{pan,type,sub_type}`, `merchant_commission`, `refunded_amount_cents`. | `webhook-callbacks-and-hmac/transaction-callbacks.md` |
+| "Don't use the transaction response callback to update your order status" — the browser redirect is display only. | `webhook-callbacks-and-hmac/transaction-callbacks.md` |
+| HMAC: concatenate, in this order and with no separator, `amount_cents, created_at, currency, error_occured, has_parent_transaction, obj.id, integration_id, is_3d_secure, is_auth, is_capture, is_refunded, is_standalone_payment, is_voided, order.id, owner, pending, source_data.pan, source_data.sub_type, source_data.type, success`; HMAC-SHA512 with the HMAC secret; compare with the `hmac` **query parameter**. Booleans render lowercase (`…EGPfalsefalse…`, from the page's own worked string). | `webhook-callbacks-and-hmac/hmac/hmac-transaction-callback.md` |
+| Refund: `POST /api/acceptance/void_refund/refund`, `Authorization: Token <secret key>`, body `{transaction_id, amount_cents}`; partial refunds allowed "until the full amount is refunded"; over-refund → 400. A refund re-sends the parent transaction's callback with `is_refunded: true`. Refunds work for every method except Kiosk. | `manage-payment-apis/refund.md`, `payments-and-features/managing-payments/refund` |
+| Void: `POST /api/acceptance/void_refund/void`, body `{transaction_id}`; card only; "before settlement … Mostly … same business day"; parent callback re-sent with `is_voided: true`. | `manage-payment-apis/void.md`, `payments-and-features/managing-payments/void.md` |
+| Capture: `POST /api/acceptance/capture`, body `{transaction_id, amount_cents}`. | `manage-payment-apis/capture.md` |
+| Auth token: `POST /api/auth/tokens` with `{api_key}` returns `token` and `profile{id,…}` — no payment is created. | `authentication-request-generate-auth-token-1.md` |
+| Fees and settlement: no public settlement-report API (reports are dashboard CSV exports); fee fields (`accept_fees`, `settlement_amount_cents_int`, `is_settled`) are on the transaction-inquiry response, not on the callback. | `payments-and-features/core-features/transaction-inquiry-and-reports.md`, `transaction-inquiry-apis/transaction-inquiry/by-transaction-id.md` |
+| Mobile wallets (Vodafone Cash, Orange Cash, e& money, WE Pay, bank wallets) are supported in Egypt and refundable (full and partial); void is card-only. | `payments-and-features/payment-methods/mobile-wallets-egy-ksa.md`, `payments-and-features/managing-payments/void.md` |
+
+### A3. Final interface
+
+`src/server/payments/gateway/types.ts`. A gateway instance is bound to ONE tenant's credentials — the merchant-owned model means there is no platform-wide Paymob client.
+
+```ts
+export interface PaymentGateway {
+  readonly name: GatewayProvider;                       // "paymob" | "fake"
+  createPayment(input: CreatePaymentInput): Promise<CreatedPayment>;
+  capture(input: { processorTxnId: string; amountMinor: number }): Promise<GatewayActionResult>;
+  refund(input: { processorTxnId: string; amountMinor: number }): Promise<GatewayActionResult>;
+  void(input: { processorTxnId: string }): Promise<GatewayActionResult>;
+  parseWebhook(raw: RawWebhook): ParsedWebhook;          // verifies; throws WebhookSignatureError
+  fetchSettlement(range: { from: Date; to: Date }): Promise<SettlementBatch[]>;
+  testConnection(): Promise<ConnectionTestResult>;
+}
+```
+
+- `CreatePaymentInput = { reference, amountMinor, currency, method: "card" | "wallet", payer: { firstName, lastName, email, phone }, items, notificationUrl, returnUrl, expiresInSeconds }`. `CreatedPayment = { gatewayOrderId, intentionId, checkoutUrl }`.
+- `GatewayActionResult` is a discriminated union: `{ outcome: "succeeded", processorTxnId }`, `{ outcome: "declined", reason }` (the gateway answered and refused — nothing moved), `{ outcome: "unknown", reason }` (timeout / 5xx / unparseable — money MAY have moved). The three-way split is the point: only `succeeded` is ever recorded, and `unknown` is never retried automatically.
+- All HTTP goes through `GatewayTransport { send(req): Promise<{ status, body }> }`. Production uses a `fetch` transport with a timeout; tests use a fake transport. `PaymobGateway` never imports `fetch`.
+- `fetchSettlement` on Paymob throws `GatewaySettlementUnsupportedError`: Paymob documents no settlement API (A2). Reconciliation (Part B) stays unbuilt.
+- `FakeGateway` implements the same interface with no network: deterministic ids, a signer for test webhooks, and configurable refund/void outcomes.
+
+### A4. Data model (as built)
+
+Canonical names from the roadmap are kept. Two tables are added that the original Part A did not name, each for a reason stated below.
+
+**`payment_method` enum (orders)** gains `card` and `wallet`. **`pos_tender_method`** gains `wallet` (the POS UI still offers only cash/card/other — it lists its methods explicitly). **`refund_method`** gains `wallet`. Adding enum values is additive; nothing that reads them today changes.
+
+**`order_payments`** (extended): `gateway_provider text null`, `processor_txn_id text null` (indexed), `status text null` (`captured | voided` for gateway rows; null = a POS/cash tender, implicitly settled), `processor_meta jsonb null` (Paymob order id, integration id, source type/sub-type, last-4, `is_live`, raw `merchant_commission` — uninterpreted), and `taken_by_user_id` becomes **nullable** (an online payment has no cashier). A gateway row is written **only when the payment succeeded**; there is never a `pending` tender, so every existing `Σ order_payments.amount` (refund ceiling, X/Z reports, sales history) stays correct without a status filter. Unique `(gateway_provider, processor_txn_id)` where not null: one Paymob transaction can never be two tenders.
+
+**`refund_payments`** (extended): `gateway_provider`, `processor_txn_id` nullable — the refund transaction id Paymob returns, which settlement matching needs.
+
+**`payment_gateway_configs`** (new, tenant-scoped, FORCE RLS) — one per tenant per provider: `mode (test|live)`, `merchant_account_id` (Paymob `profile.id`, learned from the auth-token call, never typed by the merchant), `public_key` (public by Paymob's definition), `card_integration_id`, `wallet_integration_id`, `credentials_ciphertext` (AES-256-GCM of `{secretKey, apiKey, hmacSecret}`, AAD = `tenantId|provider`, key version prefix), `enabled`, `payment_window_minutes` (default 30, 10–120), `last_tested_at`, `last_test_ok`, `connected_by_user_id`, timestamps.
+
+**`payment_gateway_accounts`** (new, **control-plane, no RLS** — same pattern as `whatsapp_accounts`): `(provider, merchant_account_id) → tenant_id`, unique. It exists because a webhook carries no tenant, and FORCE RLS makes the config table unreadable until the tenant is known. It holds no secret.
+
+**`payment_attempts`** (new, tenant-scoped, FORCE RLS) — one row per intention created: `order_id`, `provider`, `method`, `amount` (numeric), `amount_minor`, `currency`, `gateway_order_id` (Paymob order id — **unique per provider**, the HMAC-covered correlation key), `intention_id`, `payer_email` (payment processing only — see its JSDoc), `status (created|succeeded|failed|expired)`, `processor_txn_id`, `failure_reason`, timestamps. Needed because `order_payments` must never hold an unconfirmed row (above) and retry creates a new intention per attempt.
+
+**`payment_gateway_events`** (new, tenant-scoped, FORCE RLS, append-only): `provider`, `event_key` (`obj.id` + `:` + received hmac — the same transaction in the same state is the same event; a later refund/void state of it is a new one), `processor_txn_id`, `gateway_order_id`, `order_id`, `kind (payment|reversal|child|unknown)`, `signature_valid`, `outcome` (`applied | duplicate | ignored | flagged:<code>`), `raw_payload jsonb` (the verbatim JSON plus the `hmac` query value), `processed_at`, `created_at`. Unique `(tenant_id, provider, event_key)`.
+
+**`gateway_refund_attempts`** (new, tenant-scoped, FORCE RLS): `order_id`, `client_refund_id` (unique per order), `amount`, `amount_minor`, `kind (refund|void)`, `status (requested|confirmed|recorded|declined|unknown)`, `processor_txn_id` (of the refund), `refund_id` (once recorded), `failure_reason`, `requested_by_user_id`. It is the reservation that keeps two concurrent refunds from both reaching Paymob, and the durable record of a refund whose outcome is unknown.
+
+**`orders`** (extended): `payment_due_at timestamptz null` — set only for card/wallet orders.
+
+### A5. Payment state machine
+
+Order-level, for `payment_method in (card, wallet)` only — every other order is untouched.
+
+```
+placeOrder ──► status=pending, payment_status=unpaid, payment_due_at=now+window, stock deducted (held)
+   │
+   ├─ startPayment ─► payment_attempts(created) ─► redirect to Paymob
+   │      ▲  retry (same order, new intention) while unpaid and before payment_due_at, max 5 attempts
+   │
+   ├─ webhook success, amount+currency match, order not cancelled
+   │      ─► payment_status=paid, order_payments row (captured), attempt succeeded, audit payment.gateway_captured
+   │
+   ├─ webhook declined ─► attempt failed (order stays unpaid; retry allowed)
+   │
+   └─ payment_due_at passed, still unpaid ─► status=cancelled, cancel_reason=payment_expired,
+          stock reversed, open attempts expired, audit order.payment_expired
+```
+
+- While a card/wallet order is unpaid, the dashboard may only cancel or reject it — confirming or preparing an order nobody has paid for is refused (`PaymentNotVerifiedError`, as for offline methods awaiting review).
+- `payment_status` keeps its existing values. A pending gateway order is `unpaid` and an expired one is `cancelled`, so the fiscal sweep (`reconcileMissingReceipts`, which skips `unpaid` and `cancelled`) never files a receipt for an unpaid or expired order and adopts a paid one exactly as it adopts any paid web order today. That sweep IS today's paid-order fiscal path for web orders (`finalize.ts`); nothing new triggers fiscal documents.
+- A paid gateway order then follows the normal order lifecycle; the merchant accepts it as any other.
+
+### A6. Webhook rules
+
+Route: `POST /api/payments/webhook/paymob`. In order:
+
+1. Body ≤ 64 KB, JSON, `type === "TRANSACTION"`, `obj` present, `hmac` query parameter is 128 hex chars — else 400 with no database work.
+2. Tenant: `obj.profile_id` → `payment_gateway_accounts`. Unknown account → 200 `{ignored}` (logged without payload; nothing stored, so junk costs one indexed read).
+3. Signature: HMAC-SHA512 over the documented fields with **that tenant's** HMAC secret, compared with `crypto.timingSafeEqual` on equal-length buffers. A forged `profile_id` cannot pass, because the attacker lacks the target tenant's secret; `profile_id` itself is not in the signed string, which is why one Paymob account may be connected to only one tenant (unique index). Invalid → stored with `signature_valid=false` (capped at 50 rows per tenant per hour, then dropped), never acted on, 401.
+4. Idempotency: insert into `payment_gateway_events` on `(tenant, provider, event_key)`; a conflict is a duplicate → 200, nothing else happens.
+5. Order: `obj.order.id` (HMAC-covered) → `payment_attempts.gateway_order_id`. `merchant_order_id` / `special_reference` is NOT used to resolve — it is outside the signed string.
+6. Apply in one transaction, with the order row locked (`FOR UPDATE`):
+   - success, not pending, no parent, not voided/refunded, not auth-only → checks below, then mark paid.
+   - `amount_cents ≠ attempt.amount_minor`, or `≠` the order total in minor units, or currency differs → **flagged `amount_mismatch`**, not paid.
+   - order cancelled/rejected (e.g. expired) → **flagged `paid_after_cancel`**: money moved, order not revived, owner notified to refund.
+   - order already paid by a different transaction → **flagged `duplicate_payment`**, owner notified.
+   - `is_live=false` while the connection is `live` → **flagged `test_payment_on_live`**, not paid.
+   - `is_auth=true` (auth-only integration) → **flagged `authorized_not_captured`**, not paid.
+   - unknown `order.id` → **flagged `unknown_order`**.
+   - declined → attempt `failed`; nothing else.
+   - pending, child transactions and reversal (`is_refunded` / `is_voided`) updates → stored, `ignored` (refunds are recorded from the refund API's own answer, A7).
+7. Return 200 for everything stored (including flags), so Paymob has no reason to retry a decided event.
+
+Flags write an audit event (`payment.gateway_flagged`) and an in-app `system_alert` to owners. A flag never changes money state.
+
+### A7. Refund, void, failure and retry rules
+
+- `refundOrder()` wraps the existing `issueRefund`. An order with no gateway tender goes straight to `issueRefund`, unchanged. An order with one goes through the gateway: refund payments must be `card`/`wallet` (cash or store credit against an online payment is refused with a clear message — the money goes back where it came from).
+- Sequence: (1) one transaction, order row locked: validate the ceiling against **recorded refunds plus in-flight reservations**, insert `gateway_refund_attempts(requested)`; (2) call the gateway **outside** any transaction; (3) `succeeded` → attempt `confirmed`, then `issueRefund` with `clientRefundId` = the attempt's id and a refund payment carrying the gateway refund's transaction id → attempt `recorded`. (4) `declined` → attempt `declined`, nothing recorded, error shown with Paymob's reason. (5) `unknown` → attempt `unknown`, nothing recorded, the reservation stays held, and the merchant is told to check the Paymob dashboard before retrying. An `unknown` attempt is never retried automatically: a refund is not safe to repeat.
+- A crash between (3)'s two writes leaves a `confirmed` attempt; re-submitting the same refund (same `clientRefundId`) finishes recording without calling Paymob again.
+- Void: only for a card payment and only as a full reversal; recorded as a full refund (so every refund ceiling and report stays a sum), with the tender's `status` set to `voided`. Paymob documents that a void is only possible before settlement, so a declined void says "refund instead".
+- Payment start failure (Paymob down, bad credentials) leaves the order unpaid with its stock held; the shopper lands on the order page with a "Pay now" retry; expiry still applies.
+
+### A8. Security
+
+- Credentials: AES-256-GCM, 32-byte key from `PAYMENT_CREDENTIALS_KEY` (base64), random 12-byte IV, AAD bound to tenant and provider so ciphertext copied to another tenant's row does not decrypt. Without the key, connecting is refused and gateway methods are not offered.
+- The browser never receives a secret: the settings page shows only mode, merchant account id, public key, integration ids and test status. Errors from Paymob are reduced to an HTTP status and a fixed code before logging.
+- Return URL: built on the server from the tenant's own storefront host and the order's status token (`buildTenantUrl`); nothing from the request decides it. The checkout URL the gateway returns is checked against Paymob's checkout host before the browser is sent to it.
+- Webhook flood: size cap and shape check before any database read; one indexed read for an unknown account; the invalid-signature store is capped per tenant per hour.
+
+### A9. UNVERIFIED ledger
+
+Not confirmed on a Paymob page. Each needs a real test-mode run with the owner's Paymob test account.
+
+1. **Hosted checkout host.** The docs page gives `eg.checkout.paymob.com`; Paymob's official GitHub skill gives `accept.paymob.com/unifiedcheckout/`. The code uses the docs page; both hosts are on the allowlist.
+2. **Null fields in the HMAC string.** How a null `source_data.pan` / `sub_type` (some wallet callbacks) is rendered is undocumented. The code renders null/undefined as the empty string.
+3. **Webhook retries.** Paymob documents no retry policy or schedule and no source IP list. The design assumes duplicates and missed callbacks are both possible.
+4. **`expiration`** on the intention has no description. It is sent as the seconds left in the payment window; whether Paymob enforces it is unknown, which is why a payment after expiry is handled (`paid_after_cancel`).
+5. **Whether the intention's `notification_url` overrides** the integration's dashboard "Webhook URL". The settings page tells the merchant to set the integration's webhook URL as well.
+6. **Key prefixes** (`egy_sk_test_…`, `…_live_…`) are seen only in samples; the code does not rely on them.
+7. **`billing_data.email` for guests.** Required by Paymob; the checkout asks for it when card/wallet is chosen. Whether Paymob emails the payer is not documented.
+8. **Wallet integration id.** That wallets use their own integration id in `payment_methods` is implied by the wallet page, not stated.
+9. **`merchant_commission`** semantics are not documented; it is stored raw and not interpreted.
+10. **Refund response shape**: success is read from the response's `success` field (sample); a 2xx with `success:false` is treated as declined.
+11. **Secret-key validity cannot be tested without moving money or creating an intention.** "Test connection" verifies the API key (auth token, read-only) and learns the merchant account id; the secret key and HMAC secret are proven by the first real payment.
+12. **Mode of a callback**: `is_live` is read from the callback sample; its absence is treated as not-live.
+
+### A10. What is deliberately not built
+
+Reconciliation (Part B), settlement import, integrated POS terminals, auth/capture checkout flows (the `capture` primitive exists; an auth-only payment is flagged, not captured), installments, saved cards, and automatic refund of a `paid_after_cancel` or `duplicate_payment` (flagged for the owner, who decides).
