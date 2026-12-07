@@ -32,3 +32,17 @@ describe("FakeGateway", () => {
     expect((await g.void({ processorTxnId: "1" })).outcome).toBe("declined");
   });
 });
+
+describe("FakeGateway.inquireTransaction (#49 review)", () => {
+  it("answers from what its callbacks reported, and reflects a refund it made", async () => {
+    const g = new FakeGateway();
+    const cb = g.callback({ gatewayOrderId: "4242", amountMinor: 1500, isLive: true });
+    expect(await g.inquireTransaction({ processorTxnId: cb.processorTxnId })).toMatchObject({
+      outcome: "found", txn: { processorTxnId: cb.processorTxnId, gatewayOrderId: "4242", amountMinor: 1500, success: true, isLive: true, refundedAmountMinor: 0 },
+    });
+    await g.refund({ processorTxnId: cb.processorTxnId, amountMinor: 500 });
+    expect(await g.inquireTransaction({ processorTxnId: cb.processorTxnId })).toMatchObject({ outcome: "found", txn: { isRefunded: true, refundedAmountMinor: 500 } });
+    expect(await g.inquireTransaction({ processorTxnId: "1" })).toEqual({ outcome: "not_found" });
+    expect((await new FakeGateway({ inquiry: "unreachable" }).inquireTransaction({ processorTxnId: cb.processorTxnId })).outcome).toBe("unreachable");
+  });
+});
