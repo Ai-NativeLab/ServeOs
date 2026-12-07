@@ -9,12 +9,12 @@ import { previewStyleFromMessage, PREVIEW_READY } from "@/server/themes/render";
  * dashboard's origin and the parent window, and only after re-validating and
  * re-compiling them with the same code the server renders with.
  */
-export function ThemePreviewBridge({ dashboardOrigin, label }: { dashboardOrigin: string; label: string }) {
+export function ThemePreviewBridge({ dashboardOrigins, label }: { dashboardOrigins: string[]; label: string }) {
   useEffect(() => {
     if (window.parent === window) return;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window.parent) return;
-      const style = previewStyleFromMessage(event.data, event.origin, dashboardOrigin);
+      const style = previewStyleFromMessage(event.data, event.origin, dashboardOrigins);
       if (!style) return;
       const targets = [document.body, ...document.querySelectorAll<HTMLElement>("[data-sf-theme-root]")];
       for (const el of targets) {
@@ -25,9 +25,11 @@ export function ThemePreviewBridge({ dashboardOrigin, label }: { dashboardOrigin
       }
     };
     window.addEventListener("message", onMessage);
-    window.parent.postMessage({ type: PREVIEW_READY }, dashboardOrigin);
+    // The parent's origin is not readable cross-origin, so "ready" goes to
+    // each allowed dashboard origin; the browser drops the ones that are not it.
+    for (const origin of dashboardOrigins) window.parent.postMessage({ type: PREVIEW_READY }, origin);
     return () => window.removeEventListener("message", onMessage);
-  }, [dashboardOrigin]);
+  }, [dashboardOrigins]);
 
   return (
     <div role="status" className="sticky top-0 z-50 bg-ink px-4 py-2 text-center text-xs font-medium text-background">

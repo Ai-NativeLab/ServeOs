@@ -36,8 +36,8 @@ export const PREVIEW_READY = "serveos:theme-preview:ready";
  * the message is not from the dashboard origin or does not parse. The tokens
  * are re-validated here — the iframe trusts nothing it is sent.
  */
-export function previewStyleFromMessage(data: unknown, origin: string, dashboardOrigin: string): Record<string, string> | null {
-  if (origin !== dashboardOrigin) return null;
+export function previewStyleFromMessage(data: unknown, origin: string, dashboardOrigins: readonly string[]): Record<string, string> | null {
+  if (!dashboardOrigins.includes(origin)) return null;
   if (typeof data !== "object" || data === null) return null;
   const msg = data as { type?: unknown; tokens?: unknown };
   if (msg.type !== PREVIEW_MESSAGE) return null;

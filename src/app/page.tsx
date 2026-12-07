@@ -22,7 +22,7 @@ import { TimberStorefront } from "./_components/storefront/templates/TimberStore
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { resolveStorefrontTheme } from "@/server/themes/storefront";
 import { storefrontThemeStyle } from "@/server/themes/render";
-import { buildTenantUrl } from "@/lib/urls";
+import { dashboardOrigins } from "@/lib/urls";
 import { ThemePreviewBridge } from "./_components/storefront/ThemePreviewBridge";
 
 export default async function Home({
@@ -132,7 +132,7 @@ export default async function Home({
     return (
       <>
         {theme.preview && (
-          <ThemePreviewBridge dashboardOrigin={new URL(buildTenantUrl("app")).origin} label={t("theme.previewBanner")} />
+          <ThemePreviewBridge dashboardOrigins={dashboardOrigins()} label={t("theme.previewBanner")} />
         )}
         {handoffLines.length > 0 && (
           <HandoffCartSeed branchId={handoffToken?.branchId ?? activeBranch?.id ?? null} lines={handoffLines} />

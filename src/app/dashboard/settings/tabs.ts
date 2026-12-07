@@ -12,6 +12,8 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { label: "Staff", href: "/dashboard/settings/staff", permission: "staff:invite" },
   { label: "Billing", href: "/dashboard/settings/billing", permission: "billing:manage" },
   { label: "POS devices", href: "/dashboard/settings/pos-devices", permission: "tenant:manage" },
+  // Last, so nobody's /dashboard/settings landing tab changes.
+  { label: "Theme", href: "/dashboard/settings/theme", permission: "storefront:design" },
 ];
 
 export function visibleSettingsTabs(roleKeys: RoleKey[]): SettingsTab[] {

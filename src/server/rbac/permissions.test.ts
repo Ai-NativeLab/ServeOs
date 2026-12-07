@@ -122,3 +122,13 @@ describe("fiscal:manage (Spec 11)", () => {
     expect(PERMISSIONS).toContain("fiscal:manage");
   });
 });
+
+describe("storefront:design (#197 theme customizer)", () => {
+  it("is held by owner and manager, never staff or pharmacist", () => {
+    expect(PERMISSIONS).toContain("storefront:design");
+    expect(ROLE_PERMISSIONS.owner).toContain("storefront:design");
+    expect(ROLE_PERMISSIONS.manager).toContain("storefront:design");
+    expect(ROLE_PERMISSIONS.staff).not.toContain("storefront:design");
+    expect(ROLE_PERMISSIONS.pharmacist).not.toContain("storefront:design");
+  });
+});

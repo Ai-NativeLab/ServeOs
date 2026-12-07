@@ -35,17 +35,18 @@ describe("storefrontBodyStyle (root layout, every storefront page)", () => {
 
 describe("previewStyleFromMessage (the preview iframe's bridge)", () => {
   const origin = "http://app.serveos.localhost:3000";
+  const allowed = [origin, "http://localhost:3000"];
   const msg = { type: PREVIEW_MESSAGE, tokens: dark.tokens };
 
   it("compiles tokens posted by the dashboard origin", () => {
-    expect(previewStyleFromMessage(msg, origin, origin)).toMatchObject({ "--background": "#121212" });
+    expect(previewStyleFromMessage(msg, origin, allowed)).toMatchObject({ "--background": "#121212" });
   });
 
   it("ignores any other origin, message type, or invalid tokens", () => {
-    expect(previewStyleFromMessage(msg, "https://evil.example", origin)).toBeNull();
-    expect(previewStyleFromMessage({ ...msg, type: "other" }, origin, origin)).toBeNull();
-    expect(previewStyleFromMessage({ ...msg, tokens: { ...dark.tokens, primary: "red;}body{x" } }, origin, origin)).toBeNull();
-    expect(previewStyleFromMessage("string", origin, origin)).toBeNull();
-    expect(previewStyleFromMessage(null, origin, origin)).toBeNull();
+    expect(previewStyleFromMessage(msg, "https://evil.example", allowed)).toBeNull();
+    expect(previewStyleFromMessage({ ...msg, type: "other" }, origin, allowed)).toBeNull();
+    expect(previewStyleFromMessage({ ...msg, tokens: { ...dark.tokens, primary: "red;}body{x" } }, origin, allowed)).toBeNull();
+    expect(previewStyleFromMessage("string", origin, allowed)).toBeNull();
+    expect(previewStyleFromMessage(null, origin, allowed)).toBeNull();
   });
 });
