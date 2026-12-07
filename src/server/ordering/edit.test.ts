@@ -445,3 +445,49 @@ describe("editOrder — the record", () => {
     expect(await withTenant(f.tenantId, (tx) => tx.select().from(orderEditEvents))).toEqual([]);
   });
 });
+
+describe("editOrder — money matches placeOrder", () => {
+  /** A trade customer (timber) with a 7.5% discount, 12% service charge and a delivery area. */
+  async function tradeSetup(slug: string) {
+    const f = await seedOrderingTenant(slug, { vertical: "timber" });
+    const { registerCustomer } = await import("@/server/customers/service");
+    const { customers } = await import("@/server/customers/schema");
+    const { setServiceChargeRate } = await import("@/server/tenancy/settings");
+    const me = await registerCustomer(f.tenantId, { name: "Yard Co", email: `${slug}@x.com`, password: "secret123" });
+    await withTenant(f.tenantId, (tx) => tx.update(customers)
+      .set({ tradeApproved: true, tradeDiscountPercent: "7.5" }).where(eq(customers.id, me.id)));
+    await setServiceChargeRate(f.tenantId, 12);
+    const small = await createProduct(f.tenantId, { nameEn: "Peg", nameAr: "وتد", basePrice: "10.10", categoryId: f.categoryId });
+    await updateProduct(f.tenantId, small.id, { isPublished: true });
+    const big = await createProduct(f.tenantId, { nameEn: "Board", nameAr: "لوح", basePrice: "989.90", categoryId: f.categoryId });
+    await updateProduct(f.tenantId, big.id, { isPublished: true });
+    const { maadi } = await seedAreas(f);
+    const extra = { customerId: me.id, fulfillmentType: "delivery" as const, areaId: maadi.id, addressText: "Yard 4" };
+    return { f, smallId: small.id, bigId: big.id, extra };
+  }
+  const money = (o: { subtotal: string; discountAmount: string; vatAmount: string; serviceChargeAmount: string | null; deliveryFee: string; total: string }) =>
+    ({ subtotal: o.subtotal, discountAmount: o.discountAmount, vatAmount: o.vatAmount, serviceChargeAmount: o.serviceChargeAmount, deliveryFee: o.deliveryFee, total: o.total });
+
+  it("recomputes the trade discount from the rule, as placeOrder does — not by scaling the rounded one", async () => {
+    const { f, smallId, bigId, extra } = await tradeSetup("ed-m1");
+    const o = await place(f, [{ productId: smallId, quantity: 1 }], extra);
+    expect((await getOrder(f.tenantId, o.orderId)).discountAmount).toBe("0.76"); // 7.5% of 10.10
+
+    const { order } = await editOrder(f.tenantId, o.orderId, { addLines: [{ productId: bigId, quantity: 1, selectedOptionIds: [] }] }, actorOf(f));
+    expect(order.discountAmount).toBe("75.00"); // 7.5% of 1000.00 — scaling 0.76 gave 75.25
+
+    const fresh = await place(f, [{ productId: smallId, quantity: 1 }, { productId: bigId, quantity: 1 }], extra);
+    expect(money(order)).toEqual(money(await getOrder(f.tenantId, fresh.orderId)));
+  });
+
+  it("does not drift over repeated edits", async () => {
+    const { f, smallId, extra } = await tradeSetup("ed-m2");
+    const o = await place(f, [{ productId: smallId, quantity: 1 }], extra);
+    const line = (await getOrder(f.tenantId, o.orderId)).items[0].id;
+    for (const quantity of [3, 7, 2, 9]) {
+      await editOrder(f.tenantId, o.orderId, { lines: [{ orderItemId: line, quantity }] }, actorOf(f));
+    }
+    const fresh = await place(f, [{ productId: smallId, quantity: 9 }], extra);
+    expect(money(await getOrder(f.tenantId, o.orderId))).toEqual(money(await getOrder(f.tenantId, fresh.orderId)));
+  });
+});

@@ -19,6 +19,7 @@ import {
 import type { PlaceOrderLine } from "./service";
 import { money } from "./money";
 import { resolveCatalogLine } from "./line-resolution";
+import { orderLevelDiscount, tradeDiscountFor } from "./trade-discount";
 import {
   AreaNotDeliverableError, OrderNotEditableError, OrderNotFoundError, OrderValidationError, type OrderEditRefusal,
 } from "./errors";
@@ -309,14 +310,13 @@ export async function editOrder(
     // VAT settings changed since the order was placed.
     let moneyColumns: Partial<typeof orders.$inferInsert> = {};
     if (contentChanged) {
-      // An order-level discount keeps its PROPORTION of the items subtotal —
-      // exactly a trade-account percentage, the only order-level discount a
-      // web or WhatsApp order carries (spec §8).
-      const oldGross = round2(items.reduce((s, i) => s + Number(i.lineTotal), 0));
-      const oldDiscount = Number(order.discountAmount);
-      const discount = !itemsChanged
-        ? oldDiscount
-        : oldGross > 0 ? Math.min(round2(oldDiscount * (itemsGross / oldGross)), itemsGross) : 0;
+      // The order-level discount is recomputed from its RULE, through the same
+      // code placeOrder uses — never by rescaling the stored, already-rounded
+      // amount, which drifted from checkout and compounded on every edit
+      // (#227 review). The trade-account percentage is the only order-level
+      // discount a web or WhatsApp order carries; a manual one exists only on
+      // a POS sale, which is never edited here (spec §8).
+      const discount = orderLevelDiscount(itemsGross, 0, await tradeDiscountFor(tx, order.customerId, caps, itemsGross));
       // The single source of order money math — never recomputed by hand here.
       const totals = computeOrderTotals(pricing, itemsGross - discount, deliveryFee);
       // Payment already taken: the customer paid THIS total. A swap that lands

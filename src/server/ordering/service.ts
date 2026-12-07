@@ -5,7 +5,6 @@ import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
 import { computeOrderTotals } from "@/lib/order-totals";
-import { customers } from "@/server/customers/schema";
 import { prescriptions } from "@/server/prescriptions/schema";
 import { isBranchOrderableAt, isWithinSchedulingHorizon, MIN_LEAD_MINUTES } from "@/server/branches/slots";
 import { getTenantById } from "@/server/tenancy";
@@ -20,6 +19,7 @@ import { orders, orderItems, orderStatusEvents, type Order, type OrderWithItems,
 import { canTransition } from "./state-machine";
 import { money } from "./money";
 import { resolveCatalogLine, type OrderItemRow } from "./line-resolution";
+import { orderLevelDiscount, tradeDiscountFor } from "./trade-discount";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
 // below refuses before totals/inserts (better errors, no wasted work), and the
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
@@ -380,23 +380,16 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // subtotal, folded into the SAME orderDiscountAmount slot rather than a
     // new pipeline. Capability-gated: a trade-approved customer on a
     // non-timber tenant gets nothing, and a guest (no customerId) never does.
-    let tradeDiscountAmount = 0;
-    if (input.customerId && caps.tradeAccounts) {
-      const [customer] = await tx.select({
-        tradeApproved: customers.tradeApproved,
-        tradeDiscountPercent: customers.tradeDiscountPercent,
-      }).from(customers).where(eq(customers.id, input.customerId)).limit(1);
-      if (customer?.tradeApproved && customer.tradeDiscountPercent) {
-        tradeDiscountAmount = Math.round(subtotal * (Number(customer.tradeDiscountPercent) / 100) * 100) / 100;
-      }
-    }
+    // Shared with `editOrder` (./trade-discount) so an edit charges what
+    // checkout would for the same basket.
+    const tradeDiscountAmount = await tradeDiscountFor(tx, input.customerId, caps, subtotal);
 
     // 4. Totals — single source of money math (src/lib/order-totals.ts).
     // Each line was already reduced by its own discount via computeLineTotal
     // above, so `subtotal` here is the line-discounted total. The order-level
     // discount further reduces that before computeOrderTotals — called
     // exactly once — applies the service charge and VAT to the final base.
-    const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
+    const orderDiscount = orderLevelDiscount(subtotal, input.orderDiscountAmount ?? 0, tradeDiscountAmount);
     const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
 
     // The register must never quietly charge a different amount than the one

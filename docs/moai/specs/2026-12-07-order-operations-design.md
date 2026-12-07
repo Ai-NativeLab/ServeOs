@@ -291,9 +291,15 @@ Additional refusals, each with its own error code and bilingual message:
   `placeOrder` uses (extracted to `src/server/ordering/line-resolution.ts` so
   there is one implementation): published, available at the branch, branch
   price override, variant, modifier rules, dimensional pricing.
-- **Order-level discount keeps its proportion** of the items subtotal. That is
-  exactly a trade-account percentage, and the only order-level discount a web
-  or WhatsApp order can carry today.
+- **Order-level discount is recomputed from its rule**, by the same code
+  `placeOrder` uses (`src/server/ordering/trade-discount.ts`): the customer's
+  trade-account percentage of the new items subtotal. That is the only
+  order-level discount a web or WhatsApp order can carry today (a manual one
+  exists only on a POS sale, never edited here). The first version rescaled the
+  stored, rounded discount, which drifted from checkout (7.5% of 10.10 = 0.76,
+  edited to 1000.00 gave 75.25 instead of 75.00) and compounded on every edit
+  (#227 review). The edited totals equal what `placeOrder` would charge for the
+  edited basket — pinned by a test.
 - **Delivery fee:** unchanged area and type → the fee quoted at placement;
   a different area or pickup→delivery → that area's live fee (the area must be
   active and belong to the order's branch); delivery→pickup → zero and the
