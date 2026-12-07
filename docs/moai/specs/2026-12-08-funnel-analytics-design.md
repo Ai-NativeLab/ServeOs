@@ -1,0 +1,34 @@
+# G14 — Funnel analytics (design)
+
+Issue #241, part of #214. Branch `feat/241-funnel-analytics`, stacked on `feat/240-product-feeds` (which sits
+on SEO and tracking/attribution: the first-party visitor id `serveos_vid`, `order_attribution` with UTM source
+and campaign).
+
+## Goal
+
+A merchant opens Analytics → Funnel and sees, per day and per product, how many shoppers visited, viewed a
+product, added to cart, started checkout and ordered — and which source and campaign brought orders that were
+completed.
+
+Done when: a merchant can see where shoppers drop off and which campaign brings completed orders.
+
+## Decisions
+
+| # | Decision | Why |
+|---|---|---|
+| A1 | New module `src/server/funnel/` behind `index.ts`. Raw events in **`funnel_events`** (tenant_id, occurred_at, event, visitor_id, session_id, product_id, order_id, source, campaign), FORCE RLS. Event names: `visit`, `product_view`, `add_to_cart`, `checkout_start`, `order_placed`, `order_completed`. | One narrow append-only table; nothing in it identifies a person. |
+| A2 | **No personal data.** The beacon accepts only an event name, a product id (uuid, must be a product of this store) and, on a visit, the source label (`deriveSource` of the session's G1 attribution — the same label `order_attribution.source` stores, re-normalised on the server, 50 characters) and the UTM campaign (control characters removed, 200 characters). The visitor id is the existing random first-party `serveos_vid`; the session id is a random uuid. Names, phones, emails, addresses, IP addresses and user agents are never stored. | Issue: "never containing names, phones or addresses". |
+| A3 | **Consent assumption (for the owner to confirm).** Funnel recording is **strictly first-party aggregate measurement and runs without the advertising consent** the vendor tags need: it uses only the first-party ids G1 already sets without consent (D16), nothing leaves ServeOS, nothing is shared with a vendor, and reports are aggregates. This is the same legal-basis assumption as G1 D16 (EU ePrivacy measurement exemption as applied by e.g. the CNIL; legitimate interest under GDPR, Egypt's PDPL and Saudi PDPL). If counsel disagrees for a market, the beacon is the single switch: send it only when `serveos_consent=granted` (`src/lib/funnel/beacon.ts`). | Decided default; the owner confirms. |
+| A4 | **Session**: an HttpOnly first-party cookie `serveos_fsid` (random uuid, host-only, `SameSite=Lax`, 30 minutes, refreshed by every beacon) set by the beacon endpoint. A `visit` is recorded only when a request arrives **without** a live session cookie, so a visit = a session start, however many pages follow. | The usual 30-minute inactivity session; the server decides, the browser cannot inflate visits by replaying the beacon. |
+| A5 | **Beacon** `POST /api/funnel` on the store host: body a small JSON object sent as `text/plain` (`navigator.sendBeacon`, `fetch keepalive` fallback). Refused (204, nothing stored) unless: storefront surface, live store, the `Origin` header equals the request's own origin (same site), body ≤ 1 KB and well-formed, a valid `serveos_vid` cookie, and a known event. **Rate limits**: per visitor at most 60 events a minute (counted on the events table's `(tenant_id, visitor_id, occurred_at)` index), and per client address at most 300 a minute in a best-effort in-process counter that stores nothing. Always answers 204, so a caller learns nothing. | Issue: rate-limited, same-site Origin, payload bounded. A per-address counter in the database would store addresses, which A2 rules out. |
+| A6 | Browser side: `visit` on every storefront navigation (the server dedupes per session), `product_view` / `add_to_cart` / `checkout_start` from the storefront events G1 already emits (`view_content`, `add_to_cart`, `initiate_checkout`), sent by `emitStorefrontEvent` to the first-party beacon **independently of** the consent-gated vendor queue. | One place emits; vendors stay consent-gated, the first-party beacon does not (A3). |
+| A7 | **Order events are recorded server-side** on the order's own transaction: `order_placed` in `placeOrder` beside `recordOrderAttribution` (web orders only, with the visitor id from the attribution and the session id the order route reads from `serveos_fsid`), `order_completed` in `transitionStatus` when a web order reaches `completed`. POS and WhatsApp orders are untouched. Allowlisted in audit coverage: `order.placed` / `order.status_changed` are emitted on the same transaction. Anonymous beacon recording is allowlisted with that reason (as other anonymous capture is). | |
+| A8 | **Retention and rollups.** A daily job (on `/api/notifications/worker`, beside the G1 purge) rolls each *closed* day (in the tenant's time zone) into `funnel_daily` (tenant, day; distinct sessions reaching each step, event counts) and `funnel_product_daily` (tenant, day, product; views, add-to-carts), idempotently (upsert per day), then **deletes raw events older than 90 days** — only days already rolled up. One `funnel.data_purged` audit event per store when something is deleted. | Issue: keep raw events 90 days, then aggregate; reports read rollups so large stores stay fast. |
+| A9 | **Reports** read rollups for rolled-up days and aggregate raw events live only for days not yet rolled up (today, at most a day or two). Date range in the **tenant's time zone** (`tenants.timezone`), default last 30 days, at most 366. Measures: visits (sessions), sessions that viewed a product, added to cart, started checkout, placed an order; **conversion rate** = sessions with an order ÷ visits; per product: views, add-to-carts, orders and units (from order lines of web orders placed in range); **delivered share** = completed ÷ placed web orders (placed in range); **net revenue** = completed web orders placed in range: Σ(total − VAT − delivery fee) − Σ refunds against them (net of their VAT). **Source report** from `order_attribution`: per source and campaign — visits (from visit events), orders placed, orders completed, delivered share, net revenue. All money is summed in SQL from stored order figures (`src/lib/order-totals.ts` computed them at placement). | Issue item 5. |
+| A10 | Dashboard → Analytics → **Funnel** (`/dashboard/analytics/funnel`), permission `reports:view` (owner, manager), a tab beside Sales. Date range by GET form in the tenant's dates. Dashboard text is English like the rest of the dashboard. | |
+| A11 | **A/B testing deferred.** This base has no landing pages (package S4 is not built: no landing-page module, route or table), so per the issue there is nothing to split. Recorded as deferred to S4. | Issue item 6. |
+
+## Out of scope
+
+A/B tests (A11); per-branch funnels; funnels for POS/WhatsApp orders; unique-visitor counts across days (only
+sessions are additive); bot filtering beyond the rate limits; exporting events; per-market consent switches.
