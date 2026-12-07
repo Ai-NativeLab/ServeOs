@@ -11,7 +11,7 @@ export {
 } from "./ledger";
 export {
   getCustomerLoyalty, getPhoneBalance, earnForOrderTx, sweepLoyaltyExpiry, type EarnOrder, redeemForWebOrderTx, releaseOrderLoyaltyTx, settleRefundLoyaltyTx,
-  previewRefundLoyalty, adjustLoyaltyBalance, listWallets, getWalletLedger, getOrderLoyalty,
+  previewRefundLoyalty, adjustLoyaltyBalance, listWallets, getWalletLedger, getOrderLoyalty, getLoyaltyReport, type LoyaltyReport,
   type CustomerLoyalty, type WebLoyaltyRequest, type RefundLoyaltyInput, type AdjustInput, type WalletRow,
 } from "./service";
 export { lookupForTill, claimLoyalty, releaseLoyaltyClaim, releaseStaleLoyaltyClaims, type TillLookup, type ClaimResult } from "./claims";

@@ -436,3 +436,60 @@ export async function ordersWithLoyaltySpend(tenantId: string, orderIds: string[
   });
 }
 
+// ---------------------------------------------------------------------------
+// Reports (spec §9)
+// ---------------------------------------------------------------------------
+
+export type LoyaltyReport = {
+  /** The liability today: Σ of every wallet's ledger. */
+  outstandingCredit: number;
+  outstandingPoints: number;
+  /** `outstandingPoints` at today's point value. */
+  outstandingPointsValue: number;
+  /** Movements in [from, to). Credit in money; points whole (redeemed points also as their money value). */
+  period: {
+    creditIssued: number; creditRedeemed: number; creditReturned: number; creditAdjusted: number;
+    pointsEarned: number; pointsRedeemed: number; pointsRedeemedValue: number; pointsReturned: number;
+    pointsReversed: number; pointsExpired: number; pointsAdjusted: number;
+  };
+};
+
+/**
+ * Outstanding store credit and points (the merchant's liability) and what was
+ * issued and redeemed in a period — the loyalty report (spec §9).
+ */
+export async function getLoyaltyReport(tenantId: string, range: { from: Date; to: Date }): Promise<LoyaltyReport> {
+  return withTenant(tenantId, async (tx) => {
+    const rules = await getLoyaltyRulesTx(tx);
+    const { rows: totals } = await tx.execute<{ currency: string; total: string }>(sql`
+      SELECT currency, COALESCE(SUM(amount), 0) AS total FROM loyalty_ledger GROUP BY currency`);
+    const { rows: moves } = await tx.execute<{ currency: string; entry_type: string; total: string; value: string }>(sql`
+      SELECT currency, entry_type, COALESCE(SUM(amount), 0) AS total, COALESCE(SUM(value_amount), 0) AS value
+      FROM loyalty_ledger WHERE created_at >= ${range.from} AND created_at < ${range.to}
+      GROUP BY currency, entry_type`);
+    const total = (c: string) => Number(totals.find((r) => r.currency === c)?.total ?? 0);
+    const move = (c: string, t: string) => moves.find((r) => r.currency === c && r.entry_type === t);
+    const amt = (c: string, t: string) => Number(move(c, t)?.total ?? 0);
+    // Debits are stored negative; the report shows them as positive amounts (never -0).
+    const out = (c: string, t: string) => (amt(c, t) === 0 ? 0 : -amt(c, t));
+    const points = total("points");
+    return {
+      outstandingCredit: total("credit"),
+      outstandingPoints: points,
+      outstandingPointsValue: fromMinor(Math.max(0, points) * toMinor(rules?.pointValue ?? "0")),
+      period: {
+        creditIssued: amt("credit", "issue"),
+        creditRedeemed: out("credit", "redeem"),
+        creditReturned: amt("credit", "return"),
+        creditAdjusted: amt("credit", "adjust"),
+        pointsEarned: amt("points", "earn"),
+        pointsRedeemed: out("points", "redeem"),
+        pointsRedeemedValue: Number(move("points", "redeem")?.value ?? 0),
+        pointsReturned: amt("points", "return"),
+        pointsReversed: out("points", "reverse"),
+        pointsExpired: out("points", "expire"),
+        pointsAdjusted: amt("points", "adjust"),
+      },
+    };
+  });
+}

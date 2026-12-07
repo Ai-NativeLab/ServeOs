@@ -24,7 +24,9 @@ import {
 } from "./decimal";
 import { enqueueFiscalDocument } from "./enqueue";
 import { SUBMISSION_MAX_ATTEMPTS } from "./constants";
-import type { FiscalDocument, FiscalSaleInput, FiscalInvoiceBuyer } from "./provider";
+import type { FiscalDocument, FiscalSaleInput, FiscalInvoiceBuyer, LoyaltyTender } from "./provider";
+import { orderLoyaltyTx } from "@/server/loyalty/ledger";
+import { minorToMoney } from "@/lib/loyalty";
 
 /**
  * FINALIZATION — the pure-local half of the fiscal pipeline, split out of the
@@ -949,6 +951,15 @@ async function loadDeviceSerial(tx: Tx, tenantId: string, deviceId: string): Pro
   return cred.etaSerial;
 }
 
+/** What a web order paid in store credit and points, as spent at placement (G13). */
+async function webLoyaltyTenders(tx: Tx, orderId: string): Promise<LoyaltyTender[]> {
+  const o = await orderLoyaltyTx(tx, orderId);
+  const out: LoyaltyTender[] = [];
+  if (o.pointsValueSpentMinor > 0) out.push({ method: "points", amount: minorToMoney(o.pointsValueSpentMinor) });
+  if (o.creditSpentMinor > 0) out.push({ method: "store_credit", amount: minorToMoney(o.creditSpentMinor) });
+  return out;
+}
+
 type BuiltDocument = { doc: FiscalDocument; receiptNumber: string; discountDescription?: string };
 
 async function buildSaleDocument(
@@ -961,8 +972,15 @@ async function buildSaleDocument(
     .where(and(eq(orderPayments.tenantId, tenantId), eq(orderPayments.orderId, order.id)));
   const taxCodes = await loadTaxCodes(tx, tenantId, items);
 
+  // G13: a web order's store-credit / points tenders live on the loyalty
+  // ledger (it has no order_payments rows). Only read for such an order, and
+  // absent unless it actually spent a balance — every other document is
+  // byte-identical.
+  const loyaltyTenders = payments.length === 0 ? await webLoyaltyTenders(tx, order.id) : [];
+
   const input: FiscalSaleInput = {
     order, items, taxCodes, payments,
+    ...(loyaltyTenders.length > 0 ? { loyaltyTenders } : {}),
     ...(wireContext.feeLines ? { feeLines: wireContext.feeLines } : {}),
     previousUuid,
     deviceSerial,
