@@ -19,6 +19,7 @@ const RUN = Date.now().toString(36);
 const NAME = `E2E Protect ${RUN}`;
 const BLOCKED = `010${String(Date.now()).slice(-8)}`;
 const LIMITED = `011${String(Date.now()).slice(-8)}`;
+const HASTY = `012${String(Date.now()).slice(-8)}`;
 
 test.describe.configure({ mode: "serial" });
 
@@ -29,7 +30,7 @@ test.afterAll(async () => {
     await tx.delete(missedOrders).where(eq(missedOrders.customerName, NAME));
     await tx.delete(blockedPhones).where(eq(blockedPhones.phoneKey, phoneKey(BLOCKED)));
   });
-  await setOrderProtection(tenant.id, { maxOrdersPerPhonePerDay: null }, { fingerprint: emptyFingerprint(), actorType: "system" });
+  await setOrderProtection(tenant.id, { maxOrdersPerPhonePerDay: null, botCheck: false, minSecondsOnPage: 4 }, { fingerprint: emptyFingerprint(), actorType: "system" });
 });
 
 async function checkout(page: Page, phone: string) {
@@ -76,3 +77,23 @@ test("past the per-phone daily limit the shopper is told, and the attempt is kep
   await expect(page.getByText("You have reached this store's daily order limit for this number. Please contact the store.")).toBeVisible();
   await expect.poll(() => missedReasons(LIMITED), { timeout: 10_000 }).toContain("phone_limit");
 });
+
+test("with the bot check on, a shopper who submits too fast keeps their order and places it a moment later (review fix)", async ({ page, context }) => {
+  const tenant = (await getTenantBySlug(SLUG))!;
+  await setOrderProtection(tenant.id, { maxOrdersPerPhonePerDay: null, botCheck: true, minSecondsOnPage: 12 }, { fingerprint: emptyFingerprint(), actorType: "system" });
+  await checkout(page, HASTY);
+  // The checkout page set the browser's checkout cookie (HttpOnly) the token is bound to.
+  expect((await context.cookies()).find((c) => c.name === "serveos_checkout")?.httpOnly).toBe(true);
+  // The hidden field: a name autofill does not fill, out of reach of assistive technology.
+  const trap = page.locator('input[name="sv_hp_ref"]');
+  await expect(trap).toHaveAttribute("autocomplete", "off");
+  await expect(trap).toHaveAttribute("tabindex", "-1");
+  await expect(page.locator('[aria-hidden="true"]:has(input[name="sv_hp_ref"])')).toHaveCount(1);
+  await expect(page.getByText("Please wait a moment, then place your order again.")).toBeVisible();
+  await expect(page.getByPlaceholder("Name")).toHaveValue(NAME);
+  await expect.poll(() => missedReasons(HASTY), { timeout: 10_000 }).toContain("bot_suspected");
+  await page.waitForTimeout(12_000);
+  await page.getByRole("button", { name: /Place order/ }).click();
+  await page.waitForURL(/\/order\//, { timeout: 20_000 });
+});
+
