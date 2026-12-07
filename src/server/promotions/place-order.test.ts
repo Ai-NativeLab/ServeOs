@@ -218,7 +218,11 @@ describe("placeOrder replay (offline till) with promotions", () => {
     expect(actions).toContain("promotion.limit_overrun");
   });
 
-  it("records a promotion deleted since the sale by its code, and flags drift from the server's view", async () => {
+  // Changed by review #3: a claim for a promotion that does not exist used to
+  // be recorded at the till's amount; it is now recorded at the server's
+  // (nothing), and the till's claim survives only in the drift audit. A
+  // promotion DELETED since the sale is covered in pos/promotions-replay.test.ts.
+  it("records a claim for a promotion that does not exist at the server's amount (nothing), and flags the drift", async () => {
     const { t, branch, pizza } = await setup("pp-replay-drift");
     const res = await placeOrder(t.id, {
       ...order(branch.id, [{ productId: pizza.id, quantity: 1 }]),
@@ -228,9 +232,9 @@ describe("placeOrder replay (offline till) with promotions", () => {
         appliedPromotions: [{ promotionId: "00000000-0000-4000-8000-000000000000", code: "GONE", nameEn: "Gone", nameAr: "", type: "percentage", lineAmounts: [20], lineDiscount: 20, deliveryDiscount: 0 }],
       },
     });
-    expect(res.total).toBe(80);
+    expect(res.total).toBe(100);
     const { promos } = await rowsFor(t.id, res.orderId);
-    expect(promos[0]).toMatchObject({ promotionId: null, code: "GONE", lineDiscount: "20.00" });
+    expect(promos).toHaveLength(0);
     const actions = (await withTenant(t.id, (tx) => tx.select().from(auditEvents))).map((e) => e.action);
     expect(actions).toContain("promotion.replay_drift");
   });

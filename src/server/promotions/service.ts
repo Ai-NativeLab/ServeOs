@@ -331,14 +331,65 @@ export async function loadPromotionRulesTx(tx: Tx, filter: RuleFilter = {}): Pro
     if (filter.branchId && p.branchIds.length > 0 && !p.branchIds.includes(filter.branchId)) return p.code !== null && p.code === code;
     return true;
   });
-  const categoryIds = [...new Set(wanted.flatMap((p) => [...p.categoryIds, ...p.getCategoryIds]))];
+  return expandRules(tx, wanted);
+}
+
+/** Category scope resolved into product ids (spec §1). */
+async function expandRules(tx: Tx, rows: Promotion[]): Promise<PromotionRule[]> {
+  const categoryIds = [...new Set(rows.flatMap((p) => [...p.categoryIds, ...p.getCategoryIds]))];
   const productsByCategory = new Map<string, string[]>();
   if (categoryIds.length > 0) {
     const rowsByCat = await tx.select({ id: products.id, categoryId: products.categoryId }).from(products)
       .where(inArray(products.categoryId, categoryIds));
     for (const r of rowsByCat) productsByCategory.set(r.categoryId, [...(productsByCategory.get(r.categoryId) ?? []), r.id]);
   }
-  return wanted.map((p) => toRule(p, productsByCategory));
+  return rows.map((p) => toRule(p, productsByCategory));
+}
+
+/**
+ * The promotions a replayed till sale claims, by id, AS THEY ARE NOW — deleted
+ * ones included (a promotion deleted since the sale existed when it was rung:
+ * it is treated as ended, not as missing, review #7). Ids that are not UUIDs
+ * or name nothing are simply absent from the result.
+ */
+export async function loadClaimedRulesTx(tx: Tx, ids: string[]): Promise<PromotionRule[]> {
+  const wanted = [...new Set(ids.filter(isUuid))];
+  if (wanted.length === 0) return [];
+  const rows = await tx.select().from(promotions).where(inArray(promotions.id, wanted)).orderBy(asc(promotions.id));
+  return expandRules(tx, rows);
+}
+
+/**
+ * A claimed rule as the till applied it (review #3): WHETHER it applied is
+ * the till's call — it may have been offline, judging dates, schedule and
+ * limits from its cache, and the customer has paid — so those are lifted.
+ * HOW MUCH it takes is the server's: type, value, scope and minimum stand.
+ */
+export function asRungAtTill(rule: PromotionRule, channel: PromotionChannel): PromotionRule {
+  return {
+    ...rule, status: "active", startsAt: null, endsAt: null, schedule: null,
+    channels: [channel], branchIds: null, usageLimit: null,
+  };
+}
+
+/**
+ * Whether applying this coupon at the till needs `pos:discount` (review #3):
+ * yes, unless the merchant marked it "cashier may apply". A code or id that
+ * names no coupon needs nothing — it will not discount anything either.
+ * By id for a replayed sale (deleted ones included: it existed when rung),
+ * by code for a live one.
+ */
+export async function couponNeedsManager(tenantId: string, ref: { promotionId?: string; code?: string }): Promise<boolean> {
+  const code = ref.code ? normalizeCouponCode(ref.code) : null;
+  if (!isUuid(ref.promotionId) && !code) return false;
+  const [row] = await withTenant(tenantId, (tx) =>
+    tx.select({ code: promotions.code, cashierMayApply: promotions.cashierMayApply }).from(promotions)
+      .where(isUuid(ref.promotionId)
+        ? eq(promotions.id, ref.promotionId)
+        : and(eq(promotions.code, code!), isNull(promotions.deletedAt)))
+      .limit(1),
+  );
+  return row !== undefined && row.code !== null && !row.cashierMayApply;
 }
 
 export async function loadPromotionRules(tenantId: string, filter: RuleFilter = {}): Promise<PromotionRule[]> {

@@ -5,8 +5,8 @@ import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
 import { computeLineTotal, totalsAfterPromotions } from "@/lib/order-totals";
-import { evaluatePromotions, evaluationFromClaims, type AppliedPromotion, type PromotionEvaluation, type PromotionLine } from "@/lib/promotions";
-import { loadPromotionRulesTx } from "@/server/promotions/service";
+import { evaluatePromotions, type AppliedPromotion, type PromotionEvaluation, type PromotionLine } from "@/lib/promotions";
+import { loadPromotionRulesTx, loadClaimedRulesTx, asRungAtTill } from "@/server/promotions/service";
 import { recordPromotionUses } from "@/server/promotions/redeem";
 import { CouponRejectedError, PromotionChangedError } from "@/server/promotions/errors";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
@@ -567,19 +567,25 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // the WhatsApp runner and the till run. A tenant with no promotions loads
     // no rules and every figure below is what it always was.
     const lineTotalsBefore = promotionLines.map((l) => l.lineTotal);
-    const claimedCode = input.replay?.appliedPromotions?.find((p) => p.code)?.code ?? undefined;
-    const rules = await loadPromotionRulesTx(tx, { channel, branchId: input.branchId, couponCode: input.couponCode ?? claimedCode });
     const promotionCtx = {
       now, timeZone: tz, channel, branchId: input.branchId, deliveryFee,
-      couponCode: input.couponCode ?? claimedCode ?? null,
+      couponCode: input.couponCode ?? null,
     };
     let promotionEval: PromotionEvaluation;
-    let serverView: AppliedPromotion[] | undefined;
+    let tillClaims: AppliedPromotion[] | undefined;
     if (input.replay) {
-      // Till wins: what the till applied is what the customer paid.
-      promotionEval = evaluationFromClaims(input.replay.appliedPromotions ?? [], promotionLines, deliveryFee);
-      serverView = rules.length > 0 ? evaluatePromotions(rules, promotionLines, promotionCtx).applied : [];
+      // The till says WHICH promotions applied (it may have been offline; the
+      // customer has paid); the server decides HOW MUCH each took, from the
+      // real rule and these lines (review #3). A claim for a promotion that
+      // does not exist, or for a different amount, is recorded at the
+      // server's figure and audited as drift — never at the till's.
+      tillClaims = input.replay.appliedPromotions ?? [];
+      const claimed = tillClaims.length > 0 ? await loadClaimedRulesTx(tx, tillClaims.map((c) => c.promotionId)) : [];
+      const coupon = claimed.find((r) => r.code !== null);
+      const asRung = claimed.filter((r) => r.code === null || r === coupon).map((r) => asRungAtTill(r, channel));
+      promotionEval = evaluatePromotions(asRung, promotionLines, { ...promotionCtx, couponCode: coupon?.code ?? null });
     } else {
+      const rules = await loadPromotionRulesTx(tx, { channel, branchId: input.branchId, couponCode: input.couponCode });
       promotionEval = evaluatePromotions(rules, promotionLines, promotionCtx);
       if (promotionEval.coupon?.status === "rejected") {
         const c = promotionEval.coupon;
@@ -754,7 +760,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // Promotion uses (spec §7-§8): claimed here — after the per-tenant
     // advisory lock above, so two shoppers racing for a code's last use are
     // serialised and exactly one wins — and recorded per order and per line.
-    if (promotionEval.applied.length > 0 || (serverView && serverView.length > 0)) {
+    if (promotionEval.applied.length > 0 || (tillClaims && tillClaims.length > 0)) {
       await recordPromotionUses(tx, {
         tenantId, branchId: input.branchId, orderId: order.id, orderNumber,
         orderItemIds: inserted.map((r) => r.id),
@@ -763,7 +769,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         customerPhone: channel === "pos" ? null : normalizePhone(input.customerPhone),
         replay: Boolean(input.replay),
         claim: input.replay?.couponClaim,
-        serverView,
+        tillClaims,
         audit: {
           fingerprint: input.audit?.fingerprint ?? emptyFingerprint(),
           actorUserId: input.audit?.actorUserId ?? input.cashierUserId ?? null,

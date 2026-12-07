@@ -30,9 +30,9 @@ export type RecordPromotionUsesInput = {
    *  the limit and held, so it is counted without a second check. Only the
    *  device that claimed it can redeem it, once. */
   claim?: { id: string; deviceId: string };
-  /** What the server would have applied at the sale's time, for a replay —
-   *  any difference from `applied` is flagged, never acted on. */
-  serverView?: AppliedPromotion[];
+  /** What the till SAID it applied, for a replay. `applied` is the server's
+   *  recomputation; any difference is audited as `promotion.replay_drift`. */
+  tillClaims?: AppliedPromotion[];
   audit: { fingerprint: AuditFingerprint; actorUserId: string | null; actorType: AuditActorType };
 };
 
@@ -54,11 +54,14 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
 
   for (const p of input.applied) {
     let overLimit = false;
-    // A replayed promotion may have been deleted since the sale: it is still
-    // recorded (by code and name), with no row to count against.
+    // A replayed promotion may have been deleted since the sale: it existed
+    // when the sale was rung, so it is recorded against its row and its use
+    // counted, like one that has simply ended (review #7).
     const [live] = await tx.select({
       id: promotions.id, perCustomerLimit: promotions.perCustomerLimit, usageLimit: promotions.usageLimit,
-    }).from(promotions).where(and(eq(promotions.id, p.promotionId), isNull(promotions.deletedAt))).limit(1);
+    }).from(promotions).where(and(
+      eq(promotions.id, p.promotionId), input.replay ? undefined : isNull(promotions.deletedAt),
+    )).limit(1);
 
     let claimOutcome: "redeemed" | "invalid" | null = null;
     if (live) {
@@ -158,15 +161,15 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
     }
   }
 
-  if (input.replay && input.serverView) {
+  if (input.replay && input.tillClaims) {
     const key = (list: AppliedPromotion[]) => list.map((p) => `${p.promotionId}:${money2(p.lineDiscount)}:${money2(p.deliveryDiscount)}`).sort().join("|");
-    if (key(input.serverView) !== key(input.applied)) {
+    if (key(input.tillClaims) !== key(input.applied)) {
       await recordAuditEvent(auditCtx, {
         action: "promotion.replay_drift", entityType: "order", entityId: input.orderId,
-        summary: `Offline sale #${input.orderNumber} carried promotions the server would not have applied as rung`,
+        summary: `Till sale #${input.orderNumber} claimed promotion amounts the server does not agree with; recorded at the server's`,
         metadata: {
-          till: input.applied.map((p) => ({ promotionId: p.promotionId, code: p.code, lineDiscount: money2(p.lineDiscount), deliveryDiscount: money2(p.deliveryDiscount) })),
-          server: input.serverView.map((p) => ({ promotionId: p.promotionId, code: p.code, lineDiscount: money2(p.lineDiscount), deliveryDiscount: money2(p.deliveryDiscount) })),
+          till: input.tillClaims.map((p) => ({ promotionId: p.promotionId, code: p.code, lineDiscount: money2(p.lineDiscount), deliveryDiscount: money2(p.deliveryDiscount) })),
+          server: input.applied.map((p) => ({ promotionId: p.promotionId, code: p.code, lineDiscount: money2(p.lineDiscount), deliveryDiscount: money2(p.deliveryDiscount) })),
         },
         actorType: input.audit.actorType,
       }, tx);

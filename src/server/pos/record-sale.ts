@@ -21,6 +21,7 @@ import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/f
 // path's runtime graph — the buyer is carried verbatim and never parsed here.
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
 import type { AppliedPromotion } from "@/lib/promotions";
+import { couponNeedsManager } from "@/server/promotions";
 
 export const REASON_CODES = [
   "staff_meal", "comp_service", "promo", "manager_discretion",
@@ -245,6 +246,31 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     }
   }
 
+  // A coupon is a discount (review #3): it needs the same pos:discount
+  // authorisation, unless the merchant marked it "cashier may apply". Live,
+  // a missing authorisation refuses the sale like a manual discount does.
+  // Replayed, it is flagged, never refused — the cashier was offline, the
+  // customer has paid, and the till enforced it at the counter (the same
+  // "flag, never veto" rule as resolveOfflineAuthorizer).
+  const claimedCoupon = input.replay?.appliedPromotions?.find((p) => p.code);
+  const couponNeedsAuth = (input.replay ? claimedCoupon !== undefined : Boolean(input.couponCode))
+    && await couponNeedsManager(ctx.tenantId, input.replay ? { promotionId: claimedCoupon!.promotionId } : { code: input.couponCode });
+  let couponAuthorizer: string | null = null;
+  if (couponNeedsAuth) {
+    if (discountAuthorizer) {
+      couponAuthorizer = discountAuthorizer;
+    } else if (!input.replay) {
+      couponAuthorizer = await resolveAuthorizer(ctx, "pos:discount", grantFor("pos:discount"));
+    } else if (input.authorizedByUserId) {
+      const [authorizer] = await db.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, input.authorizedByUserId), eq(users.tenantId, ctx.tenantId))).limit(1);
+      couponAuthorizer = authorizer?.id ?? null;
+    } else if (ctx.permissions.includes("pos:discount")) {
+      couponAuthorizer = ctx.cashierUserId;
+    }
+  }
+  const couponUnauthorized = couponNeedsAuth && couponAuthorizer === null;
+
   // Validate tenders before touching the DB.
   for (const p of input.payments) validateTender(p);
 
@@ -383,6 +409,14 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           actorType: "user",
         }, tx);
       }
+      if (couponUnauthorized) {
+        await recordAuditEvent(auditCtx, {
+          action: "promotion.coupon_unauthorized", entityType: "order", entityId: placed.orderId,
+          summary: `Till sale #${placed.orderNumber} used coupon ${claimedCoupon?.code ?? ""} without a manager's authorisation`,
+          metadata: { promotionId: claimedCoupon?.promotionId ?? null, code: claimedCoupon?.code ?? null, byUserId: ctx.cashierUserId },
+          actorType: "user",
+        }, tx);
+      }
       await recordAuditEvent(auditCtx, {
         action: "sale.recorded", entityType: "order", entityId: placed.orderId,
         summary: `Sale #${placed.orderNumber} — ${paymentStatus}`,
@@ -392,6 +426,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           ...(shiftClosedAtReplay ? { shiftClosedAtReplay: true } : {}),
           ...(shiftUnresolvedAtReplay ? { shiftUnresolvedAtReplay: true } : {}),
           ...(overpaidAtReplay > 0 ? { overpaidAtReplay: money(overpaidAtReplay) } : {}),
+          ...(couponAuthorizer ? { couponAuthorizedByUserId: couponAuthorizer } : {}),
         }, actorType: "user",
       }, tx);
 

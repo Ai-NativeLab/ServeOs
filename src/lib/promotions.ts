@@ -350,20 +350,23 @@ export function liveFreeDeliveryThreshold(rules: PromotionRule[], ctx: RuleConte
   return live.length > 0 ? Math.min(...live) : null;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isFiniteNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 
 /**
  * A replayed sale's `appliedPromotions`, shape-checked without ever refusing
  * the sale (the iron rule: the customer has paid). An entry that cannot be
- * read is dropped — the sale then records less discount than the till gave,
- * which `promotion.replay_drift` and the till-vs-server total make visible.
+ * read is dropped. What survives is only a CLAIM: replay recomputes each
+ * claimed promotion's amount from the real rule (review #3).
  */
 export function sanitizeAppliedPromotions(raw: unknown, lineCount: number): AppliedPromotion[] {
   if (!Array.isArray(raw)) return [];
   const types: PromotionType[] = ["percentage", "fixed", "free_delivery", "buy_x_get_y"];
   return raw.flatMap((r): AppliedPromotion[] => {
     const p = (r ?? {}) as Record<string, unknown>;
-    if (typeof p.promotionId !== "string" || !types.includes(p.type as PromotionType)) return [];
+    // A promotion id that is not a UUID can name no promotion — and handed to a
+    // uuid column it would fail the whole event, halting the till's queue.
+    if (typeof p.promotionId !== "string" || !UUID_RE.test(p.promotionId) || !types.includes(p.type as PromotionType)) return [];
     if (!Array.isArray(p.lineAmounts) || p.lineAmounts.length !== lineCount || !p.lineAmounts.every(isFiniteNum)) return [];
     const lineAmounts = (p.lineAmounts as number[]).map((a) => Math.max(0, a));
     return [{
