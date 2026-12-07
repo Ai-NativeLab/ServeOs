@@ -517,10 +517,16 @@ RLS: enabled + forced (policy `stock_count_lines_isolation`)
 | `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
 | `count_id` | uuid | yes |  | FK → `stock_counts.id` (cascade) |
 | `item_id` | uuid | yes |  | FK → `inventory_items.id` (restrict) |
-| `system_qty` | numeric | yes |  |  |
-| `counted_qty` | numeric | yes |  |  |
-| `variance_qty` | numeric | yes |  |  |
+| `system_qty` | numeric | yes |  | snapshot of on-hand, taken at count start / first add / recount |
+| `snapshot_at` | timestamp with time zone | yes | `now()` | when `system_qty` was taken |
+| `counted_qty` | numeric |  |  | null until the item is counted |
+| `variance_qty` | numeric |  |  | `counted_qty − system_qty`; what completion posts |
+| `version` | integer | yes | `1` | optimistic-concurrency token for saves |
+| `acknowledged_movement_qty` | numeric |  |  | movement since the snapshot that was explicitly accepted |
+| `movement_qty` | numeric |  |  | movement since the snapshot, recorded at completion |
 | `note` | text |  |  |  |
+
+Indexes: `stock_count_lines_count_item` (`count_id`, `item_id`).
 
 #### `stock_counts`
 
@@ -537,6 +543,11 @@ RLS: enabled + forced (policy `stock_counts_isolation`)
 | `committed_by_user_id` | uuid |  |  | FK → `users.id` |
 | `started_at` | timestamp with time zone | yes | `now()` |  |
 | `committed_at` | timestamp with time zone |  |  |  |
+| `cancelled_by_user_id` | uuid |  |  | FK → `users.id` |
+| `cancelled_at` | timestamp with time zone |  |  |  |
+| `revision` | integer | yes | `0` | bumped by every change to the count's lines |
+
+Indexes: `stock_counts_one_open_per_location` — unique on `location_id` where `status = 'open'`.
 
 #### `stock_ledger`
 

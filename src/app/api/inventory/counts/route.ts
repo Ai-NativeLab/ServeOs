@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveInventoryContext } from "@/app/dashboard/inventory-permission";
 import { withTenant } from "@/db/with-tenant";
+import { isUuid } from "@/lib/uuid";
 import { listCounts } from "@/server/inventory/read";
 import { openCount } from "@/server/inventory/service";
-import { InventoryConfigError } from "@/server/inventory/errors";
+import { webFingerprint } from "@/server/audit/fingerprint";
 import type { StockCount } from "@/server/inventory/schema";
+import { badRequest, countErrorResponse, parseCountLines, readBody } from "./http";
 
 export async function GET(req: NextRequest) {
   const { ctx, denied } = await resolveInventoryContext("inventory:view");
@@ -17,37 +19,32 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * Opens a count and snapshots each line's `systemQty` at that moment, so the
- * variance recorded on commit is measured against what the system believed when
- * counting started — not against a figure that moved while someone walked the
- * shelves. `inventory:count` is enough: staff count, managers reconfigure.
+ * Opens a count and snapshots every active item's system quantity at the
+ * location at that moment, so the variance posted on commit is measured against
+ * what the system believed when counting started. `inventory:count` is enough:
+ * staff count, managers reconfigure.
+ *
+ * A location holds one open count. Opening a second answers **200** with the
+ * one already running (`resumed: true`) instead of **201** with a new one.
  */
 export async function POST(req: NextRequest) {
   const { ctx, denied } = await resolveInventoryContext("inventory:count");
   if (denied) return denied;
-  const body = await req.json();
-  if (!body?.branchId || !body?.locationId) {
-    return NextResponse.json({ error: "branchId and locationId are required" }, { status: 400 });
+  const body = await readBody(req);
+  if (body instanceof NextResponse) return body;
+  if (!isUuid(body.branchId) || !isUuid(body.locationId)) {
+    return badRequest("branchId and locationId are required and must be uuids");
   }
-  // Validated here as well as in /counts/[id]/lines: an unchecked countedQty
-  // becomes NaN, then the literal string "NaN" in a numeric column, and the
-  // driver error surfaces as a 500 instead of a 400.
-  const lines: { itemId: string; countedQty: number }[] = Array.isArray(body.lines) ? body.lines : [];
-  if (!lines.every((l) => l && typeof l.itemId === "string" && Number.isFinite(l.countedQty))) {
-    return NextResponse.json({ error: "each line needs an itemId and a numeric countedQty" }, { status: 400 });
-  }
+  const { branchId, locationId } = body;
+  const lines = parseCountLines(body.lines ?? []);
+  if ("error" in lines) return badRequest(lines.error);
 
   try {
-    // Opening with lines is a convenience for a one-pass count; openCount uses
-    // the same helper as POST /counts/:id/lines, so both paths snapshot
-    // systemQty identically — and it verifies the location is this branch's.
     const count = await withTenant(ctx.tenantId, (tx) => openCount(tx, {
-      tenantId: ctx.tenantId, branchId: body.branchId, locationId: body.locationId,
-      startedByUserId: ctx.user.id, lines,
-    }));
-    return NextResponse.json(count, { status: 201 });
+      tenantId: ctx.tenantId, branchId, locationId, startedByUserId: ctx.user.id, lines,
+    }, { actorUserId: ctx.user.id, fingerprint: webFingerprint(req) }));
+    return NextResponse.json(count, { status: count.resumed ? 200 : 201 });
   } catch (e) {
-    if (e instanceof InventoryConfigError) return NextResponse.json({ error: e.message }, { status: 400 });
-    throw e;
+    return countErrorResponse(e);
   }
 }

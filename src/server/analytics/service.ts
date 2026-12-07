@@ -455,6 +455,9 @@ export async function getCountVariance(tenantId: string, days: number): Promise<
       JOIN stock_counts sc ON sc.id = scl.count_id
       JOIN inventory_items i ON i.id = scl.item_id
       WHERE sc.started_at >= ${since}
+        -- An open count holds a snapshot line for every item; one nobody has
+        -- counted yet is not a variance.
+        AND scl.counted_qty IS NOT NULL
       ORDER BY sc.started_at DESC
     `);
     return rows.map((r) => ({

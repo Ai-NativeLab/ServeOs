@@ -52,3 +52,39 @@ export function adminAuthRedirectPath(e: unknown): string | null {
   if (e instanceof ForbiddenError) return ADMIN_NO_ACCESS_PATH;
   return null;
 }
+
+/**
+ * Raised when a role cannot be handed out or changed as asked. Operator
+ * feedback for the staff screen — and the service's own boundary, because the
+ * screen's dropdown is not one.
+ */
+export class StaffRoleError extends DomainError {
+  readonly code = "staff_role";
+  constructor(
+    readonly reason: "unknown_role" | "role_exceeds_granter" | "owner_only_role" | "owner_role_fixed" | "own_role",
+    /** The display name of the role concerned, where there is one. */
+    readonly roleName?: string,
+  ) {
+    super(`Staff role change refused: ${reason}`);
+    this.name = "StaffRoleError";
+  }
+  messageFor(locale: Locale): string {
+    const ar = locale === "ar";
+    switch (this.reason) {
+      case "unknown_role":
+        return ar ? "اختر دورًا من القائمة." : "Choose a role from the list.";
+      case "role_exceeds_granter":
+        return ar
+          ? `لا يمكنك منح دور ${this.roleName ?? ""}: يتضمن صلاحيات لا تملكها. اطلب ذلك من مالك الحساب.`
+          : `You can't assign the ${this.roleName ?? "requested"} role: it carries permissions you don't hold yourself. Ask the account owner.`;
+      case "owner_only_role":
+        return ar
+          ? `مالك الحساب وحده يمكنه تعيين دور ${this.roleName ?? ""}.`
+          : `Only the account owner can assign the ${this.roleName ?? "requested"} role.`;
+      case "owner_role_fixed":
+        return ar ? "لا يمكن تغيير دور المالك." : "The owner's role can't be changed.";
+      case "own_role":
+        return ar ? "لا يمكنك تغيير دورك." : "You can't change your own role.";
+    }
+  }
+}

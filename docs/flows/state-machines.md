@@ -229,7 +229,7 @@ stateDiagram-v2
 
 | Enum | Values | Notes |
 |---|---|---|
-| `stock_count_status` | `open`, `committed`, `cancelled` | open → committed via `POST /api/inventory/counts/[id]/commit`; committing twice is rejected |
+| `stock_count_status` | `open`, `committed`, `cancelled` | open → committed via `POST /api/inventory/counts/[id]/commit` (or the dashboard's Complete count); open → cancelled via `…/cancel`, posting nothing. Both closed states are final. One open count per location. See [stock counts](stock-counts.md) |
 | `outbox_status` | `queued`, `sending`, `sent`, `failed` | email outbox drained by the notifications worker |
 | `whatsapp_status_queue_status` | `queued`, `sent`, `skipped`, `failed` | WhatsApp order-status messages |
 | `customer_status` | `active`, `disabled` | |

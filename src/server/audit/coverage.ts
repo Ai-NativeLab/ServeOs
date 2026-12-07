@@ -270,11 +270,18 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // never blocked on missing setup. Configuration of a location, not a stock
   // movement — nothing about on-hand changes.
   "service.getOrCreateDefaultLocation": "lazily provisions a branch default location; no stock movement",
-  // Entering counted lines is data capture on an open count, not a domain
-  // mutation — nothing about stock changes until commitCount, which emits
-  // inventory.count.commit and carries the variance-line count with it.
-  "service.addCountLines": "inventory.count.commit emitted by commitCount; lines alone move no stock",
+  // Opening a count writes the count row and a snapshot line per item, and
+  // moves no stock: nothing about on-hand changes until commitCount, which
+  // emits inventory.count.commit. Every later change to the sheet goes through
+  // applyCountEntries, which emits inventory.count.saved itself.
   "service.openCount": "inventory.count.commit emitted by commitCount; an open count moves no stock until committed",
+  // Count primitives. snapshotLines only ever INSERTs a line carrying the
+  // system figure (no counted quantity), from three callers: openCount
+  // (allowlisted above), applyCountEntries (emits inventory.count.saved) and
+  // addNewItemsToCount (emits inventory.count.items_added). debitLotsBatch is
+  // debitLots in two statements, reached only from commitCount.
+  "service.snapshotLines": "count-line snapshot primitive, no stock movement; callers are openCount (allowlisted), applyCountEntries (inventory.count.saved) and addNewItemsToCount (inventory.count.items_added)",
+  "service.debitLotsBatch": "lot-level primitive; its only caller is commitCount, which emits inventory.count.commit on the same tx",
   // POS control-plane token tables (cashier sessions, manager grants). These rows
   // are credentials, not domain state: signInCashier emits auth.cashier_signed_in
   // / auth.login_failed, the authorize route emits authz.manager_granted beside

@@ -12,7 +12,7 @@ These are **staff** routes. The caller is identified by the self-hosted `serveos
 | Permission | Granted to (see `src/server/rbac/permissions.ts`) | Used for |
 | :--- | :--- | :--- |
 | `inventory:view` | owner, manager, staff | reads |
-| `inventory:count` | owner, manager, staff | opening counts, adding count lines, committing counts |
+| `inventory:count` | owner, manager, staff | opening counts, adding count lines, committing and cancelling counts |
 | `inventory:manage` | owner, manager | items, receipts, adjustments, transfers, recipes, product links |
 | `purchasing:manage` | owner, manager | `reorder-rules` and `reorder/check` (these use `resolvePurchasingContext`) |
 
@@ -47,17 +47,41 @@ Query: `itemId?`, `locationId?`. Returns `{ onHand, lots }`; `lots` is only popu
 
 ### Stock counts
 
+How counting works, including stock that moves during a count and how variances reach the lots:
+[stock counts](../flows/stock-counts.md).
+
+Errors: **400** for input that can never be accepted (non-uuid ids, a quantity that is negative, not a
+number, above 1,000,000,000, fractional for an `each` item or finer than three decimals, an item that is
+not this tenant's, a body that is not JSON); **404** for a count id that names nothing; **409** when the
+request was fine but the count has moved on (already completed or cancelled, a line changed by someone
+else, stock moved). Error bodies are `{ error, code? , lines? }`.
+
 #### GET /api/inventory/counts — `inventory:view`
 Query: `status` (`open` | `committed` | `cancelled`), `limit`.
 
 #### POST /api/inventory/counts — `inventory:count`
-Body: `{ branchId, locationId, lines?: { itemId, countedQty }[] }`. Snapshots each line's system quantity at open time. **201** with the count.
+Body: `{ branchId, locationId, lines?: Line[] }`. Snapshots every active item's system quantity at the
+location. **201** with the count. A location has one open count: if one is already open it is returned
+with **200** and `resumed: true`, and any `lines` are recorded on it.
 
 #### POST /api/inventory/counts/[id]/lines — `inventory:count`
-Body: `{ lines: { itemId, countedQty }[] }` (non-empty). Re-submitting an item corrects it. **201** `{ ok: true, added }`.
+Body: `{ lines: Line[] }` (non-empty), where `Line` is
+`{ itemId, countedQty: number | null, expectedVersion?: number, recount?: boolean }`.
+Each figure is measured against the line's stored snapshot; re-submitting an item corrects it;
+`countedQty: null` un-counts it. `expectedVersion` refuses the save with **409** `stock_count_conflict`
+(and the current lines) if someone else has saved that line since. `recount: true` retakes the line's
+snapshot as the figure is recorded. **201** `{ ok: true, added }`.
 
 #### POST /api/inventory/counts/[id]/commit — `inventory:count`
-Writes one `count` ledger row per discrepant line and closes the count; committing twice is rejected. **200** `{ ok: true }`.
+Body (optional): `{ acknowledgedMovements?: { itemId, movementQty }[] }`. Posts `count` ledger rows for
+each discrepant line and closes the count. **200** `{ ok: true }`. **400** `nothing_counted` if no line has
+been counted (cancel the count instead). **409** `stock_count_movement` with the lines concerned if stock
+has moved since a counted line's snapshot: recount those lines, or send each movement back in
+`acknowledgedMovements`. Committing twice is **409**.
+
+#### POST /api/inventory/counts/[id]/cancel — `inventory:count`
+Closes an open count without posting anything; the location can then be counted afresh. Audited as
+`inventory.count.cancelled`. **200** `{ ok: true }`; **409** if the count is already closed.
 
 ### Recipes (restaurant vertical)
 

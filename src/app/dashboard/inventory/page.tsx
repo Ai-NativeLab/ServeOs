@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireInventoryPermission } from "../inventory-permission";
-import { UnauthorizedError } from "@/server/rbac/authorize";
+import { UnauthorizedError, can } from "@/server/rbac/authorize";
 import { listItems, getOnHand, listLocations } from "@/server/inventory/read";
 import { listBranches } from "@/server/branches/service";
 import { getTenantById } from "@/server/tenancy";
@@ -56,6 +56,12 @@ export default async function InventoryPage() {
 
   const actions = (
     <div className="flex flex-wrap gap-2">
+      {/* Offered to whoever may count — staff included — not only to managers. */}
+      {can(ctx.roleKeys, "inventory:count") && (
+        <Button asChild variant="outline" size="sm">
+          <Link href="/dashboard/inventory/counts">Stock counts</Link>
+        </Button>
+      )}
       {caps.recipes && (
         <Button asChild variant="outline" size="sm">
           <Link href="/dashboard/inventory/recipes">Recipes</Link>

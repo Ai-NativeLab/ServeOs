@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, boolean, numeric, pgEnum, index, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, numeric, integer, pgEnum, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
@@ -126,22 +126,54 @@ export const stockCounts = pgTable("stock_counts", {
   committedByUserId: uuid("committed_by_user_id").references(() => users.id),
   startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
   committedAt: timestamp("committed_at", { withTimezone: true }),
+  cancelledByUserId: uuid("cancelled_by_user_id").references(() => users.id),
+  cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+  /**
+   * Bumped by every change to the count's lines. Completion can be made
+   * conditional on it, so the summary someone confirmed is the summary posted
+   * even if a colleague saved a line in between.
+   */
+  revision: integer("revision").notNull().default(0),
 }, (t) => [
   // listCounts: RLS-filtered by tenant, newest first. Without this every
   // listing is a seq scan over every tenant's counts.
   index("stock_counts_tenant_started").on(t.tenantId, t.startedAt),
+  // One OPEN count per location. Two would each snapshot the shelf and each
+  // post their variance at completion, adjusting one discrepancy twice. The
+  // service resumes the open count instead; this is what makes that
+  // check-then-insert safe when two people start at once.
+  uniqueIndex("stock_counts_one_open_per_location").on(t.locationId).where(sql`status = 'open'`),
 ]);
 
+/**
+ * One row per item on a count. Written when the count STARTS (and when an item
+ * is first added to an open count), carrying `systemQty` — the snapshot of what
+ * the ledger held at that moment. `countedQty` stays null until someone counts
+ * the item. Completion posts `countedQty − systemQty`, the same figure the
+ * sheet shows, never a number re-read from a ledger that has since moved.
+ */
 export const stockCountLines = pgTable("stock_count_lines", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   countId: uuid("count_id").notNull().references(() => stockCounts.id, { onDelete: "cascade" }),
   itemId: uuid("item_id").notNull().references(() => inventoryItems.id, { onDelete: "restrict" }),
   systemQty: numeric("system_qty").notNull(),
-  countedQty: numeric("counted_qty").notNull(),
-  varianceQty: numeric("variance_qty").notNull(),
+  /** When `systemQty` was read from the ledger: count start, or the last recount. */
+  snapshotAt: timestamp("snapshot_at", { withTimezone: true }).notNull().defaultNow(),
+  countedQty: numeric("counted_qty"),
+  varianceQty: numeric("variance_qty"),
+  /** Optimistic-concurrency token: a save names the version it was typed against. */
+  version: integer("version").notNull().default(1),
+  /**
+   * The net stock movement since the snapshot that someone explicitly accepted
+   * for this line. Completion requires it to equal the movement at that moment,
+   * so stock that moves again after the acknowledgement is flagged again.
+   */
+  acknowledgedMovementQty: numeric("acknowledged_movement_qty"),
+  /** The net movement since the snapshot, recorded when the count was completed. */
+  movementQty: numeric("movement_qty"),
   note: text("note"),
-});
+}, (t) => [index("stock_count_lines_count_item").on(t.countId, t.itemId)]);
 
 /** The BOM for one made-to-order sellable. yieldQty scales components:
  * a sold qty of n consumes each component × (n / yieldQty). */

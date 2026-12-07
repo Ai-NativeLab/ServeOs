@@ -73,10 +73,11 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | Method | Path | Auth | Permission | What it does |
 |---|---|---|---|---|
 | POST | `/api/inventory/adjustments` | Staff session | `inventory:manage` | Adjustment or waste ledger entry |
-| POST | `/api/inventory/counts/[id]/commit` | Staff session | `inventory:count` | Commit a stock count (one `count` ledger row per discrepant line) |
+| POST | `/api/inventory/counts/[id]/cancel` | Staff session | `inventory:count` | Cancel an open stock count (posts nothing) |
+| POST | `/api/inventory/counts/[id]/commit` | Staff session | `inventory:count` | Commit a stock count (`count` ledger rows per discrepant line; 409 if stock moved and is unreviewed) |
 | POST | `/api/inventory/counts/[id]/lines` | Staff session | `inventory:count` | Add/correct counted lines on an open count |
 | GET | `/api/inventory/counts` | Staff session | `inventory:view` | List stock counts (`status`, `limit`) |
-| POST | `/api/inventory/counts` | Staff session | `inventory:count` | Open a stock count (optionally with lines) |
+| POST | `/api/inventory/counts` | Staff session | `inventory:count` | Open a stock count, or resume the one open at that location |
 | PATCH | `/api/inventory/items/[id]` | Staff session | `inventory:manage` | Edit an inventory item (not `baseUom`) |
 | GET | `/api/inventory/items` | Staff session | `inventory:view` | List inventory items (`kind`, `isActive`, `limit`) |
 | POST | `/api/inventory/items` | Staff session | `inventory:manage` | Create an inventory item |

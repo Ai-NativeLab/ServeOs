@@ -154,6 +154,7 @@ Notes:
 - At the till, `pos:*` and `reconciliation:manage` can be granted for one action by a manager override (`POST /api/pos/v1/authorize`).
 - `pos:void` is defined and granted to owners/managers, but no code path checks it yet.
 - **Customers** are not RBAC users; they authenticate with their own storefront session.
+- **Handing out roles** (`staff:invite`): nobody may create or promote someone into a role holding a permission they do not hold themselves, and the `pharmacist` role is the owner's alone to grant. The owner's role, and one's own, cannot be changed from the staff screen; a role change to the role already held writes nothing and is not audited. Enforced in `src/server/auth/staff.ts`.
 
 ## 5. References
 
