@@ -154,3 +154,25 @@ describe("the proxy never hangs a storefront request on the database", () => {
     expect(setCookie(res)).toBeNull();
   });
 });
+
+describe("?lang= — how a crawler reaches each language (G2)", () => {
+  it("renders the requested language over the store default, and remembers it for a first visit", async () => {
+    lookup.fn.mockResolvedValue("ar");
+    const res = await storefront("/p/koshary?lang=en");
+    expect(locale(res)).toBe("en");
+    expect(lookup.fn).not.toHaveBeenCalled();
+    expect(setCookie(res) ?? "").toMatch(/^serveos-locale=en;/);
+  });
+
+  it("renders the requested language over the shopper's cookie, but does not overwrite their choice", async () => {
+    const res = await storefront("/p/koshary?lang=ar", { cookie: "serveos-locale=en" });
+    expect(locale(res)).toBe("ar");
+    expect(setCookie(res)).toBeNull();
+  });
+
+  it("ignores an unsupported value", async () => {
+    lookup.fn.mockResolvedValue("ar");
+    const res = await storefront("/?lang=fr");
+    expect(locale(res)).toBe("ar");
+  });
+});
