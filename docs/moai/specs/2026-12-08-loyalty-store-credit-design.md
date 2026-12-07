@@ -179,7 +179,24 @@ sale is refunded to credit.
 With both programmes off: no wallet, ledger or claim row is written; checkout, the till, refunds and
 fiscal documents are byte-identical; existing ordering, POS, refund and fiscal tests pass unchanged.
 
-## 12. Out of scope
+## 12. Decided during the build
+
+- **Lock order is advisory → wallet.** Every audit event takes the tenant advisory lock
+  (`recordAuditEvent`), so `lockWallet` takes it first; a path that locked a wallet and then
+  audited would otherwise deadlock against a placement holding the advisory lock.
+- **Points held by a till count as spent** in the FIFO walk, so a hold protects its lots from
+  expiring under it.
+- **A balance tender at the till without a claim** is refused live as an unknown tender method;
+  `addTender` never accepts one.
+- **The refund forms prefill a full refund** (balance shares first, the rest in cash). A partial
+  refund's exact split is in the server's `refund_loyalty_split` message.
+- **The dashboard order page** shows the credit and points an order was paid with and, for a web
+  order, the amount still to collect.
+- **Navigation**: `/dashboard/loyalty` is reached from the Customers page (the nav lists are
+  pinned by existing tests, as for Promotions).
+- **The daily worker tick** also writes due expiries and releases till holds older than 24 hours.
+
+## 13. Out of scope
 
 OTP confirmation of the customer's phone at the till; points as a price reduction (discount) for
 VAT; earning or spending in the WhatsApp chat (WhatsApp orders do earn on completion); refunds of

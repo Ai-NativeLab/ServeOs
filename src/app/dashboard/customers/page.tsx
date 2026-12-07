@@ -55,6 +55,7 @@ export default async function CustomersPage({
         eyebrow="People"
         title="Customers"
         description="Everyone who has ordered from you: customers with an account, and guests recognised by their phone number."
+        action={<Link href="/dashboard/loyalty" className="text-sm font-medium text-primary hover:underline">Loyalty and store credit →</Link>}
       />
       <form method="get" role="search" className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3">
         <input
