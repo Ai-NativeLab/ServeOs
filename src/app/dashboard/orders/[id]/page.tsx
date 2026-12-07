@@ -25,7 +25,7 @@ import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
 import { listOrderNotes } from "@/server/ordering/notes";
 import { listAssignableStaff } from "@/server/ordering/assignment";
 import { getOrderEditability, listOrderEdits } from "@/server/ordering/edit";
-import { describeOrderEdit } from "@/server/ordering/edit-summary";
+import { orderHistory } from "@/server/ordering/edit-summary";
 import { customerOrderWhatsappLink } from "@/lib/whatsapp";
 import { Button } from "@/components/ui/button";
 import { assignOrderAction } from "./actions";
@@ -61,16 +61,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const editability = await getOrderEditability(tenantId, id);
   const canEdit = can(ctx.roleKeys, "orders:edit") && (editability.content.allowed || editability.details.allowed);
   // History is status changes and content edits, one timeline.
-  const edits = await listOrderEdits(tenantId, id);
-  const history = [
-    ...order.events.map((e) => ({
-      key: e.id, at: e.createdAt,
-      lines: [`${e.fromStatus ? `${e.fromStatus} → ` : ""}${e.toStatus}${e.reason ? ` (${e.reason})` : ""}`],
-    })),
-    ...edits.map((e) => ({
-      key: e.id, at: e.createdAt, lines: [`Edited by ${e.editorName}`, ...describeOrderEdit(e.changes)],
-    })),
-  ].sort((a, b) => a.at.getTime() - b.at.getTime());
+  const history = orderHistory(order.events, await listOrderEdits(tenantId, id));
   // An assignee who has since been deactivated is no longer in `staff`, but the
   // order still says who had it — keep them visible as the current choice.
   const assigneeGone = order.assignedUserId !== null && !staff.some((s) => s.id === order.assignedUserId);
@@ -350,7 +341,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <ul className="text-sm text-muted-foreground space-y-1" aria-label="Order history">
         {history.map((h) => (
           <li key={h.key} className="flex gap-2">
-            <span className="font-mono text-xs pt-0.5 shrink-0">{new Date(h.at).toLocaleString()}</span>
+            <span className="font-mono text-xs pt-0.5 shrink-0">{formatDayTime(h.at, timezone)}</span>
             <span>
               {h.lines.map((line, i) => (
                 <span key={i} className={i === 0 ? "block" : "block text-xs"}>{line}</span>

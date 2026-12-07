@@ -30,3 +30,30 @@ export function describeOrderEdit(changes: { before: OrderEditSnapshot; after: O
   if (before.total !== after.total) out.push(`Total ${before.total} → ${after.total}`);
   return out;
 }
+
+export type OrderHistoryEntry = { key: string; kind: "status" | "edit"; at: Date; lines: string[] };
+
+/**
+ * The order's History: status changes (`order_status_events`) and content
+ * edits (`order_edit_events`) as one timeline, oldest first. They are two
+ * tables on purpose (spec §4); this is the one place they are merged. When a
+ * status change and an edit carry the same instant, the status change comes
+ * first.
+ */
+export function orderHistory(
+  statusEvents: { id: string; createdAt: Date; fromStatus: string | null; toStatus: string; reason: string | null }[],
+  edits: { id: string; createdAt: Date; editorName: string; changes: { before: OrderEditSnapshot; after: OrderEditSnapshot } }[],
+): OrderHistoryEntry[] {
+  const entries: OrderHistoryEntry[] = [
+    ...statusEvents.map((e) => ({
+      key: e.id, kind: "status" as const, at: e.createdAt,
+      lines: [`${e.fromStatus ? `${e.fromStatus} → ` : ""}${e.toStatus}${e.reason ? ` (${e.reason})` : ""}`],
+    })),
+    ...edits.map((e) => ({
+      key: e.id, kind: "edit" as const, at: e.createdAt,
+      lines: [`Edited by ${e.editorName}`, ...describeOrderEdit(e.changes)],
+    })),
+  ];
+  // Array.prototype.sort is stable, so equal instants keep status-then-edit.
+  return entries.sort((a, b) => a.at.getTime() - b.at.getTime());
+}
