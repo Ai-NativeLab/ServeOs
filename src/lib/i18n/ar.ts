@@ -92,6 +92,7 @@ export const ar: ArabicMessages = {
   "product.add": "أضف — {price}",
   "product.from": "من {price}",
   "product.tiersTitle": "اشترِ أكثر ووفّر",
+  "product.bundleIncludes": "تشمل",
   "product.tierPercent": "{count}+ · خصم {percent}٪",
   "product.tierFrom": "{count} أو أكثر",
   "product.tierEach": "{price} للقطعة",

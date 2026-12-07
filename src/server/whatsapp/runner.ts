@@ -158,7 +158,10 @@ async function runPlaceOrder(
     const tenant = await getTenantById(account.tenantId);
     expectedTotal = computeCheckoutTotals({
       pricing,
-      lines: cart.map((l, i) => ({ productId: l.productId, unitPrice: priced[i].unitPrice, quantity: l.quantity })),
+      lines: cart.map((l, i) => ({
+        productId: l.productId, unitPrice: priced[i].unitPrice, quantity: l.quantity,
+        ...(catalog.products.find((p) => p.id === l.productId)?.bundled ? { bundled: true } : {}),
+      })),
       rules,
       context: { now: new Date(), timeZone: tenant?.timezone ?? "Africa/Cairo", channel: "whatsapp", branchId, deliveryFee: 0 },
     }).total;
@@ -220,6 +223,9 @@ async function loadCatalogSlice(tenantId: string, branchId: string | null): Prom
           hasVariants: p.variants.length > 0,
           // The column is `required`, not `isRequired` (catalog/schema.ts).
           hasRequiredModifiers: p.modifierGroups.some((g) => g.required),
+          // A bundle (#237) is priced at its effective bundle price and, like
+          // on every channel, reached only by whole-cart offers.
+          ...(p.bundle ? { bundled: true } : {}),
         })),
     ),
     variants: menu.categories.flatMap((c) =>

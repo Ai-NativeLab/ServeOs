@@ -9,6 +9,7 @@ import { getI18n } from "@/lib/i18n/server";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
 import { listEnabledOfflineMethods } from "@/server/payments/offline/methods";
 import { listRxProductIds } from "@/server/catalog/service";
+import { listBundles } from "@/server/catalog/bundles";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
@@ -63,6 +64,7 @@ export default async function CheckoutPage({
     // (EG AND activation `active`) asks for it. A non-EG tenant pays no query.
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
   ]);
+  const bundleProductIds = (await listBundles(tenant.id)).map((b) => b.bundleProductId);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
     branches.length === 1 ? branches[0] : (branches.find((b) => b.id === branchParam) ?? null);
@@ -125,6 +127,7 @@ export default async function CheckoutPage({
           customer={me ? { id: me.id, name: me.name, email: me.email } : null}
           country={tenant.country}
           rxProductIds={rxProductIds}
+          bundleProductIds={bundleProductIds}
           promotionRules={promotionRules}
           timeZone={tenant.timezone}
         />

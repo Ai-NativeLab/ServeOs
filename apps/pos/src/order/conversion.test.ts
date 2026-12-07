@@ -32,3 +32,16 @@ describe("quantity offers at the till", () => {
     expect(tillTotals(pricing, lines, 0, { ...promo, rules: [offer] }).promotions?.discountTotal).toBe(0);
   });
 });
+
+describe("bundles at the till (conversion spec §1, §3)", () => {
+  it("a whole-cart offer reaches a bundle line; a scoped offer naming it does not", () => {
+    const lines: CartLine[] = [
+      { productId: "meal", name: "Meal", quantity: 1, selectedOptionIds: [], unitPrice: 110, bundled: true },
+      { productId: "a", name: "A", quantity: 1, selectedOptionIds: [], unitPrice: 50 },
+    ];
+    const whole = tillTotals(pricing, lines, 0, { ...promo, rules: [rule({ value: "10" })] });
+    expect(whole.promotions?.lineDiscounts).toEqual([11, 5]);
+    const scoped = tillTotals(pricing, lines, 0, { ...promo, rules: [rule({ value: "10", productIds: ["meal", "a"] })] });
+    expect(scoped.promotions?.lineDiscounts).toEqual([0, 5]);
+  });
+});

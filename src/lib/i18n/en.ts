@@ -81,6 +81,7 @@ export const en = {
   "product.add": "Add — {price}",
   "product.from": "From {price}",
   "product.tiersTitle": "Buy more, save",
+  "product.bundleIncludes": "Includes",
   "product.tierPercent": "{count}+ · {percent}% off",
   "product.tierFrom": "{count} or more",
   "product.tierEach": "{price} each",

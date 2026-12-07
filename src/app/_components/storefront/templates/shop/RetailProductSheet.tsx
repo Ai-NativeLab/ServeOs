@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { QuantityTier } from "@/lib/promotion-rules";
 import { QuantityTierPicker } from "../../QuantityTierPicker";
+import { BundleContents } from "../../BundleContents";
 import { productText } from "../../bilingual";
 import { useI18n } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n";
@@ -161,6 +162,7 @@ export function RetailProductSheet({
             </div>
           )}
 
+          <BundleContents bundle={product.bundle} />
           {!isDimensional && (
             <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
           )}

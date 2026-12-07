@@ -13,6 +13,8 @@ export type CartLine = {
   discountAmount?: number;
   discountReason?: string;
   note?: string;
+  /** A bundle line (conversion spec §1): only whole-cart offers reach it. */
+  bundled?: boolean;
 };
 
 export function lineKey(l: { productId: string; variantId?: string; selectedOptionIds: string[] }): string {
@@ -72,7 +74,10 @@ export function tillTotals(
   if (promo.rules.length === 0) return { ...cartTotals(pricing, lines, orderDiscountAmount), promotions: null };
   const t = computeCheckoutTotals({
     pricing,
-    lines: lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, discountAmount: l.discountAmount })),
+    lines: lines.map((l) => ({
+      productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, discountAmount: l.discountAmount,
+      ...(l.bundled ? { bundled: true } : {}),
+    })),
     rules: promo.rules,
     // Rules arrive already narrowed to this device's branch (catalog route).
     context: { now: promo.now, timeZone: promo.timeZone, channel: "pos", branchId: "", deliveryFee: 0, couponCode: promo.couponCode },

@@ -121,7 +121,11 @@ The bundle product's `base_price` (or branch override) is the **bundle price**. 
 constraints, checked on save: 2–10 component rows; a component is not itself a bundle
 (no nesting) and not the bundle; components are not dimensional and have no
 *required* modifier groups (a bundle line carries no modifier choices); a component with
-variants names one variant; the bundle product does not track its own stock.
+variants names one variant; the bundle product does not track its own stock and has no
+options or variants of its own. A component must be a **published** product (one the
+store sells): it is resolved through the same live-catalog path as any line, so an
+unpublished or branch-unavailable component makes the bundle unavailable (the menu shows
+it sold out) rather than selling something the store has withdrawn.
 
 **Selling.** The cart holds a bundle as ONE line (`productId` = the bundle). `placeOrder`
 expands it into one `order_items` row per component, each with the component's own live

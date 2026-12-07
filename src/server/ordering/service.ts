@@ -5,6 +5,8 @@ import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
 import { computeLineTotal, totalsAfterPromotions } from "@/lib/order-totals";
+import { allocateBundleLine, effectiveBundlePrice } from "@/lib/bundles";
+import { loadBundleDefinitionsTx, type BundleDefinition } from "@/server/catalog/bundles";
 import { evaluatePromotions, type AppliedPromotion, type PromotionEvaluation, type PromotionLine } from "@/lib/promotions";
 import { loadPromotionRulesTx, loadClaimedRulesTx, asRungAtTill } from "@/server/promotions/service";
 import { recordPromotionUses, releasePromotionUses } from "@/server/promotions/redeem";
@@ -23,7 +25,7 @@ import { isMethodEnabled } from "@/server/payments/offline/methods";
 import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
 import { findClaimableProof, markProofAttached } from "@/server/payments/offline/proof-upload";
 import { assertFinite } from "@/shared/errors";
-import { orders, orderItems, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
+import { orders, orderItems, orderItemBundles, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
 import { canTransition } from "./state-machine";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
 // below refuses before totals/inserts (better errors, no wasted work), and the
@@ -185,8 +187,11 @@ export type PlaceOrderResult = {
   orderNumber: number;
   statusToken: string;
   total: number;
-  /** Index-aligned with input.lines. */
+  /** Index-aligned with input.lines: each line's (first) order item. A
+   *  bundle line becomes several items — its first component's id is here. */
   itemIds: string[];
+  /** Every order item each input line became (conversion spec §3). */
+  itemIdsByLine: string[][];
 };
 
 /**
@@ -476,6 +481,52 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // Promotions (spec §3) start from each line as resolved: index-aligned
     // with itemsToInsert.
     const promotionLines: PromotionLine[] = [];
+    // Which input line each item came from, and — for a bundle's components
+    // (conversion spec §3) — which bundle; both index-aligned with itemsToInsert.
+    const lineOfItem: number[] = [];
+    const bundleOfItem: Array<{ bundleProductId: string; bundleLine: number; bundleQuantity: number; nameEn: string; nameAr: string; bundleDiscount: number } | null> = [];
+    const bundleDefs = await loadBundleDefinitionsTx(tx, input.lines.map((l) => l.productId));
+
+    /**
+     * A bundle line (conversion spec §3): resolved as its components, each
+     * through `resolveLiveLine` (availability, stock, price), then the bundle
+     * price — never more than the parts — allocated across them by gross.
+     * On replay, a live effective price that disagrees with the till's
+     * snapshot loses: the components are allocated to the snapshot price.
+     */
+    const resolveBundleLine = async (line: PlaceOrderLine, def: BundleDefinition, snap: LineSnapshot | undefined) => {
+      if (line.variantId || line.selectedOptionIds.length > 0 || line.dimensions) {
+        throw new OrderValidationError("a bundle line carries no options");
+      }
+      const [product] = await tx.select().from(products).where(and(eq(products.id, line.productId), eq(products.isPublished, true))).limit(1);
+      if (!product) throw new OrderValidationError("product unavailable");
+      const [avail] = await tx.select().from(branchProductAvailability)
+        .where(and(eq(branchProductAvailability.branchId, input.branchId), eq(branchProductAvailability.productId, product.id))).limit(1);
+      if (avail && !avail.isAvailable) throw new OrderValidationError("product unavailable at branch");
+      const bundlePrice = Number(avail?.priceOverride ?? product.basePrice);
+      const parts = [];
+      for (const c of def.components) {
+        parts.push({
+          live: await resolveLiveLine({ productId: c.productId, variantId: c.variantId ?? undefined, quantity: c.quantity * line.quantity, selectedOptionIds: [] }),
+          perBundle: c.quantity,
+        });
+      }
+      const priceParts = parts.map((p) => ({ unitPrice: p.live.unit, quantity: p.perBundle }));
+      const drifted = snap !== undefined && Math.abs(effectiveBundlePrice(bundlePrice, priceParts) - snap.unitPrice) > 0.001;
+      const alloc = allocateBundleLine(priceParts, line.quantity, drifted ? snap!.unitPrice : bundlePrice, Math.max(0, line.discountAmount ?? 0));
+      return {
+        product, drifted,
+        parts: parts.map((p, k) => ({
+          row: {
+            ...p.live.row,
+            discountAmount: money((Math.round(alloc.bundleDiscount[k] * 100) + Math.round(alloc.manualDiscount[k] * 100)) / 100),
+            lineTotal: money(alloc.lineTotals[k]),
+          },
+          unit: p.live.unit, quantity: p.perBundle * line.quantity, lineTotal: alloc.lineTotals[k],
+          bundleDiscount: alloc.bundleDiscount[k], requiresRxReview: p.live.requiresRxReview,
+        })),
+      };
+    };
 
     for (let i = 0; i < input.lines.length; i++) {
       const line = input.lines[i];
@@ -483,9 +534,12 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
 
       const snap = input.replay?.lineSnapshots[i];
       let live: Awaited<ReturnType<typeof resolveLiveLine>> | null = null;
+      let bundle: Awaited<ReturnType<typeof resolveBundleLine>> | null = null;
       let missingReason: string | null = null;
+      const def = bundleDefs.get(line.productId);
       try {
-        live = await resolveLiveLine(line);
+        if (def) bundle = await resolveBundleLine(line, def, snap);
+        else live = await resolveLiveLine(line);
       } catch (err) {
         // Live order (no replay): a catalog rejection is fatal, exactly as
         // before. Replay with no snapshot to fall back to is also fatal —
@@ -506,8 +560,26 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         }
       }
 
+      if (bundle) {
+        for (const part of bundle.parts) {
+          itemsToInsert.push(part.row);
+          promotionLines.push({ productId: part.row.productId, unitPrice: part.unit, quantity: part.quantity, lineTotal: part.lineTotal, bundled: true });
+          subtotal += part.lineTotal;
+          lineOfItem.push(i);
+          bundleOfItem.push({
+            bundleProductId: bundle.product.id, bundleLine: i, bundleQuantity: line.quantity,
+            nameEn: bundle.product.nameEn, nameAr: bundle.product.nameAr, bundleDiscount: part.bundleDiscount,
+          });
+          if (part.requiresRxReview) hasRxLine = true;
+        }
+        if (bundle.drifted) anyDrift = true;
+        continue;
+      }
+
       const priceDrifted = live !== null && snap !== undefined && Math.abs(live.unit - snap.unitPrice) > 0.001;
       if (live && !priceDrifted) {
+        lineOfItem.push(i);
+        bundleOfItem.push(null);
         itemsToInsert.push(live.row);
         promotionLines.push({ productId: live.row.productId, unitPrice: live.unit, quantity: line.quantity, lineTotal: live.lineTotal });
         subtotal += live.lineTotal;
@@ -520,6 +592,8 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // guaranteed here — the catch above only sets missingReason when a
       // snapshot exists, and priceDrifted's own definition requires one.
       itemsToInsert.push(lineFromSnapshot(snap!));
+      lineOfItem.push(i);
+      bundleOfItem.push(null);
       promotionLines.push({ productId: snap!.productId, unitPrice: snap!.unitPrice, quantity: snap!.quantity, lineTotal: snap!.lineTotal });
       subtotal += snap!.lineTotal;
       anyDrift = true;
@@ -756,6 +830,13 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       inserted.push(row);
     }
     await tx.insert(orderStatusEvents).values({ tenantId, orderId: order.id, fromStatus: null, toStatus: "pending" });
+    // Which bundle each component line was sold in (conversion spec §3).
+    const bundleRows = bundleOfItem.flatMap((b, k) => (b === null ? [] : [{
+      tenantId, orderId: order.id, orderItemId: inserted[k].id,
+      bundleProductId: b.bundleProductId, bundleLine: b.bundleLine, bundleQuantity: b.bundleQuantity,
+      nameEn: b.nameEn, nameAr: b.nameAr, bundleDiscount: money(b.bundleDiscount),
+    }]));
+    if (bundleRows.length > 0) await tx.insert(orderItemBundles).values(bundleRows);
 
     // Promotion uses (spec §7-§8): claimed here — after the per-tenant
     // advisory lock above, so two shoppers racing for a code's last use are
@@ -853,7 +934,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       );
     }
 
-    const placed: PlaceOrderResult = { orderId: order.id, orderNumber, statusToken, total: totals.total, itemIds: inserted.map((i) => i.id) };
+    const itemIdsByLine = input.lines.map((_, li) => inserted.filter((_, k) => lineOfItem[k] === li).map((r) => r.id));
+    const placed: PlaceOrderResult = {
+      orderId: order.id, orderNumber, statusToken, total: totals.total,
+      itemIds: itemIdsByLine.map((ids) => ids[0]), itemIdsByLine,
+    };
     // Last statement before the transaction returns: a throw here rolls back
     // the order, its items, the stock deduction, and order.placed together.
     await input.onPlaced?.(tx, placed);

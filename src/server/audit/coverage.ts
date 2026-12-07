@@ -100,6 +100,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/fiscal/read-model.ts",
   "src/server/catalog/service.ts",
   "src/server/catalog/variants.ts",
+  // Bundles (#237): bundle.components_set / bundle.removed.
+  "src/server/catalog/bundles.ts",
   "src/server/inventory/service.ts",
   "src/server/inventory/recipes.ts",
   "src/server/purchasing/service.ts",

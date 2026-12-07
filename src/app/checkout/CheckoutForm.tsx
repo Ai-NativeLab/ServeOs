@@ -54,6 +54,7 @@ export function CheckoutForm({
   initialCart,
   initialPayMethod = "cash",
   rxProductIds = [],
+  bundleProductIds = [],
   promotionRules = [],
   timeZone = "UTC",
 }: {
@@ -84,6 +85,8 @@ export function CheckoutForm({
    *  persisted before `requiresPrescription` existed carries no flag, so the
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
+  /** Bundles (#237): only whole-cart offers reach these lines. */
+  bundleProductIds?: string[];
   /** The automatic offers live for this branch on the web channel (#225).
    *  Coupons are never served here — a code is looked up when entered. */
   promotionRules?: PromotionRule[];
@@ -175,7 +178,7 @@ export function CheckoutForm({
   const deliveryFee = fulfillment === "delivery" && area ? Number(area.deliveryFee) : 0;
   const totals = computeCheckoutTotals({
     pricing,
-    lines: cart.lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity })),
+    lines: cart.lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity, bundled: bundleProductIds.includes(l.productId) })),
     rules: couponRule ? [...offers, couponRule] : offers,
     context: { now, timeZone, channel: "web", branchId, deliveryFee, couponCode: couponRule?.code ?? null },
   });

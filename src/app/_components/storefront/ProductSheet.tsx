@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import type { MenuProduct } from "./ProductCard";
 import type { QuantityTier } from "@/lib/promotion-rules";
 import { QuantityTierPicker } from "./QuantityTierPicker";
+import { BundleContents } from "./BundleContents";
 
 export function ProductSheet({
   product, open, onOpenChange, onAdd, currency, tiers = [],
@@ -135,6 +136,7 @@ export function ProductSheet({
             );
           })}
 
+          <BundleContents bundle={product.bundle} />
           <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
         </div>
 

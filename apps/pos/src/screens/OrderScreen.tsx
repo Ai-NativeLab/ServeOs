@@ -234,7 +234,7 @@ export function OrderScreen({
   function openProduct(p: MenuProduct) {
     if (p.modifierGroups.length === 0) {
       const unitPrice = p.effectivePrice;
-      setCart((c) => addLine(c, { productId: p.id, name: p.nameEn, quantity: 1, selectedOptionIds: [], unitPrice }));
+      setCart((c) => addLine(c, { productId: p.id, name: p.nameEn, quantity: 1, selectedOptionIds: [], unitPrice, ...(p.bundle ? { bundled: true } : {}) }));
       return;
     }
     setSheetProduct(p);
@@ -267,7 +267,7 @@ export function OrderScreen({
     }
     const unitPrice = p.effectivePrice + optionDeltaSum(p, sheetSelected);
     setCart((c) =>
-      addLine(c, { productId: p.id, name: p.nameEn, quantity: sheetQty, selectedOptionIds: [...sheetSelected], unitPrice }),
+      addLine(c, { productId: p.id, name: p.nameEn, quantity: sheetQty, selectedOptionIds: [...sheetSelected], unitPrice, ...(p.bundle ? { bundled: true } : {}) }),
     );
     setSheetOpen(false);
     setSheetProduct(null);

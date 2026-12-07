@@ -11,6 +11,16 @@ import { computeCheckoutTotals, type CheckoutLine } from "@/lib/order-totals";
 import { ingestEvents, type SyncEvent } from "./sync-ingest";
 import { seedPosContext, openShiftForCtx } from "./test-helpers";
 import type { PosCashierContext } from "./require-cashier";
+import { createProduct, getProduct, updateProduct, getPublishedMenu } from "@/server/catalog/service";
+import { setBundleComponents } from "@/server/catalog/bundles";
+import { orderItemBundles } from "@/server/ordering/schema";
+import { getOrder } from "@/server/ordering/service";
+import { buildReceipt } from "@/server/fiscal/build-document";
+import { toWireReceipt, type WireContext } from "@/server/fiscal/eta-wire";
+import type { ProductTaxCode } from "@/server/fiscal/schema";
+import { orderPayments } from "./tender-schema";
+import { refundLines } from "./refund-schema";
+import { issueRefund } from "./refund";
 
 // Conversion spec §2–§3: an offline till computes quantity offers and bundles
 // with the same pure code, and the replay lands on the same money.
@@ -69,5 +79,130 @@ describe("offline replay of a quantity offer", () => {
     const actions = await auditActions(tenantId);
     expect(actions).not.toContain("promotion.replay_drift");
     expect(actions).not.toContain("pos.replay.price_drift");
+  });
+});
+
+// ── Bundles (conversion spec §3) ───────────────────────────────────────────
+
+/** A POS tenant selling "Meal" (110) = Margherita (100) + Cola (20). */
+async function seedBundle() {
+  const s = await seedPosContext("owner");
+  const shift = await openShiftForCtx(s.ctx);
+  const pizza = await getProduct(s.tenantId, s.productId);
+  const cola = await createProduct(s.tenantId, { nameEn: "Cola", nameAr: "كولا", basePrice: "20", categoryId: pizza.categoryId });
+  await updateProduct(s.tenantId, cola.id, { isPublished: true });
+  const meal = await createProduct(s.tenantId, { nameEn: "Meal", nameAr: "وجبة", basePrice: "110", categoryId: pizza.categoryId });
+  await updateProduct(s.tenantId, meal.id, { isPublished: true });
+  await setBundleComponents(s.tenantId, meal.id, [{ productId: s.productId, quantity: 1 }, { productId: cola.id, quantity: 1 }], { fingerprint: emptyFingerprint() });
+  return { ...s, shift, colaId: cola.id, mealId: meal.id };
+}
+
+async function replayBundleSale(s: Awaited<ReturnType<typeof seedBundle>>, opts: { tillPrice?: number } = {}) {
+  // The till prices the bundle from its cached menu, as one line.
+  const menu = await getPublishedMenu(s.tenantId, s.branchId);
+  const shown = menu.categories.flatMap((c) => c.products).find((p) => p.id === s.mealId)!;
+  const unitPrice = opts.tillPrice ?? shown.effectivePrice;
+  const till = await tillTotals(s.tenantId, s.branchId, [{ productId: s.mealId, unitPrice, quantity: 1, bundled: shown.bundle != null }]);
+  const [res] = await ingestEvents(
+    { deviceId: s.ctx.deviceId, tenantId: s.tenantId, branchId: s.branchId, createdByUserId: s.ctx.cashierUserId },
+    [saleEvent(s.ctx, s.shift.id, {
+      clientOrderId: `bundle-offline-${unitPrice}`,
+      lines: [{ productId: s.mealId, quantity: 1, selectedOptionIds: [] }],
+      lineSnapshots: [{ productId: s.mealId, productNameEn: "Meal", productNameAr: "وجبة", unitPrice, quantity: 1, lineTotal: unitPrice }],
+      expectedTotal: till.total,
+      payments: [{ clientPaymentId: "p1", method: "cash", amount: till.total, tenderedAmount: till.total }],
+    })],
+  );
+  return { res, till };
+}
+
+describe("offline replay of a bundle", () => {
+  it("records the components at the till's total, the bundle discount allocated, with no drift", async () => {
+    const s = await seedBundle();
+    const { res, till } = await replayBundleSale(s);
+    expect(res.status).toBe("applied");
+    expect(till.total).toBe(125.4); // 110 + 14% VAT
+    const [order] = await withTenant(s.tenantId, (tx) => tx.select().from(orders));
+    expect(Number(order.total)).toBe(till.total);
+    const o = await getOrder(s.tenantId, order.id);
+    // 120 gross, 10 off by gross: 8.33 / 1.67.
+    expect(o.items.map((i) => [i.productId, i.discountAmount, i.lineTotal])).toEqual([
+      [s.productId, "8.33", "91.67"], [s.colaId, "1.67", "18.33"],
+    ]);
+    const groups = await withTenant(s.tenantId, (tx) => tx.select().from(orderItemBundles).where(eq(orderItemBundles.orderId, order.id)));
+    expect(groups.map((g) => g.bundleProductId)).toEqual([s.mealId, s.mealId]);
+    const actions = await auditActions(s.tenantId);
+    expect(actions).not.toContain("pos.replay.price_drift");
+  });
+
+  it("a bundle repriced while the till was offline: the till's price wins and the drift is audited", async () => {
+    const s = await seedBundle();
+    const { res } = await replayBundleSale(s, { tillPrice: 105 });
+    expect(res.status).toBe("applied");
+    const [order] = await withTenant(s.tenantId, (tx) => tx.select().from(orders));
+    expect(order.subtotal).toBe("105.00");
+    expect(await auditActions(s.tenantId)).toContain("pos.replay.price_drift");
+  });
+});
+
+const taxCode = (tenantId: string, productId: string): ProductTaxCode => ({
+  id: `tc-${productId}`, tenantId, productId, codeSource: "gs1", itemCode: "10007020", egsApprovalStatus: null,
+  taxType: "T1", taxSubType: "V001", unitType: "EA", createdAt: new Date(),
+});
+const wireCtx: WireContext = {
+  rin: "200173707", sellerName: "ABC Corp", branchCode: "ABC",
+  branchAddress: { country: "EG", governate: "Giza Governorate", regionCity: "Dokki", street: "17 Nabil Al Wakad", buildingNumber: "17" },
+  deviceSerial: "POS-001", activityCode: "5610", receiptNumber: "1",
+};
+
+describe("a bundle on the fiscal and refund paths", () => {
+  it("the ETA document lists the components with their bundle discount as line discounts, and reconciles", async () => {
+    const s = await seedBundle();
+    await replayBundleSale(s);
+    const [row] = await withTenant(s.tenantId, (tx) => tx.select().from(orders));
+    const order = await getOrder(s.tenantId, row.id);
+    const payments = await withTenant(s.tenantId, (tx) => tx.select().from(orderPayments).where(eq(orderPayments.orderId, order.id)));
+    const doc = buildReceipt({
+      order, items: order.items, taxCodes: [taxCode(s.tenantId, s.productId), taxCode(s.tenantId, s.colaId)], payments,
+      previousUuid: "c".repeat(64), deviceSerial: "POS-001",
+    });
+    expect(doc.total).toBe(order.total);
+    expect(doc.lines).toHaveLength(2);
+    expect(doc.lines.every((l) => Number(l.discountAmount) > 0)).toBe(true);
+    expect(doc.discountTotal).toBe("0.00");
+    expect(() => toWireReceipt(doc, wireCtx)).not.toThrow();
+  });
+
+  it("refunding one component returns its allocated net amount and the VAT inside it", async () => {
+    const s = await seedBundle();
+    await replayBundleSale(s);
+    const [row] = await withTenant(s.tenantId, (tx) => tx.select().from(orders));
+    const order = await getOrder(s.tenantId, row.id);
+    const cola = order.items.find((i) => i.productId === s.colaId)!;
+    // The cola's share: 18.33 net + 14% = 20.90 — not its 20 list price + VAT.
+    const res = await issueRefund(
+      { tenantId: s.tenantId, branchId: s.branchId, actorUserId: s.ctx.cashierUserId, permissions: [...s.ctx.permissions] },
+      {
+        orderId: order.id, kind: "partial",
+        lines: [{ orderItemId: cola.id, quantity: 1, amount: 20.9, restock: false }],
+        payments: [{ method: "cash", amount: 20.9 }],
+        reasonCode: "customer_changed_mind", clientRefundId: "bundle-r1",
+      },
+    );
+    expect(res.totalAmount).toBe(20.9);
+    const [line] = await withTenant(s.tenantId, (tx) => tx.select().from(refundLines).where(eq(refundLines.refundId, res.refundId)));
+    expect(line.orderItemId).toBe(cola.id);
+    expect(line.vatAmount).toBe("2.57");
+    // The rest of the bundle is still refundable: the pizza's share, 104.50.
+    const rest = await issueRefund(
+      { tenantId: s.tenantId, branchId: s.branchId, actorUserId: s.ctx.cashierUserId, permissions: [...s.ctx.permissions] },
+      {
+        orderId: order.id, kind: "partial",
+        lines: [{ orderItemId: order.items.find((i) => i.productId === s.productId)!.id, quantity: 1, amount: 104.5, restock: false }],
+        payments: [{ method: "cash", amount: 104.5 }],
+        reasonCode: "customer_changed_mind", clientRefundId: "bundle-r2",
+      },
+    );
+    expect(Math.round((res.totalAmount + rest.totalAmount) * 100) / 100).toBe(125.4);
   });
 });
