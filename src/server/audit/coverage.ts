@@ -118,6 +118,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/onboarding/service.ts",
   // Storefront themes (#196): every exported writer emits theme.* on its tx.
   "src/server/themes/service.ts",
+  // Storefront sections and pages (#238): every exported writer emits page.* on its tx.
+  "src/server/pages/service.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
