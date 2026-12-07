@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { JntCourier, jntBusinessDigest, jntHeaderDigest, jntMilestone, jntPasswordCipher, parseJntTime, type JntAccountSettings } from "./jnt";
 import { RecordingTransport, json } from "./transport";
-import { CourierAuthError, CourierRequestError } from "./errors";
+import { CourierAuthError, CourierRequestError, CourierTrackingNotReadyError } from "./errors";
 import type { CreateShipmentInput, JntCredentials } from "./types";
 
 // The sandbox values printed in J&T Egypt's own docs (#/apiDoc/index, #/helpCenter).
@@ -13,7 +13,7 @@ const settings: JntAccountSettings = {
 const ctx = { environment: "sandbox" as const, webhookToken: "unused" };
 const jnt = (t: RecordingTransport) => new JntCourier(creds, ctx, t, settings);
 const input: CreateShipmentInput = {
-  shipmentId: "6f1c-ship", orderNumber: 7, receiver: { name: "Mona", phone: "01012345678" },
+  shipmentId: "6f1c-ship", clientReference: "6f1c-ship", orderNumber: 7, receiver: { name: "Mona", phone: "01012345678" },
   address: { governorate: "الجيزة", city: "Dokki", street: "12 Tahrir St" }, codAmount: "320.00", itemsCount: 1, description: "Scarf",
 };
 const bizOf = (body: string) => JSON.parse(new URLSearchParams(body).get("bizContent")!);
@@ -102,6 +102,26 @@ describe("JntCourier over a recording transport", () => {
       { scanTime: "2026-01-15 20:00:00", scanType: "Station arrival" },
     ] }] }));
     expect(await jnt(t).track({ courierShipmentId: "x", trackingNumber: "UEG1" })).toMatchObject({ code: "Delivery scan", milestone: "out_for_delivery", text: "Out with courier" });
+  });
+
+  it("a fresh waybill with no scans yet is 'not ready', not a failure (review item 8)", async () => {
+    const t = new RecordingTransport().reply(json(200, { code: "1", data: [{ billCode: "UEG1", details: [] }] }), json(200, { code: "1", data: [] }));
+    await expect(jnt(t).track({ courierShipmentId: "x", trackingNumber: "UEG1" })).rejects.toThrow(CourierTrackingNotReadyError);
+    await expect(jnt(t).track({ courierShipmentId: "x", trackingNumber: "UEG1" })).rejects.toThrow(CourierTrackingNotReadyError);
+  });
+
+  it("finds a booking by our txlogisticId through getOrders (command 1), ignoring a cancelled one (review item 5)", async () => {
+    expect(jnt(new RecordingTransport()).clientReference("6f1c-ship", 7)).toBe("6f1c-ship");
+    const t = new RecordingTransport().reply(
+      json(200, { code: "1", data: [{ txlogisticId: "6f1c-ship", billCode: "UEG9", orderStatus: 100 }] }),
+      json(200, { code: "1", data: [{ txlogisticId: "6f1c-ship", billCode: "UEG9", orderStatus: 104 }] }),
+      json(200, { code: "1", data: [] }),
+    );
+    expect(await jnt(t).findByReference("6f1c-ship")).toEqual({ courierShipmentId: "6f1c-ship", trackingNumber: "UEG9" });
+    expect(t.requests[0].url).toMatch(/order\/getOrders$/);
+    expect(bizOf(t.requests[0].body!)).toMatchObject({ customerCode: creds.customerCode, command: 1, serialNumber: ["6f1c-ship"] });
+    expect(await jnt(t).findByReference("6f1c-ship")).toBeNull();
+    expect(await jnt(t).findByReference("6f1c-ship")).toBeNull();
   });
 });
 

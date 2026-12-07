@@ -44,12 +44,20 @@ export function BulkSendPanel({ rows, couriers }: { rows: SendableRow[]; courier
       {state?.error && <p className="mt-3 text-sm text-status-danger-fg" role="alert">{state.error}</p>}
       {state?.result && (
         <div className="mt-3 text-sm space-y-1" role="status">
-          <p>{state.result.sent.length} sent{state.result.refused.length ? `, ${state.result.refused.length} refused` : ""}.</p>
+          <p>{state.result.sent.length} sent{state.result.refused.length ? `, ${state.result.refused.length} refused` : ""}{state.result.notAttempted.length ? `, ${state.result.notAttempted.length} not attempted` : ""}.</p>
           {state.result.sent.map((s) => <p key={s.orderId} className="text-muted-foreground">#{s.orderNumber} → {s.trackingNumber}</p>)}
           {state.result.refused.length > 0 && (
             <ul className="text-status-danger-fg">
               {state.result.refused.map((r) => <li key={r.orderId}>{r.orderNumber ? `#${r.orderNumber}: ` : ""}{r.reason}</li>)}
             </ul>
+          )}
+          {state.result.notAttempted.length > 0 && (
+            <div data-testid="bulk-not-attempted">
+              <p className="font-medium">{state.result.notAttempted.length} not sent — this batch ran out of time. Send them again:</p>
+              <ul className="text-muted-foreground">
+                {state.result.notAttempted.map((r) => <li key={r.orderId}>{r.orderNumber ? `#${r.orderNumber}` : r.orderId}</li>)}
+              </ul>
+            </div>
           )}
         </div>
       )}

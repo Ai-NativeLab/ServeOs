@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { BostaCourier, bostaMilestone, BOSTA_WEBHOOK_HEADER } from "./bosta";
 import { RecordingTransport, json } from "./transport";
-import { CourierAddressUnsupportedError, CourierAuthError, CourierLabelUnavailableError, CourierRequestError } from "./errors";
+import { CourierAddressUnsupportedError, CourierAuthError, CourierLabelUnavailableError, CourierRequestError, ShipmentRefusedError } from "./errors";
 import type { CreateShipmentInput } from "./types";
 
 const API_KEY = "bosta_key_SECRET_9f8e";
@@ -11,7 +11,7 @@ const cities = json(200, { success: true, data: { list: [
   { _id: "GizaId", name: "Giza", nameAr: "الجيزة" },
 ] } });
 const input: CreateShipmentInput = {
-  shipmentId: "s-1", orderNumber: 42,
+  shipmentId: "s-1", clientReference: "ServeOS-42-s-1", orderNumber: 42,
   receiver: { name: "Ahmed Ali Hassan", phone: "01012345678" },
   address: { governorate: "الجيزه", city: "Dokki", street: "12 Tahrir St", building: "Floor 3", landmark: "Next to the bank" },
   codAmount: "457.50", itemsCount: 2, description: "2× Linen shirt",
@@ -60,7 +60,7 @@ describe("BostaCourier over a recording transport", () => {
     expect(createReq.headers.Authorization).toBe(API_KEY); // no "Bearer"
     const body = JSON.parse(createReq.body!);
     expect(body).toMatchObject({
-      type: 10, cod: 457.5, businessReference: "ServeOS-42",
+      type: 10, cod: 457.5, businessReference: "ServeOS-42-s-1",
       dropOffAddress: { city: "Giza", cityId: "GizaId", districtName: "Dokki", firstLine: "12 Tahrir St", secondLine: "Floor 3" },
       receiver: { firstName: "Ahmed", lastName: "Ali Hassan", phone: "01012345678" },
       webhookUrl: input.webhook!.url,
@@ -69,10 +69,43 @@ describe("BostaCourier over a recording transport", () => {
     expect(body.notes).toContain("Next to the bank");
   });
 
-  it("sends a prepaid order with cod 0", async () => {
-    const t = new RecordingTransport().reply(cities, json(200, { data: { _id: "a", trackingNumber: "1" } }));
-    await bosta(t).createShipment({ ...input, codAmount: "0.00" });
-    expect(JSON.parse(t.requests[1].body!).cod).toBe(0);
+  // Review item 2: api.yaml's `type` says "deliver (10): COD must be positive",
+  // and no documented way to ship a prepaid order was found (U6). The old
+  // assumption (send cod 0) is refused before anything is booked.
+  it("refuses a prepaid order (cod 0) before calling Bosta: COD must be positive for type 10", async () => {
+    const t = new RecordingTransport();
+    const err = await bosta(t).createShipment({ ...input, codAmount: "0.00" }).catch((e) => e);
+    expect(err).toBeInstanceOf(ShipmentRefusedError);
+    expect(err.reason).toBe("prepaid_unsupported");
+    expect(t.requests).toHaveLength(0);
+    expect(bosta(t).refusalFor("0.00")?.reason).toBe("prepaid_unsupported");
+  });
+
+  it("refuses a COD above Bosta's documented 30,000 EGP limit up front (review item 11)", async () => {
+    const t = new RecordingTransport();
+    const b = bosta(t);
+    expect(b.refusalFor("30000.00")).toBeNull();
+    expect(b.refusalFor("30000.01")?.reason).toBe("cod_limit");
+    await expect(b.createShipment({ ...input, codAmount: "30000.50" })).rejects.toMatchObject({ reason: "cod_limit" });
+    expect(t.requests).toHaveLength(0);
+  });
+
+  it("uses a business reference unique to the shipment, so a lost booking can be found again (review item 5)", async () => {
+    const b = bosta(new RecordingTransport());
+    expect(b.clientReference("s-1", 42)).toBe("ServeOS-42-s-1");
+    const t = new RecordingTransport().reply(json(200, { success: true, data: { _id: "d1", trackingNumber: 777, businessReference: "ServeOS-42-s-1", state: { code: 10 } } }));
+    expect(await bosta(t).findByReference("ServeOS-42-s-1")).toEqual({ courierShipmentId: "d1", trackingNumber: "777" });
+    expect(t.requests[0]).toMatchObject({ method: "POST", url: "https://app.bosta.co/api/v2/deliveries/search" });
+    expect(JSON.parse(t.requests[0].body!)).toEqual({ businessReference: "ServeOS-42-s-1" });
+    // A list answer, another reference, or an already terminated delivery is not ours to cancel.
+    const t2 = new RecordingTransport().reply(
+      json(200, { data: { deliveries: [{ _id: "x", trackingNumber: "1", businessReference: "ServeOS-42-other" }] } }),
+      json(200, { data: [{ _id: "y", trackingNumber: "2", businessReference: "ServeOS-42-s-1", state: { code: 48 } }] }),
+      json(200, { data: [{ _id: "z", trackingNumber: "3", businessReference: "ServeOS-42-s-1", state: { code: 10 } }] }),
+    );
+    expect(await bosta(t2).findByReference("ServeOS-42-s-1")).toBeNull();
+    expect(await bosta(t2).findByReference("ServeOS-42-s-1")).toBeNull();
+    expect(await bosta(t2).findByReference("ServeOS-42-s-1")).toEqual({ courierShipmentId: "z", trackingNumber: "3" });
   });
 
   it("pads a short street so firstLine meets the documented 5-character minimum", async () => {
@@ -145,6 +178,19 @@ describe("Bosta webhooks", () => {
     expect(e).toMatchObject({ trackingNumber: "5108002", code: "45", milestone: "delivered" });
     expect(e.occurredAt.getTime()).toBe(1765000000000);
     expect(b.parseWebhook(req({}))[0].dedupeKey).toBe(e.dedupeKey);
+  });
+
+  it("reads timeStamp as milliseconds (Bosta's sample: 1689252908261) and seconds by magnitude, never 1970 or the far future (review item 2)", () => {
+    const b = bosta(new RecordingTransport());
+    const at = (timeStamp: unknown) => b.parseWebhook({ headers: new Headers(), rawBody: JSON.stringify({ trackingNumber: "1", state: 45, type: "SEND", timeStamp }) })[0].occurredAt;
+    const ms = Date.now() - 3_600_000;
+    expect(at(ms).getTime()).toBe(ms);
+    const secs = Math.floor(ms / 1000);
+    expect(at(secs).getTime()).toBe(secs * 1000);
+    const before = Date.now();
+    expect(at(1).getFullYear()).toBeGreaterThan(2020);
+    expect(at(4_102_444_800_000).getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60_000); // 2100
+    expect(at("nonsense").getTime()).toBeGreaterThanOrEqual(before);
   });
 
   it("keeps an unknown state raw", () => {

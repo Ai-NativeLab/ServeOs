@@ -108,7 +108,7 @@ describe("applyCourierEvent", () => {
     expect(s).toMatchObject({ codCollected: false });
   });
 
-  it("courier cancellation cancels an order only while it waits for pickup", async () => {
+  it("courier cancellation cancels an order only while it waits for pickup; after pickup the parcel is coming back", async () => {
     const a = await shippedOrder("prog-cancel-a");
     await applyCourierEvent(a.tenantId, "fake", ev(a.tracking, "cancelled", "cancelled", "2026-12-01T10:00:00Z"), "webhook");
     expect((await getOrder(a.tenantId, a.orderId)).status).toBe("cancelled");
@@ -116,7 +116,27 @@ describe("applyCourierEvent", () => {
     const b = await shippedOrder("prog-cancel-b");
     await applyCourierEvent(b.tenantId, "fake", ev(b.tracking, "picked_up", "picked_up", "2026-12-01T10:00:00Z"), "webhook");
     await applyCourierEvent(b.tenantId, "fake", ev(b.tracking, "cancelled", "cancelled", "2026-12-01T11:00:00Z"), "webhook");
-    expect((await getOrder(b.tenantId, b.orderId)).status).toBe("in_delivery");
+    // Review item 1: it used to stay `in_delivery` forever (and polling stopped,
+    // the milestone being terminal). The parcel is out of the store, so it is returning.
+    expect((await getOrder(b.tenantId, b.orderId)).status).toBe("returning");
+  });
+
+  it("never dates an event to 1970 or the far future; a future-stamped event cannot make later real events stale (review item 2)", async () => {
+    const { tenantId, orderId, tracking } = await shippedOrder("prog-clamp");
+    const now = Date.now();
+    await applyCourierEvent(tenantId, "fake", ev(tracking, "picked_up", "picked_up", "2099-01-01T00:00:00Z"), "webhook");
+    let [s] = await withTenant(tenantId, (tx) => tx.select().from(shipments));
+    expect(s.courierStatusAt!.getTime()).toBeLessThanOrEqual(Date.now() + 10 * 60_000);
+    const r = await applyCourierEvent(tenantId, "fake", ev(tracking, "delivered", "delivered", new Date(now + 60_000).toISOString()), "webhook");
+    expect(r.outcome).toBe("applied");
+    expect((await getOrder(tenantId, orderId)).status).toBe("delivered");
+
+    const other = await shippedOrder("prog-clamp-1970");
+    await applyCourierEvent(other.tenantId, "fake", ev(other.tracking, "picked_up", "picked_up", "1970-01-21T00:00:00Z"), "webhook");
+    [s] = await withTenant(other.tenantId, (tx) => tx.select().from(shipments));
+    expect(s.pickedUpAt!.getFullYear()).toBeGreaterThan(2000);
+    const rows = await withTenant(other.tenantId, (tx) => tx.select().from(shipmentEvents));
+    expect(rows[0].occurredAt.getFullYear()).toBeGreaterThan(2000);
   });
 
   it("a cancelled shipment's late events move nothing", async () => {

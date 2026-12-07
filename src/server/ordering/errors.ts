@@ -192,3 +192,21 @@ export class FulfilmentNotOfferedError extends DomainError {
     return locale === "ar" ? "هذا المتجر يشحن الطلبات فقط — يرجى إدخال عنوان الشحن" : "This store only ships orders — please enter a shipping address";
   }
 }
+
+/**
+ * S6 review item 6: the order is with a courier who will collect its cash on
+ * delivery. Marking it paid now would record the money twice (once here, once
+ * at the door) unless the merchant confirms the courier will not collect it.
+ */
+export class CourierCollectsCashError extends DomainError {
+  readonly code = "courier_collects_cash";
+  constructor(public readonly codAmount: string) {
+    super(`The courier is to collect ${codAmount} on delivery`);
+    this.name = "CourierCollectsCashError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? `المندوب سيحصّل ${this.codAmount} عند التسليم — لا تسجّل الطلب مدفوعاً إلا إذا تأكدت أن شركة الشحن لن تحصّل المبلغ`
+      : `The courier is set to collect ${this.codAmount} on delivery. Mark it paid only after making sure the courier will not collect it (change the COD at the courier first).`;
+  }
+}

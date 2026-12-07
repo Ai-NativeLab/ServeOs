@@ -8,6 +8,14 @@ import { BulkSendPanel } from "./BulkSendPanel";
 import { listSendableOrders } from "@/server/shipping/couriers/send";
 import { listCourierAccounts } from "@/server/shipping/couriers";
 
+/**
+ * The bulk "Send selected to courier" action runs on this page: it starts sends
+ * only within BULK_SEND_BUDGET_MS (75 s) and the page allows 120 s, so the
+ * last send in flight finishes (S6 review item 5). Orders not reached are
+ * listed back to the merchant to send again.
+ */
+export const maxDuration = 120;
+
 export default async function OrdersPage() {
   const { tenantId } = await requireOrdersPermission();
   const orders = await listOrders(tenantId, { limit: 100 });

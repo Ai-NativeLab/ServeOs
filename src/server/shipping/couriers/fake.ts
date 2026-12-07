@@ -1,5 +1,5 @@
 import { tokensEqual } from "./crypto";
-import { CourierAuthError, CourierProtocolError } from "./errors";
+import { CourierAuthError, CourierProtocolError, type ShipmentRefusedError } from "./errors";
 import { BOSTA_WEBHOOK_HEADER } from "./bosta";
 import {
   MILESTONES, type CourierEvent, type CourierLabel, type CourierProvider, type CreateShipmentInput, type CreatedShipment,
@@ -30,6 +30,22 @@ export class FakeCourier implements CourierProvider {
     FakeCourier.created.length = 0;
   }
 
+  refusalFor(_codAmount: string): ShipmentRefusedError | null {
+    return null;
+  }
+
+  clientReference(shipmentId: string, orderNumber: number): string {
+    return `ServeOS-${orderNumber}-${shipmentId}`;
+  }
+
+  /** A booking the fake accepted under this reference and that was not cancelled since. */
+  async findByReference(reference: string): Promise<ShipmentRef | null> {
+    const input = FakeCourier.created.find((c) => c.clientReference === reference);
+    if (!input) return null;
+    const ref = fakeRef(input.shipmentId);
+    return FakeCourier.cancelled.has(ref.trackingNumber) ? null : ref;
+  }
+
   /** An API key of "invalid" is refused, so the settings "Test" button can be exercised. */
   async testConnection(): Promise<void> {
     if (this.creds.apiKey === "invalid") throw new CourierAuthError("Fake courier");
@@ -38,8 +54,8 @@ export class FakeCourier implements CourierProvider {
   async createShipment(input: CreateShipmentInput): Promise<CreatedShipment> {
     await this.testConnection();
     FakeCourier.created.push(input);
-    const trackingNumber = `FAKE${input.shipmentId.replace(/-/g, "").slice(0, 10).toUpperCase()}`;
-    return { courierShipmentId: `fake_${input.shipmentId}`, trackingNumber, raw: { trackingNumber } };
+    const ref = fakeRef(input.shipmentId);
+    return { ...ref, raw: { trackingNumber: ref.trackingNumber } };
   }
 
   async getLabel(ref: ShipmentRef): Promise<CourierLabel> {
@@ -87,6 +103,10 @@ export class FakeCourier implements CourierProvider {
   trackingUrl(trackingNumber: string): string | null {
     return `https://courier.example/track/${encodeURIComponent(trackingNumber)}`;
   }
+}
+
+function fakeRef(shipmentId: string): ShipmentRef {
+  return { courierShipmentId: `fake_${shipmentId}`, trackingNumber: `FAKE${shipmentId.replace(/-/g, "").slice(0, 10).toUpperCase()}` };
 }
 
 export function fakeMilestone(code: string): Milestone | null {

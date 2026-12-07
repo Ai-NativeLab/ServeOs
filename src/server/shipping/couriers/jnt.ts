@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { CourierAuthError, CourierLabelUnavailableError, CourierProtocolError, CourierRequestError } from "./errors";
+import { CourierAuthError, CourierLabelUnavailableError, CourierProtocolError, CourierRequestError, CourierTrackingNotReadyError, type ShipmentRefusedError } from "./errors";
+import { clampEventTime } from "./time";
 import type {
   CourierEvent, CourierLabel, CourierProvider, CourierTransport, CreateShipmentInput, CreatedShipment, JntCredentials,
   Milestone, ProviderContext, ShipmentAddress, ShipmentRef, TrackResult, WebhookRequest,
@@ -137,6 +138,36 @@ export class JntCourier implements CourierProvider {
     return parsed.data;
   }
 
+  /**
+   * `itemsValue` is the cash to collect: the create page's field table gives it
+   * as 「代收货款金额 (数值型)」, "cash-on-delivery collection amount (numeric)"
+   * (English page: "Amount of payment (numeric)"), in `priceCurrency`; the
+   * declared value is the per-item `items[].itemValue` and insurance is
+   * `offerFee`. No documented COD cap, so nothing is refused here.
+   */
+  refusalFor(_codAmount: string): ShipmentRefusedError | null {
+    return null;
+  }
+
+  /** `txlogisticId` (String(50), "Customer order number (pass the order number of the customer's own system)"): our shipment id. */
+  clientReference(shipmentId: string, _orderNumber: number): string {
+    return shipmentId;
+  }
+
+  /**
+   * `order/getOrders` with `command: 1` ("customer order number query") and
+   * `serialNumber: [txlogisticId]` → `data[] {txlogisticId, billCode,
+   * orderStatus}`; orderStatus 104 is "has been cancelled". UNVERIFIED (U19):
+   * the answer for an unknown txlogisticId is not documented; an empty or
+   * non-matching list is read as "no booking".
+   */
+  async findByReference(reference: string): Promise<ShipmentRef | null> {
+    const data = await this.call("order/getOrders", { ...this.businessAuth(), command: 1, serialNumber: [reference] }) as
+      { txlogisticId?: string; billCode?: string; orderStatus?: number | string }[] | null;
+    const hit = Array.isArray(data) ? data.find((o) => o?.txlogisticId === reference && o.billCode && Number(o.orderStatus) !== 104) : null;
+    return hit ? { courierShipmentId: reference, trackingNumber: hit.billCode! } : null;
+  }
+
   private businessAuth() {
     return { customerCode: this.creds.customerCode, digest: jntBusinessDigest(this.creds) };
   }
@@ -169,7 +200,7 @@ export class JntCourier implements CourierProvider {
     });
     const data = await this.call("order/addOrder", {
       ...this.businessAuth(),
-      txlogisticId: input.shipmentId,
+      txlogisticId: input.clientReference,
       expressType: "EZ",
       orderType: "2",
       serviceType: "01",
@@ -187,7 +218,7 @@ export class JntCourier implements CourierProvider {
       items: [{ itemName: input.description.slice(0, 100), number: input.itemsCount }],
     }) as { billCode?: string; txlogisticId?: string } | null;
     if (!data?.billCode) throw new CourierProtocolError("J&T", "billCode missing from addOrder");
-    return { courierShipmentId: data.txlogisticId ?? input.shipmentId, trackingNumber: data.billCode, raw: data };
+    return { courierShipmentId: data.txlogisticId ?? input.clientReference, trackingNumber: data.billCode, raw: data };
   }
 
   /** `order/printOrder` (#/apiDoc/orderserve/expressquery) → `data.base64EncodeContent`, a base64 PDF. */
@@ -208,7 +239,9 @@ export class JntCourier implements CourierProvider {
     const data = await this.call("logistics/trace", { billCodes: ref.trackingNumber }) as { billCode?: string; details?: JntDetail[] }[] | null;
     const row = Array.isArray(data) ? data.find((d) => d.billCode === ref.trackingNumber) ?? data[0] : null;
     const latest = latestDetail(row?.details ?? []);
-    if (!latest) throw new CourierProtocolError("J&T", "no tracking details yet");
+    // A fresh waybill has no scans yet. The trace page documents no special
+    // answer for it (U19), so an empty list is "not ready", never a failure.
+    if (!latest) throw new CourierTrackingNotReadyError("J&T");
     return { ...statusOf(latest), raw: row };
   }
 
@@ -251,7 +284,7 @@ export class JntCourier implements CourierProvider {
       } else if (typeof item.scanType === "string") {
         events.push({
           trackingNumber: billCode, code: item.scanType, text: typeof item.reason === "string" ? item.reason : null,
-          milestone: jntMilestone(item.scanType), occurredAt: parseJntTime(item.time),
+          milestone: jntMilestone(item.scanType), occurredAt: clampEventTime(parseJntTime(item.time)),
           dedupeKey: `${billCode}:order:${item.scanType}:${String(item.time ?? "")}`, raw: item,
         });
       }
@@ -274,7 +307,7 @@ type JntDetail = { scanTime?: string; scanType?: string; scanTypeCode?: string; 
 
 function statusOf(d: JntDetail) {
   const code = d.scanType ?? d.scanTypeCode ?? "unknown";
-  return { code, text: d.desc ?? null, milestone: jntMilestone(d.scanType), occurredAt: parseJntTime(d.scanTime) };
+  return { code, text: d.desc ?? null, milestone: jntMilestone(d.scanType), occurredAt: clampEventTime(parseJntTime(d.scanTime)) };
 }
 
 function latestDetail(details: JntDetail[]): JntDetail | null {

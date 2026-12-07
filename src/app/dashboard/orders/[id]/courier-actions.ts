@@ -30,3 +30,19 @@ export async function cancelShipmentAction(orderId: string): Promise<void | { er
   revalidatePath(`/dashboard/orders/${orderId}`);
   revalidatePath("/dashboard/orders");
 }
+
+/**
+ * The courier account behind this shipment is disconnected: close the
+ * shipment and cancel the order in ServeOS only. The confirmation dialog is
+ * the merchant's statement that they cancel it at the courier themselves.
+ */
+export async function cancelShipmentLocallyAction(orderId: string): Promise<void | { error: string }> {
+  const ctx = await requireOrdersPermission();
+  try {
+    await cancelShipmentAndOrder(ctx.tenantId, orderId, await actionAudit(ctx), {}, { localOnly: true, confirmedAtCourier: true });
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+  revalidatePath(`/dashboard/orders/${orderId}`);
+  revalidatePath("/dashboard/orders");
+}

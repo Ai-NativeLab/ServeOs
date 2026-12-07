@@ -111,8 +111,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/branches/service.ts",
   // S1 shipping zones: create/update/delete each emit shipping.zone.*.
   "src/server/shipping/service.ts",
-  // S6 couriers: courier.connected|tested|disconnected, shipment.*.
+  // S6 couriers: courier.connected|tested|disconnected|webhook_rotated, shipment.*.
   "src/server/shipping/couriers/accounts.ts",
+  "src/server/shipping/couriers/cancel.ts",
   "src/server/shipping/couriers/progress.ts",
   "src/server/shipping/couriers/returns.ts",
   "src/server/shipping/couriers/send.ts",
@@ -472,7 +473,8 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
    */
   // S6 couriers. The webhook routing row is written beside (connect) or right
   // after (disconnect) the account change that is itself audited.
-  "progress.applyCourierEvent": "stores the courier's raw event and status on the shipment (courier data, not a user action); every ORDER status change it makes goes through moveOrder, which emits order.status_changed with a system actor",
+  "progress.applyCourierEvent": "stores the courier's raw event and status on the shipment (courier data, not a user action); every ORDER status change it makes goes through moveOrder (order.status_changed) or cancelOrderWithShipment (shipment.cancelled), both with a system actor",
+  "send.dropPendingRow": "removes the pending reservation of a send that never became a booking (the courier refused it, or the booking was cancelled at once); nothing reached the courier or the order, and the successful path emits shipment.created",
   "sync.markPolled": "bookkeeping timestamp (when the courier was last asked); what the answer changed is applied through applyCourierEvent, whose order moves are audited",
   "accounts.deleteWebhookRoute": "routing row for a courier webhook endpoint; disconnectCourier emits courier.disconnected for the same account",
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",

@@ -99,3 +99,15 @@ export class ShipmentRefusedError extends CourierError {
     this.name = "ShipmentRefusedError";
   }
 }
+
+/**
+ * The courier has no tracking for this shipment yet (a fresh J&T waybill with
+ * no scans). Not a failure: the poller counts it as not ready and logs nothing.
+ */
+export class CourierTrackingNotReadyError extends CourierError {
+  override readonly code = "courier_tracking_not_ready";
+  constructor(courier: string) {
+    super(`${courier} has no tracking events for this shipment yet`);
+    this.name = "CourierTrackingNotReadyError";
+  }
+}

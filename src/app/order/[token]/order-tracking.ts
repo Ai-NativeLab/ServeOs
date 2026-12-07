@@ -22,7 +22,8 @@ export type TrackingView = { courier: string; trackingNumber: string; trackingUr
 
 /** Courier, tracking number and link for the shopper; null when the order has no active shipment. */
 export function orderTrackingView(i18n: Pick<I18n, "t">, shipment: Pick<Shipment, "state" | "courier" | "trackingNumber" | "trackingUrl"> | null): TrackingView | null {
-  if (!shipment || shipment.state !== "active") return null;
+  // An active shipment always has its tracking number; a pending booking has none yet.
+  if (!shipment || shipment.state !== "active" || !shipment.trackingNumber) return null;
   const url = shipment.trackingUrl && /^https:\/\//.test(shipment.trackingUrl) ? shipment.trackingUrl : null;
   return { courier: i18n.t(`courier.${shipment.courier}` as MessageKey), trackingNumber: shipment.trackingNumber, trackingUrl: url };
 }

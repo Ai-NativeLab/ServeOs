@@ -30,7 +30,8 @@ import { canTransition } from "./state-machine";
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
-import { AreaNotShippedError, InvalidShippingAddressError, FulfilmentNotOfferedError, OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
+import { AreaNotShippedError, InvalidShippingAddressError, FulfilmentNotOfferedError, OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError, CourierCollectsCashError } from "./errors";
+import { shipments } from "@/server/shipping/couriers/schema";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -1094,9 +1095,26 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   return updated;
 }
 
-export async function markPaid(tenantId: string, orderId: string, userId: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
+/** The cash an open courier shipment is still to collect for this order, or null. */
+async function courierCashToCollect(tx: Parameters<Parameters<typeof withTenant>[1]>[0], order: Order): Promise<string | null> {
+  if (!["confirmed", "preparing", "ready", "awaiting_pickup", "in_delivery"].includes(order.status)) return null;
+  const [open] = await tx.select({ cod: shipments.codAmount }).from(shipments)
+    .where(and(eq(shipments.orderId, order.id), inArray(shipments.state, ["pending", "active"]))).limit(1);
+  return open && Number(open.cod) > 0 ? money(Number(open.cod)) : null;
+}
+
+export type MarkPaidOptions = {
+  /**
+   * S6 review item 6: the merchant confirms the courier holding this order
+   * will NOT collect its cash on delivery (they changed or removed the COD at
+   * the courier). Without it, markPaid refuses while a courier is to collect.
+   */
+  courierWillNotCollect?: boolean;
+};
+
+export async function markPaid(tenantId: string, orderId: string, userId: string, audit?: { fingerprint: AuditFingerprint }, opts: MarkPaidOptions = {}): Promise<Order> {
   const paid = await withTenant(tenantId, async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1).for("update");
     if (!order) throw new OrderNotFoundError();
     // A rejected/cancelled order can't be paid — guard the terminal-failure states.
     if (order.status === "cancelled" || order.status === "rejected") {
@@ -1114,13 +1132,21 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
     if (order.paymentStatus === "pending_verification") {
       throw new InvalidTransitionError(order.paymentStatus, "paid");
     }
+    // S6 review item 6: a courier holding this parcel (booking in flight, or
+    // not yet delivered) will collect its cash at the door. Marking it paid now
+    // records the money twice unless the merchant confirms the courier will
+    // not collect. Once delivered, the courier HAS collected and settles with
+    // the merchant later — marking it paid then is the normal path (D9).
+    const courierCod = order.fulfillmentType === "shipping" ? await courierCashToCollect(tx, order) : null;
+    if (courierCod && !opts.courierWillNotCollect) throw new CourierCollectsCashError(courierCod);
     const [updated] = await tx.update(orders)
       .set({ paymentStatus: "paid", updatedAt: new Date() })
       .where(eq(orders.id, orderId)).returning();
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },
       { action: "order.marked_paid", entityType: "order", entityId: orderId,
-        summary: `Order marked paid`, metadata: { total: updated.total }, actorType: "user" },
+        summary: courierCod ? `Order marked paid (merchant confirmed the courier will not collect ${courierCod})` : `Order marked paid`,
+        metadata: { total: updated.total, ...(courierCod ? { courierWillNotCollect: true, courierCodAmount: courierCod } : {}) }, actorType: "user" },
       tx,
     );
     return updated;

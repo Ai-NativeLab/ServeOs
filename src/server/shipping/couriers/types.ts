@@ -4,6 +4,7 @@
  * `CourierTransport`, so tests and local development never reach a courier.
  * Spec: docs/moai/specs/2026-12-08-shipping-couriers-design.md (D1).
  */
+import type { ShipmentRefusedError } from "./errors";
 
 export const COURIER_CODES = ["fake", "bosta", "jnt"] as const;
 export type CourierCode = (typeof COURIER_CODES)[number];
@@ -46,8 +47,14 @@ export type ShipmentAddress = {
 };
 
 export type CreateShipmentInput = {
-  /** ServeOS shipment id — the courier-side reference we choose (J&T txlogisticId). */
+  /** ServeOS shipment id. */
   shipmentId: string;
+  /**
+   * Our reference stored at the courier (`clientReference()`; Bosta
+   * `businessReference`, J&T `txlogisticId`), recorded on the pending row
+   * BEFORE the call so a booking whose answer is lost can be found again.
+   */
+  clientReference: string;
   /** Shown on the airway bill and in the courier portal. */
   orderNumber: number;
   receiver: { name: string; phone: string };
@@ -96,6 +103,12 @@ export type WebhookRequest = { headers: Headers; rawBody: string };
 
 export interface CourierProvider {
   readonly code: CourierCode;
+  /** Why this courier cannot carry a parcel with this cash-on-delivery amount, or null (checked before booking). */
+  refusalFor(codAmount: string): ShipmentRefusedError | null;
+  /** The reference we store at the courier for a shipment; must be unique per shipment. */
+  clientReference(shipmentId: string, orderNumber: number): string;
+  /** The live (not cancelled) booking carrying `reference`, or null when the courier has none. */
+  findByReference(reference: string): Promise<ShipmentRef | null>;
   /** One authenticated read; throws CourierAuthError when the courier refuses the credentials. */
   testConnection(): Promise<void>;
   createShipment(input: CreateShipmentInput): Promise<CreatedShipment>;

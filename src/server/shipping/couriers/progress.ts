@@ -10,6 +10,8 @@ import { getTenantById } from "@/server/tenancy";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { shipments, shipmentEvents } from "./schema";
 import { handleReturnedOrder } from "./returns";
+import { cancelOrderWithShipment } from "./cancel";
+import { clampEventTime } from "./time";
 import type { CourierCode, CourierEvent, Milestone } from "./types";
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
@@ -28,6 +30,18 @@ export function orderStatusForMilestone(m: Milestone | null): OrderStatus | null
     case "cancelled": return "cancelled";
     default: return null;
   }
+}
+
+/**
+ * Where a milestone takes an order that is in `current`. One special case
+ * (review item 1): a courier "cancelled" once the parcel has been picked up
+ * (`in_delivery`) cannot cancel the order — the goods are out of the store —
+ * so it means the parcel is coming back: `returning`, and the shipment keeps
+ * syncing until the courier reports it returned (which restocks).
+ */
+export function targetFor(m: Milestone | null, current: OrderStatus): OrderStatus | null {
+  if (m === "cancelled" && current === "in_delivery") return "returning";
+  return orderStatusForMilestone(m);
 }
 
 /** The path from the order's status to `target`; a return always passes through `returning`. */
@@ -62,7 +76,10 @@ export type ApplyResult = { outcome: EventOutcome; orderId: string | null; order
  *    milestone is null) and the order moves forward as far as the state machine
  *    allows. A move it does not allow is skipped, not forced (`stored`).
  */
-export async function applyCourierEvent(tenantId: string, courier: CourierCode, event: CourierEvent, source: "webhook" | "poll" | "api"): Promise<ApplyResult> {
+export async function applyCourierEvent(tenantId: string, courier: CourierCode, incoming: CourierEvent, source: "webhook" | "poll" | "api"): Promise<ApplyResult> {
+  // Review item 2: never 1970, never the far future — a forged or misread time
+  // must not make the real events after it stale.
+  const event: CourierEvent = { ...incoming, occurredAt: clampEventTime(incoming.occurredAt) };
   // Read BEFORE the transaction (pool-deadlock rule, see `issueRefund`): a
   // return restocks only for a vertical that keeps inventory.
   const tenant = await getTenantById(tenantId);
@@ -98,9 +115,17 @@ export async function applyCourierEvent(tenantId: string, courier: CourierCode, 
     const [order] = await tx.select().from(orders).where(eq(orders.id, shipment.orderId)).limit(1).for("update");
     let applied = false;
     if (order && shipment.state === "active") {
-      const target = orderStatusForMilestone(m);
       let current = order.status;
-      if (target && target !== current) {
+      const target = targetFor(m, current);
+      if (target === "cancelled") {
+        // The same path as a staff cancellation: stock back once, prepaid
+        // notice, shipment closed (review item 1).
+        if (canTransition(current, "cancelled", order.fulfillmentType, { hasShipment: true })
+          && await cancelOrderWithShipment(tx, { order, from: current, shipment, caps, actor: { by: "courier", courierStatus: event.code } })) {
+          current = "cancelled";
+          applied = true;
+        }
+      } else if (target && target !== current) {
         for (const step of stepsTo(current, target)) {
           if (!canTransition(current, step, order.fulfillmentType, { hasShipment: true })) break;
           await moveOrder(tx, order, current, step, courier, event);
@@ -109,8 +134,10 @@ export async function applyCourierEvent(tenantId: string, courier: CourierCode, 
           if (step === "returned") await handleReturnedOrder(tx, { ...order, status: step }, courier, caps);
         }
       }
+      // Tell the customer only what the ORDER now says (review item 9): a
+      // "delivered" from a confused courier on a cancelled order sends nothing.
       const message = customerMessageFor(m);
-      if (message && !shipment.notified[message]) {
+      if (message && current === orderStatusForMilestone(m) && !shipment.notified[message]) {
         await enqueueStatusUpdate(tx, order, `shipment.${message}`);
         await tx.update(shipments)
           .set({ notified: sql`${shipments.notified} || ${JSON.stringify({ [message]: now.toISOString() })}::jsonb` })
@@ -128,13 +155,14 @@ export async function applyCourierEvent(tenantId: string, courier: CourierCode, 
 }
 
 /**
- * One courier-driven status change: guarded UPDATE (serialises with any
+ * One courier-driven status change (never a cancellation — that is
+ * `cancelOrderWithShipment`): guarded UPDATE (serialises with any
  * concurrent writer, like `transitionStatus`), history row, audit event with a
  * system actor — no person moved this order, the courier did.
  */
 async function moveOrder(tx: Tx, order: Order, from: OrderStatus, to: OrderStatus, courier: CourierCode, event: CourierEvent): Promise<void> {
   const [updated] = await tx.update(orders)
-    .set({ status: to, updatedAt: new Date(), ...(to === "cancelled" ? { cancelReason: "cancelled_by_courier" } : {}) })
+    .set({ status: to, updatedAt: new Date() })
     .where(and(eq(orders.id, order.id), eq(orders.status, from)))
     .returning({ id: orders.id });
   if (!updated) return;

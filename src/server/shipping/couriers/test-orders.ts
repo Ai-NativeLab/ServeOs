@@ -39,6 +39,8 @@ export async function shippedOrder(slug: string, opts: { channel?: Order["channe
     await tx.insert(shipments).values({
       tenantId: s.tenantId, orderId: s.orderId, courierAccountId: account.id, courier: "fake",
       courierShipmentId: `fake_${slug}`, trackingNumber: tracking, codAmount: opts.paymentStatus === "paid" ? "0.00" : o.total,
+      // Handed over a while ago: old enough for the poller's minimum age (review item 8).
+      createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
     });
   });
   return { ...s, tracking, account };

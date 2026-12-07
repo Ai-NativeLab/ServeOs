@@ -53,9 +53,19 @@ export const courierWebhookEndpoints = pgTable("courier_webhook_endpoints", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** `pending`: reserved before the courier is called (review item 5) — no tracking yet. */
+export type ShipmentState = "pending" | "active" | "cancelled";
+
 /**
- * An order handed to a courier (S6, D3). FORCE RLS. At most one ACTIVE
- * shipment per order; a cancelled one stays as history.
+ * An order handed to a courier (S6, D3). FORCE RLS. At most one OPEN
+ * (`pending` or `active`) shipment per order; a cancelled one stays as history.
+ *
+ * A `pending` row is written BEFORE the courier is called, carrying the
+ * `client_reference` the courier stores (Bosta `businessReference`, J&T
+ * `txlogisticId`). If the function dies between the courier's create call and
+ * the commit, the worker finds the booking by that reference and cancels it
+ * (`reconcilePendingShipments`). Its courier id and tracking number are null
+ * until the courier answers.
  *
  * `courier_status` / `courier_status_text` are the courier's own code and
  * words, verbatim — what the dashboard shows when `milestone` is null (a status
@@ -69,8 +79,10 @@ export const shipments = pgTable("shipments", {
   orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
   courierAccountId: uuid("courier_account_id").references(() => courierAccounts.id, { onDelete: "set null" }),
   courier: courierCodeEnum("courier").notNull(),
-  courierShipmentId: text("courier_shipment_id").notNull(),
-  trackingNumber: text("tracking_number").notNull(),
+  courierShipmentId: text("courier_shipment_id"),
+  trackingNumber: text("tracking_number"),
+  /** Our reference stored at the courier, so a booking whose answer was lost can be found. */
+  clientReference: text("client_reference"),
   trackingUrl: text("tracking_url"),
   /** Cash the courier collects on delivery: the order's server total when unpaid, "0.00" when prepaid. */
   codAmount: numeric("cod_amount").notNull(),
@@ -80,7 +92,7 @@ export const shipments = pgTable("shipments", {
   courierStatusText: text("courier_status_text"),
   courierStatusAt: timestamp("courier_status_at", { withTimezone: true }),
   milestone: text("milestone").$type<Milestone>(),
-  state: text("state").$type<"active" | "cancelled">().notNull().default("active"),
+  state: text("state").$type<ShipmentState>().notNull().default("active"),
   pickedUpAt: timestamp("picked_up_at", { withTimezone: true }),
   outForDeliveryAt: timestamp("out_for_delivery_at", { withTimezone: true }),
   deliveredAt: timestamp("delivered_at", { withTimezone: true }),
@@ -92,7 +104,7 @@ export const shipments = pgTable("shipments", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
-  uniqueIndex("shipments_one_active_per_order").on(t.orderId).where(sql`state = 'active'`),
+  uniqueIndex("shipments_one_open_per_order").on(t.orderId).where(sql`state in ('pending', 'active')`),
   uniqueIndex("shipments_tenant_courier_tracking").on(t.tenantId, t.courier, t.trackingNumber),
   index("shipments_tenant_order").on(t.tenantId, t.orderId),
   index("shipments_active_poll").on(t.state, t.courierStatusAt),

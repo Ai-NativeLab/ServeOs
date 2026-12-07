@@ -2,12 +2,18 @@ import { createHash } from "node:crypto";
 import { areaKey } from "@/server/shipping/areas";
 import { tokensEqual } from "./crypto";
 import {
-  CourierAddressUnsupportedError, CourierAuthError, CourierLabelUnavailableError, CourierProtocolError, CourierRequestError,
+  CourierAddressUnsupportedError, CourierAuthError, CourierLabelUnavailableError, CourierProtocolError, CourierRequestError, ShipmentRefusedError,
 } from "./errors";
+import { clampEventTime, epochToDate } from "./time";
 import type {
   BostaCredentials, CourierEvent, CourierLabel, CourierProvider, CourierTransport, CreateShipmentInput, CreatedShipment,
   Milestone, ProviderContext, ShipmentRef, TrackResult, TransportResponse, WebhookRequest,
 } from "./types";
+
+/** api.yaml `cod` (BusinessadddeliveryRequest): "The limit is 30,000 EGP". */
+export const BOSTA_MAX_COD = 30_000;
+/** Webhook page: 48 Terminated, 49 Canceled — a booking in either state is not ours to cancel again. */
+const BOSTA_ENDED_STATES = new Set([48, 49]);
 
 /**
  * Bosta (Egypt). Every rule below is from Bosta's public documentation —
@@ -72,6 +78,49 @@ export class BostaCourier implements CourierProvider {
     this.base = ctx.environment === "sandbox" ? STAGING : PRODUCTION;
   }
 
+  /**
+   * api.yaml `BusinessadddeliveryRequest.type`: "deliver (10): COD must be
+   * positive (Star collects money from customer)". The docs name no way to
+   * ship a fully prepaid order through the API (U6 — omitting `cod` is not
+   * allowed: it is required), so a prepaid order is refused rather than sent
+   * with `cod: 0` against the documented rule. `cod` is capped at 30,000 EGP.
+   */
+  refusalFor(codAmount: string): ShipmentRefusedError | null {
+    const cod = Number(codAmount);
+    if (!(cod > 0)) {
+      return new ShipmentRefusedError("prepaid_unsupported",
+        "Bosta needs a cash-on-delivery amount for every delivery, and its API documents no way to ship an order that was paid in advance. Book this order in Bosta's dashboard, or send it with another courier.");
+    }
+    if (cod > BOSTA_MAX_COD) {
+      return new ShipmentRefusedError("cod_limit", `Bosta collects at most ${BOSTA_MAX_COD.toLocaleString("en")} EGP on delivery; this order's cash on delivery is ${codAmount}.`);
+    }
+    return null;
+  }
+
+  /** Unique per shipment (api.yaml `businessReference`: "An ID that uniquely identifies the order to your business"). */
+  clientReference(shipmentId: string, orderNumber: number): string {
+    return `ServeOS-${orderNumber}-${shipmentId}`;
+  }
+
+  /**
+   * `POST /deliveries/search {businessReference}` (api.yaml DeliverySearchParams:
+   * "Business reference to be searched for."). UNVERIFIED (U18): the response's
+   * `data` is typed as one object in the spec, with no list schema; a single
+   * delivery, an array, and `data.deliveries[]` are all read, and only an exact
+   * reference match in a state other than Terminated/Canceled counts.
+   */
+  async findByReference(reference: string): Promise<ShipmentRef | null> {
+    const res = await this.call("POST", "/deliveries/search", { businessReference: reference });
+    const data = (parse(res.body) as { data?: unknown } | null)?.data;
+    type Found = { _id?: string; trackingNumber?: string | number; businessReference?: string; state?: { code?: number } };
+    const list: Found[] = Array.isArray(data) ? data
+      : data && typeof data === "object" && Array.isArray((data as { deliveries?: unknown }).deliveries) ? (data as { deliveries: Found[] }).deliveries
+      : data && typeof data === "object" ? [data as Found] : [];
+    const hit = list.find((d) => d && d.businessReference === reference && d._id && d.trackingNumber !== undefined
+      && !(typeof d.state?.code === "number" && BOSTA_ENDED_STATES.has(d.state.code)));
+    return hit ? { courierShipmentId: String(hit._id), trackingNumber: String(hit.trackingNumber) } : null;
+  }
+
   /** get-your-api-key: `Authorization: <YOUR_API_KEY>`, no Bearer prefix. */
   private headers(): Record<string, string> {
     return { Authorization: this.creds.apiKey, "Content-Type": "application/json", Accept: "application/json" };
@@ -117,6 +166,8 @@ export class BostaCourier implements CourierProvider {
    * Response `data._id`, `data.trackingNumber`.
    */
   async createShipment(input: CreateShipmentInput): Promise<CreatedShipment> {
+    const refusal = this.refusalFor(input.codAmount);
+    if (refusal) throw refusal;
     const city = await this.cityFor(input.address.governorate);
     const [firstName, ...rest] = input.receiver.name.trim().split(/\s+/);
     const firstLine = input.address.street.trim().length > 5
@@ -125,7 +176,7 @@ export class BostaCourier implements CourierProvider {
     const body: Record<string, unknown> = {
       type: 10,
       cod: Number(input.codAmount),
-      businessReference: `ServeOS-${input.orderNumber}`,
+      businessReference: input.clientReference,
       specs: { packageDetails: { itemsCount: input.itemsCount, description: input.description.slice(0, 200) } },
       dropOffAddress: {
         city: city.name,
@@ -176,7 +227,7 @@ export class BostaCourier implements CourierProvider {
     const at = data?.updatedAt ? new Date(data.updatedAt) : new Date();
     return {
       code: String(code), text: data?.state?.value ?? null, milestone: bostaMilestone(code, type),
-      occurredAt: Number.isNaN(at.getTime()) ? new Date() : at, raw: data,
+      occurredAt: clampEventTime(Number.isNaN(at.getTime()) ? new Date() : at), raw: data,
     };
   }
 
@@ -202,8 +253,11 @@ export class BostaCourier implements CourierProvider {
     if (!Number.isFinite(state) || (typeof tracking !== "string" && typeof tracking !== "number")) {
       throw new CourierProtocolError("Bosta", "webhook without state or trackingNumber");
     }
+    // `timeStamp`: the webhook page types it Number with no unit; its sample
+    // (1689252908261) is milliseconds. Seconds are told apart by magnitude, and
+    // the result is clamped to a window around now (review item 2).
     const ts = typeof body.timeStamp === "number" ? body.timeStamp : Number(body.timeStamp);
-    const occurredAt = Number.isFinite(ts) && ts > 0 ? new Date(ts) : new Date();
+    const occurredAt = clampEventTime(epochToDate(body.timeStamp) ?? new Date());
     const type = typeof body.type === "string" ? body.type : null;
     const reason = typeof body.exceptionReason === "string" ? body.exceptionReason : null;
     return [{
