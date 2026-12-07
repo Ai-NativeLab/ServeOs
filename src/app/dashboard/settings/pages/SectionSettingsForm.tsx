@@ -30,7 +30,7 @@ export const SECTION_FIELDS: Record<SectionType, Field[]> = {
     { kind: "textarea", base: "subheading", label: "Subheading", max: LIMITS.subheading },
     { kind: "image", key: "imageUrl", label: "Image" },
     { kind: "text", base: "ctaLabel", label: "Button label", max: LIMITS.label },
-    { kind: "url", key: "ctaHref", label: "Button link", hint: "A page on your store (/p/about) or an https:// address" },
+    { kind: "url", key: "ctaHref", label: "Button link", hint: "A page on your store (/pages/about) or an https:// address" },
   ],
   banners: [],
   category_tiles: [heading, { kind: "categories", key: "categoryIds", label: "Categories (none ticked = all)" }],

@@ -10,6 +10,7 @@ import { selectStorefrontTemplate, getVerticalStorefrontCopy, VERTICAL_ACCENTS }
 import { resolveStorefrontTheme } from "@/server/themes/storefront";
 import { storefrontThemeStyle } from "@/server/themes/render";
 import { resolveStorefrontPage, getRequestFooterPages } from "@/server/pages/storefront";
+import { requestOrigin, storePageAlternates } from "@/server/pages/seo";
 import { createI18n } from "@/lib/i18n";
 import { dashboardOrigins } from "@/lib/urls";
 import { ThemePreviewBridge, ThemePreviewExpired } from "@/app/_components/storefront/ThemePreviewBridge";
@@ -32,9 +33,11 @@ async function load(slug: string) {
 }
 
 /**
- * The page's own title with the store's name. A preview (the only way an
- * unpublished page is ever shown) is never indexed and never sends the
- * secret link on as a referrer; the proxy sets the matching headers.
+ * The page's own title with the store's name, and its canonical URL on the
+ * store's host (`storePageAlternates`: one URL serves both languages on this
+ * base). A preview (the only way an unpublished page is ever shown) is never
+ * indexed and never sends the secret link on as a referrer; the proxy sets
+ * the matching headers.
  */
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { slug } = await params;
@@ -44,7 +47,8 @@ export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const title = createI18n(locale).text(found.page.doc.titleEn, found.page.doc.titleAr);
   const meta: Metadata = { title: `${title} · ${found.tenant.name}` };
   if (found.theme.status === "preview") return { ...meta, referrer: "no-referrer", robots: { index: false, follow: false } };
-  return meta;
+  const origin = requestOrigin(found.h.get("host"), found.h.get("x-forwarded-proto"));
+  return origin ? { ...meta, alternates: storePageAlternates(origin, found.page.slug) } : meta;
 }
 
 export default async function StorePage({ params, searchParams }: Params & { searchParams: Promise<{ pagesPreview?: string }> }) {

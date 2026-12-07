@@ -16,6 +16,6 @@ export {
 } from "./errors";
 export {
   SECTION_TYPES, PAGE_KINDS, POLICY_SLUGS, HOME_SLUG, MAX_SECTIONS, parsePageDocument, storedPageDocument,
-  defaultDocument, emptySection, sectionChanges, parseVideoUrl, videoEmbedSrc,
+  defaultDocument, emptySection, sectionChanges, storePagePath, parseVideoUrl, videoEmbedSrc,
   type Section, type SectionType, type SectionSettings, type PageDocument, type PageKind, type PolicySlug, type SectionChange,
 } from "./sections";

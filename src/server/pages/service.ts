@@ -15,8 +15,18 @@ import {
 
 /** Custom page addresses: lower-case words joined by dashes, 1–48 characters. */
 const CUSTOM_SLUG = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
-/** Never a custom page: the home page, the policies, and the storefront's own routes. */
-export const RESERVED_SLUGS: readonly string[] = [HOME_SLUG, ...POLICY_SLUGS, "p", "checkout", "order", "account", "api", "lp"];
+/**
+ * Never a custom page: the home page, the policies, and every top-level
+ * storefront route name — today's and the open branches' (`p` products and
+ * `c` categories from the SEO work, `lp` landing pages, `pages` itself) — so
+ * an address can never shadow, or be shadowed by, a route if pages ever move.
+ */
+export const RESERVED_SLUGS: readonly string[] = [
+  HOME_SLUG, ...POLICY_SLUGS,
+  "p", "c", "lp", "pages", "checkout", "order", "account", "api",
+  "dashboard", "admin", "login", "register", "subscribe", "en", "ar",
+  "sitemap", "robots", "manifest", "icon", "apple-icon", "favicon", "sw", "_next",
+];
 
 export function isValidCustomSlug(slug: string): boolean {
   return CUSTOM_SLUG.test(slug) && !RESERVED_SLUGS.includes(slug);

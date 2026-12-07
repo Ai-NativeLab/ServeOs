@@ -8,7 +8,7 @@ export type PageEntitlements = {
   homeSections: boolean;
   /** The five policy pages (about, returns, delivery, privacy, terms) — every plan. */
   policyPages: boolean;
-  /** Merchant-made pages at /p/<slug>. */
+  /** Merchant-made pages at /pages/<slug>. */
   customPages: boolean;
   maxCustomPages: number;
 };

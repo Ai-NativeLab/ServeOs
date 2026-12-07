@@ -4,7 +4,7 @@ import { requireStorefrontDesignPermission } from "../theme-permission";
 import { actionAudit } from "@/server/audit/action-context";
 import {
   ensureHomePage, ensurePolicyPage, savePageDraft, publishPage, discardPageDraft, revertPage, unpublishPage,
-  getPageForEditor, POLICY_SLUGS, InvalidPageSlugError, createCustomPage, deleteCustomPage, type PolicySlug,
+  getPageForEditor, POLICY_SLUGS, storePagePath, InvalidPageSlugError, createCustomPage, deleteCustomPage, type PolicySlug,
 } from "@/server/pages";
 import { issueThemePreviewToken } from "@/server/themes";
 import { buildTenantUrl } from "@/lib/urls";
@@ -46,7 +46,7 @@ export async function openPageAction(target: string): Promise<{ id: string } | {
   }
 }
 
-/** A new custom page at /p/<slug>, titled in both languages; returns its id for the editor. */
+/** A new custom page at /pages/<slug>, titled in both languages; returns its id for the editor. */
 export async function createCustomPageAction(input: { slug: string; titleEn: string; titleAr: string }): Promise<{ id: string } | { error: string }> {
   const ctx = await requireStorefrontDesignPermission();
   try {
@@ -97,7 +97,7 @@ export async function issuePagePreviewLinkAction(id: string): Promise<{ url: str
   const ctx = await requireStorefrontDesignPermission();
   const page = await getPageForEditor(ctx.tenantId, id);
   const { token, expiresAt } = await issueThemePreviewToken(ctx.tenantId);
-  const path = page.kind === "home" ? "/" : `/p/${encodeURIComponent(page.slug)}`;
+  const path = page.kind === "home" ? "/" : storePagePath(page.slug);
   const url = buildTenantUrl(ctx.tenant.slug, `${path}?themePreview=${encodeURIComponent(token)}&pagesPreview=1`);
   return { url, origin: new URL(url).origin, expiresAt: expiresAt.toISOString() };
 }

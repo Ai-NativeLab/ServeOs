@@ -1,13 +1,14 @@
 import { Phone, MessageCircle } from "lucide-react";
 import type { OpeningHours } from "@/server/branches/schema";
 import { whatsappChatLink } from "@/lib/whatsapp";
+import { storePagePath } from "@/server/pages/sections";
 import { localizedText, type I18n, type Locale, type MessageKey } from "@/lib/i18n";
 
 export type FooterLink = { href: string; label: string };
 
 /** Published store pages (#238) as footer links, titled in the reader's language. */
 export function footerPageLinks(pages: { slug: string; titleEn: string; titleAr: string }[], locale: Locale): FooterLink[] {
-  return pages.map((p) => ({ href: `/p/${encodeURIComponent(p.slug)}`, label: localizedText(locale, p.titleEn, p.titleAr) || p.slug }));
+  return pages.map((p) => ({ href: storePagePath(p.slug), label: localizedText(locale, p.titleEn, p.titleAr) || p.slug }));
 }
 
 export function StorefrontFooter({

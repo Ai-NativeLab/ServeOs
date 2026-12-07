@@ -119,7 +119,7 @@ describe("page editor actions", () => {
     expect(url.pathname).toBe("/");
     expect(url.searchParams.get("pagesPreview")).toBe("1");
     expect(await getThemeForPreview(tenantId, url.searchParams.get("themePreview"))).not.toBeNull();
-    expect(new URL((await issuePagePreviewLinkAction(about.id)).url).pathname).toBe("/p/about");
+    expect(new URL((await issuePagePreviewLinkAction(about.id)).url).pathname).toBe("/pages/about");
   });
 
   it("creates a custom page with its own address and deletes it", async () => {

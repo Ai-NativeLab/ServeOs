@@ -11,7 +11,7 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter,
   AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { sectionChanges, type PageDocument, type PageKind, type Section, type SectionType } from "@/server/pages/sections";
+import { sectionChanges, storePagePath, type PageDocument, type PageKind, type Section, type SectionType } from "@/server/pages/sections";
 import { PAGES_PREVIEW_FOCUS } from "@/server/pages/preview";
 import { PREVIEW_EXPIRED } from "@/server/themes/render";
 import { renewalDelay } from "../theme/preview-session";
@@ -172,7 +172,7 @@ export function PageEditor({
                 <Input id="page-title-ar" dir="rtl" maxLength={80} value={doc.titleAr} onChange={(e) => setDoc((d) => ({ ...d, titleAr: e.target.value }))} />
               </div>
             </div>
-            <p className="text-xs text-muted-foreground" dir="ltr">Address: /p/{slug}</p>
+            <p className="text-xs text-muted-foreground" dir="ltr">Address: {storePagePath(slug)}</p>
           </Card>
         )}
 

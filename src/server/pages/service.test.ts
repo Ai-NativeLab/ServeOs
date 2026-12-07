@@ -189,6 +189,13 @@ describe("policy and custom pages", () => {
     expect(await events(tenantId, "page.deleted")).toHaveLength(1);
   });
 
+  it("the storefront's own route names are never page addresses", async () => {
+    const { tenantId, audit } = await setup();
+    for (const slug of ["p", "c", "lp", "pages", "checkout", "account", "order", "api", "dashboard", "login", "register", "subscribe", "admin", "sitemap", "robots"]) {
+      await expect(createCustomPage(tenantId, { slug, titleEn: "X", titleAr: "" }, audit), slug).rejects.toBeInstanceOf(InvalidPageSlugError);
+    }
+  });
+
   it("only custom pages can be deleted", async () => {
     const { tenantId, audit } = await setup();
     const id = await ensurePolicyPage(tenantId, "about", audit);

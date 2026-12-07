@@ -51,7 +51,7 @@ beforeEach(() => {
   requestHeaders = new Headers();
 });
 
-describe("/p/[slug] — store pages", () => {
+describe("/pages/[slug] — store pages", () => {
   it("serves a published policy page with its title, body and the footer link to itself", async () => {
     const { tenantId, slug } = await store();
     await publishReturns(tenantId);
@@ -60,9 +60,28 @@ describe("/p/[slug] — store pages", () => {
     expect(html).toContain("<h1");
     expect(html).toContain("Returns policy");
     expect(html).toContain("Returns within 14 days.");
-    expect(html).toContain('href="/p/returns"');
+    expect(html).toContain('href="/pages/returns"');
     expect((await generateMetadata({ params: Promise.resolve({ slug: "returns" }) })).title).toBe("Returns policy · Roma");
     expect((await generateMetadata({ params: Promise.resolve({ slug: "returns" }) })).robots).toBeUndefined();
+  });
+
+  it("declares its canonical URL on the store's own host, and that the one URL serves both languages", async () => {
+    const { tenantId, slug } = await store();
+    await publishReturns(tenantId);
+    on(slug, { host: `${slug}.serveos.tech`, "x-forwarded-proto": "https", "x-locale": "ar" });
+    const meta = await generateMetadata({ params: Promise.resolve({ slug: "returns" }) });
+    const url = `https://${slug}.serveos.tech/pages/returns`;
+    // The storefront picks the language per shopper (cookie, else the store's
+    // default) on the same URL, so the page is its own canonical in both, and
+    // x-default is the only honest alternate.
+    expect(meta.alternates).toEqual({ canonical: url, languages: { "x-default": url } });
+  });
+
+  it("no canonical from a host header that is not a plain host name", async () => {
+    const { tenantId, slug } = await store();
+    await publishReturns(tenantId);
+    on(slug, { host: "evil.example/x?y=" });
+    expect((await generateMetadata({ params: Promise.resolve({ slug: "returns" }) })).alternates).toBeUndefined();
   });
 
   it("an unpublished, unknown or home page is a 404 for shoppers", async () => {

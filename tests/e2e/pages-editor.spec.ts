@@ -117,16 +117,16 @@ test("a merchant publishes a returns policy page, linked in the footer", async (
   await page.getByLabel("Text (Arabic)").fill("يمكنك إرجاع أي منتج غير مفتوح خلال ١٤ يوماً.");
 
   const shopper = await context.newPage();
-  expect((await shopper.goto(`${STORE}/p/returns`))?.status()).toBe(404);
+  expect((await shopper.goto(`${STORE}/pages/returns`))?.status()).toBe(404);
 
   await page.getByRole("button", { name: "Publish", exact: true }).click();
   await page.getByTestId("publish-confirm").getByRole("button", { name: "Publish" }).click();
   await expect(page.getByText("Published — shoppers see it now.")).toBeVisible();
 
-  expect((await shopper.goto(`${STORE}/p/returns`))?.status()).toBe(200);
+  expect((await shopper.goto(`${STORE}/pages/returns`))?.status()).toBe(200);
   await expect(shopper.getByRole("heading", { level: 1 })).toHaveText("Returns policy");
   await expect(shopper.getByText("Return any unopened item within 14 days.")).toBeVisible();
   await shopper.goto(`${STORE}/`);
   await shopper.getByRole("navigation", { name: "Store information" }).getByRole("link", { name: "Returns policy" }).click();
-  await expect(shopper).toHaveURL(`${STORE}/p/returns`);
+  await expect(shopper).toHaveURL(`${STORE}/pages/returns`);
 });

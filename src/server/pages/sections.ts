@@ -23,6 +23,14 @@ export const POLICY_SLUGS = ["about", "returns", "delivery", "privacy", "terms"]
 export type PolicySlug = (typeof POLICY_SLUGS)[number];
 export const HOME_SLUG = "home";
 
+/**
+ * Where a policy or custom page is served. Not `/p/…`: the SEO work serves
+ * products at `/p/<slug>` and categories at `/c/<slug>`.
+ */
+export function storePagePath(slug: string): string {
+  return `/pages/${encodeURIComponent(slug)}`;
+}
+
 export const MAX_SECTIONS = 30;
 export const LIMITS = { heading: 120, subheading: 240, label: 40, body: 2000, question: 200, answer: 1000, title: 80 } as const;
 

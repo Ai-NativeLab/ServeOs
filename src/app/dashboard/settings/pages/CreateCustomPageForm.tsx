@@ -55,7 +55,7 @@ export function CreateCustomPageForm() {
         <div className="grid gap-1">
           <Label htmlFor="new-slug">Address</Label>
           <div className="flex items-center gap-1 text-sm" dir="ltr">
-            <span className="text-muted-foreground">/p/</span>
+            <span className="text-muted-foreground">/pages/</span>
             <Input
               id="new-slug" maxLength={48} value={slug} required
               onChange={(e) => {

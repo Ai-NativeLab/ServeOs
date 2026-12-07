@@ -9,12 +9,12 @@ const pages = [{ slug: "returns", titleEn: "Returns policy", titleAr: "سياس�
 describe("storefront footer pages (#238)", () => {
   it("lists published pages in the reader's language, falling back to the other one", () => {
     expect(footerPageLinks(pages, "en")).toEqual([
-      { href: "/p/returns", label: "Returns policy" },
-      { href: "/p/our-story", label: "قصتنا" },
+      { href: "/pages/returns", label: "Returns policy" },
+      { href: "/pages/our-story", label: "قصتنا" },
     ]);
     const { t } = createI18n("ar");
     const html = renderToStaticMarkup(React.createElement(StorefrontFooter, { branch: null, whatsappNumber: null, t, pages: footerPageLinks(pages, "ar") }));
-    expect(html).toContain('href="/p/returns"');
+    expect(html).toContain('href="/pages/returns"');
     expect(html).toContain("سياسة الاسترجاع");
     expect(html).toContain("معلومات المتجر");
   });
