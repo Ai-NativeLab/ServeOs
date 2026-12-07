@@ -28,6 +28,8 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { randomUUID } from "node:crypto";
+import { allocateSlug } from "@/server/seo/slugs";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -66,7 +68,10 @@ export async function listCategories(tenantId: string): Promise<Category[]> {
 
 export async function createCategory(tenantId: string, input: CreateCategoryInput, audit?: AuditActorInput): Promise<Category> {
   return withTenant(tenantId, async (tx) => {
-    const [row] = await tx.insert(categories).values({ ...input, tenantId }).returning();
+    // G2: the category's URL slug, fixed at creation (renames keep it).
+    const id = randomUUID();
+    const slug = await allocateSlug(tx, tenantId, "category", { nameEn: input.nameEn, nameAr: input.nameAr, id });
+    const [row] = await tx.insert(categories).values({ ...input, id, slug, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.category.created", entityType: "category", entityId: row.id,
       summary: `Category "${row.nameEn}" created`, metadata: auditMeta(audit), actorType: audit?.actorType,
@@ -166,7 +171,10 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
   );
   await checkQuota(tenantId, "products", Number(value));
   return withTenant(tenantId, async (tx) => {
-    const [row] = await tx.insert(products).values({ ...input, tenantId }).returning();
+    // G2: the product's URL slug, fixed at creation (renames keep it).
+    const id = randomUUID();
+    const slug = await allocateSlug(tx, tenantId, "product", { nameEn: input.nameEn, nameAr: input.nameAr, id });
+    const [row] = await tx.insert(products).values({ ...input, id, slug, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.created", entityType: "product", entityId: row.id,
       summary: `Product "${row.nameEn}" created`,
@@ -371,6 +379,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           isFeatured: products.isFeatured,
           isPublished: products.isPublished,
           sortOrder: products.sortOrder,
+          slug: products.slug,
           createdAt: products.createdAt,
           bpaAvailable: branchProductAvailability.isAvailable,
           bpaPriceOverride: branchProductAvailability.priceOverride,
@@ -410,6 +419,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         isFeatured: r.isFeatured,
         isPublished: r.isPublished,
         sortOrder: r.sortOrder,
+        slug: r.slug,
         createdAt: r.createdAt,
       }));
     } else {
@@ -443,6 +453,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
     const prodsByCat = groupBy(
       prodRows.map((p) => ({
         id: p.id,
+        slug: p.slug,
         nameEn: p.nameEn,
         nameAr: p.nameAr,
         descriptionEn: p.descriptionEn,
@@ -477,6 +488,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           nameEn: c.nameEn,
           nameAr: c.nameAr,
           imageUrl: c.imageUrl,
+          slug: c.slug,
           products: prodsByCat[c.id] ?? [],
         }))
         .filter((c) => c.products.length > 0),

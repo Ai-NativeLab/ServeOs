@@ -13,8 +13,11 @@ export const categories = pgTable("categories", {
   imageUrl: text("image_url"),
   sortOrder: integer("sort_order").notNull().default(0),
   isActive: boolean("is_active").notNull().default(true),
+  /** G2: the category's URL segment (`/c/<slug>`), unique per tenant. Set at
+   *  creation and kept on rename; '' is replaced by the insert trigger. */
+  slug: text("slug").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [uniqueIndex("categories_tenant_slug").on(t.tenantId, t.slug)]);
 
 export const products = pgTable("products", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -39,8 +42,11 @@ export const products = pgTable("products", {
   isFeatured: boolean("is_featured").notNull().default(false),
   isPublished: boolean("is_published").notNull().default(false),
   sortOrder: integer("sort_order").notNull().default(0),
+  /** G2: the product's URL segment (`/p/<slug>`), unique per tenant. Set at
+   *  creation and kept on rename; '' is replaced by the insert trigger. */
+  slug: text("slug").notNull().default(""),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [uniqueIndex("products_tenant_slug").on(t.tenantId, t.slug)]);
 
 export const productVariants = pgTable("product_variants", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -130,8 +136,12 @@ export interface PublishedMenu {
     nameEn: string;
     nameAr: string;
     imageUrl: string | null;
+    /** G2: the category's URL slug (`/c/<slug>`). */
+    slug?: string;
     products: Array<{
       id: string;
+      /** G2: the product's URL slug (`/p/<slug>`). */
+      slug?: string;
       nameEn: string;
       nameAr: string;
       descriptionEn: string | null;

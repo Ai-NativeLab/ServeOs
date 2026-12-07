@@ -10,6 +10,7 @@ import { ImageInput } from "@/components/dashboard/ImageInput";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { SeoCard } from "../../SeoCard";
 
 export default async function EditCategoryPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -43,6 +44,7 @@ export default async function EditCategoryPage({ params }: { params: Promise<{ i
           <div><SubmitButton>Save changes</SubmitButton></div>
         </form>
       </Card>
+      <div className="mt-6"><SeoCard kind="category" id={id} slug={cat.slug} /></div>
     </>
   );
 }

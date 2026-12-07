@@ -23,11 +23,14 @@ import { categoryHeading } from "./storefront/bilingual";
 import { FeaturedCard } from "./storefront/FeaturedCard";
 import { isNewProduct } from "@/lib/product-badges";
 import { useI18n } from "@/lib/i18n/client";
+import { useProductUrl } from "./storefront/use-product-url";
 import { useViewContent } from "./storefront/use-view-content";
 
 export function StorefrontMenu({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, popularIds,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, popularIds, initialProductId = null,
 }: {
+  /** G2: the product whose sheet is open on arrival (`/p/<slug>`). */
+  initialProductId?: string | null;
   menu: PublishedMenu;
   branchId: string | null;
   slug: string;
@@ -40,8 +43,11 @@ export function StorefrontMenu({
   const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(null);
+  const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(
+    () => (initialProductId ? menu.categories.flatMap((c) => c.products).find((p) => p.id === initialProductId) ?? null : null),
+  );
   useViewContent(activeProduct);
+  useProductUrl(activeProduct);
   const [branchPickFor, setBranchPickFor] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const needsBranchPick = branchId === null && branches.length > 1;
@@ -53,17 +59,8 @@ export function StorefrontMenu({
     return () => window.removeEventListener("serveos-cart-changed", onChange);
   }, []);
 
-  useEffect(() => {
-    const wanted = new URLSearchParams(window.location.search).get("product");
-    if (!wanted) return;
-    const product = menu.categories.flatMap((c) => c.products).find((p) => p.id === wanted);
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- opening a deep-linked product (?product=) from the URL on mount
-    if (product) setActiveProduct(product);
-    const params = new URLSearchParams(window.location.search);
-    params.delete("product");
-    const qs = params.toString();
-    window.history.replaceState(null, "", qs ? `?${qs}` : window.location.pathname);
-  }, [menu]);
+  // Old `?product=<id>` deep links now answer 308 to the product's own URL
+  // (G2), which opens its sheet through `initialProductId`.
 
   function add(p: MenuProduct, optionIds: string[], quantity: number) {
     const deltas = p.modifierGroups.flatMap((g) => g.options).filter((o) => optionIds.includes(o.id)).reduce((s, o) => s + Number(o.priceDelta), 0);

@@ -35,6 +35,8 @@ export type StorefrontTemplateProps = {
   minOrderLabel?: string | null;
   /** The shopper's language (proxy `x-locale`). Defaults to English. */
   locale?: Locale;
+  /** G2: the product whose sheet is open on arrival (`/p/<slug>`). */
+  initialProductId?: string | null;
   /** Shop verticals inject their catalog UI here; undefined = restaurant menu. */
   catalog?: React.ReactNode;
 };
@@ -114,6 +116,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
               branches={branchSummaries}
               currency={tenant.currency}
               popularIds={[...popularIds]}
+              initialProductId={props.initialProductId ?? null}
             />
           )
         )}
