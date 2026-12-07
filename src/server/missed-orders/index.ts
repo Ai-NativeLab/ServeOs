@@ -7,4 +7,8 @@ export {
   captureMissedOrder, resolveMissedOnPlacement, DEFAULT_FOLLOW_UP_MINUTES, MAX_FOLLOW_UP_MINUTES,
   type CaptureMissedOrderInput, type CaptureMissedOrderResult,
 } from "./capture";
+export {
+  listMissedOrders, getMissedOrder, dismissMissedOrder, convertMissedOrder, MISSED_PAGE_SIZE,
+  type ListMissedOrdersOpts, type ConvertMissedOrderInput,
+} from "./service";
 export { MissedOrderNotFoundError, MissedOrderStateError } from "./errors";

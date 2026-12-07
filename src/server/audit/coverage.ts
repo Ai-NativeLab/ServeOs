@@ -125,6 +125,7 @@ export const AUDITED_SERVICE_FILES = [
   // Missed orders (G5, #228). The anonymous capture is allowlisted below; every
   // merchant action, the follow-up, the recovery and the purge emit.
   "src/server/missed-orders/capture.ts",
+  "src/server/missed-orders/service.ts",
 
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
