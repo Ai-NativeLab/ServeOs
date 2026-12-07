@@ -1,6 +1,8 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { MapPin, Phone, ChevronRight } from "lucide-react";
 import { requireMenuPermission } from "../menu-permission";
+import { branchScreensRedirect } from "./premises-gate";
 import { listBranches } from "@/server/branches/service";
 import { createBranchAction } from "./actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
@@ -12,6 +14,8 @@ import { Label } from "@/components/ui/label";
 
 export default async function BranchesPage() {
   const ctx = await requireMenuPermission();
+  const elsewhere = branchScreensRedirect(ctx.tenant.vertical);
+  if (elsewhere) redirect(elsewhere);
   const branches = await listBranches(ctx.tenantId);
 
   return (

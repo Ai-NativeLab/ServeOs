@@ -5,6 +5,8 @@ import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { branches, deliveryAreas, type Branch, type NewBranch, type DeliveryArea, type OpeningHours } from "./schema";
 import { BranchNotFoundError } from "./errors";
+import { getTenantById } from "@/server/tenancy/service";
+import { CapabilityNotEnabledError, getCapabilities, selectStorefrontTemplate } from "@/server/verticals";
 
 export type CreateBranchInput = Pick<NewBranch, "name" | "address" | "phone" | "sortOrder">;
 export type UpdateBranchInput = Partial<CreateBranchInput>;
@@ -14,6 +16,20 @@ function auditCtx(tenantId: string, branchId: string | null, audit?: AuditActorI
 }
 function auditMeta(audit: AuditActorInput | undefined, extra: Record<string, unknown> = {}) {
   return { roleKey: audit?.roleKey ?? null, ...extra };
+}
+
+/**
+ * S1: a business without premises has exactly one implicit branch, created at
+ * registration, which every order hangs off. Adding a second or deactivating
+ * that one would leave it with a branch screen it cannot see or with nowhere
+ * to place an order, so the service refuses both — hiding the nav link is not
+ * enough. Renaming it and the pause switch stay available.
+ */
+async function requirePremises(tenantId: string): Promise<void> {
+  const tenant = await getTenantById(tenantId);
+  if (tenant && !getCapabilities(selectStorefrontTemplate(tenant.vertical)).premises) {
+    throw new CapabilityNotEnabledError("premises");
+  }
 }
 
 export async function listBranches(tenantId: string): Promise<Branch[]> {
@@ -39,6 +55,7 @@ export async function getBranch(tenantId: string, branchId: string): Promise<Bra
 }
 
 export async function createBranch(tenantId: string, input: CreateBranchInput, audit?: AuditActorInput): Promise<Branch> {
+  await requirePremises(tenantId);
   // Counts THIS tenant's branches. Explicitly, because a quota that silently
   // counts the whole table is a denial of service for everyone: run under a
   // connection whose role bypasses RLS, this counted every branch in the
@@ -72,6 +89,7 @@ export async function updateBranch(tenantId: string, branchId: string, input: Up
 }
 
 export async function deleteBranch(tenantId: string, branchId: string, audit?: AuditActorInput): Promise<void> {
+  await requirePremises(tenantId);
   await withTenant(tenantId, async (tx) => {
     const [row] = await tx.update(branches).set({ isActive: false }).where(and(eq(branches.id, branchId), eq(branches.tenantId, tenantId))).returning({ id: branches.id });
     if (!row) throw new BranchNotFoundError();

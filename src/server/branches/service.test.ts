@@ -11,6 +11,12 @@ import {
   deleteBranch,
 } from "./service";
 import { BranchNotFoundError } from "./errors";
+import { eq } from "drizzle-orm";
+import { withTenant } from "@/db/with-tenant";
+import { branches } from "./schema";
+import { auditEvents } from "@/server/audit/schema";
+import { registerTenant } from "@/server/onboarding";
+import { CapabilityNotEnabledError } from "@/server/verticals";
 
 async function makeTenant(slug = "t1") {
   const [t] = await db.insert(tenants).values({ slug, name: "Test", country: "EG" }).returning();
@@ -92,3 +98,38 @@ describe("branches service", () => {
     expect(bList).toHaveLength(0);
   });
 });
+
+describe("branches service — a business without premises (S1)", () => {
+  async function onlineStore(slug: string) {
+    await seedDefaultPlans();
+    const { tenantId } = await registerTenant({
+      restaurantName: "Nile Threads", slug, country: "EG", ownerName: "Mona",
+      email: `${slug}@example.com`, password: "correcthorse", vertical: "online_store",
+    });
+    const [implicit] = await withTenant(tenantId, (tx) => tx.select().from(branches).where(eq(branches.tenantId, tenantId)));
+    return { tenantId, implicit };
+  }
+  const branchAudits = (tenantId: string) =>
+    withTenant(tenantId, (tx) => tx.select({ action: auditEvents.action }).from(auditEvents)
+      .where(eq(auditEvents.tenantId, tenantId))).then((r) => r.map((x) => x.action).filter((a) => a.startsWith("branch.")));
+
+  it("refuses a second branch", async () => {
+    const { tenantId } = await onlineStore("nop-create");
+    await expect(createBranch(tenantId, { name: "Another" })).rejects.toBeInstanceOf(CapabilityNotEnabledError);
+    expect(await listBranches(tenantId)).toHaveLength(1);
+  });
+
+  it("refuses to delete (deactivate) the implicit branch", async () => {
+    const { tenantId, implicit } = await onlineStore("nop-delete");
+    const before = await branchAudits(tenantId);
+    await expect(deleteBranch(tenantId, implicit.id)).rejects.toBeInstanceOf(CapabilityNotEnabledError);
+    expect((await getBranch(tenantId, implicit.id)).isActive).toBe(true);
+    expect(await branchAudits(tenantId)).toEqual(before);
+  });
+
+  it("still lets the store rename it and pause it", async () => {
+    const { tenantId, implicit } = await onlineStore("nop-rename");
+    expect((await updateBranch(tenantId, implicit.id, { name: "Nile Threads EG" })).name).toBe("Nile Threads EG");
+  });
+});
+

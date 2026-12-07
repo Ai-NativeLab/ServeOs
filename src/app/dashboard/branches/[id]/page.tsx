@@ -1,6 +1,8 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { requireMenuPermission } from "../../menu-permission";
+import { branchScreensRedirect } from "../premises-gate";
 import { getBranch } from "@/server/branches/service";
 import { updateBranchAction, deleteBranchAction } from "../actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
@@ -13,6 +15,8 @@ import { Label } from "@/components/ui/label";
 export default async function EditBranchPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const ctx = await requireMenuPermission();
+  const elsewhere = branchScreensRedirect(ctx.tenant.vertical);
+  if (elsewhere) redirect(elsewhere);
   const branch = await getBranch(ctx.tenantId, id);
 
   return (
