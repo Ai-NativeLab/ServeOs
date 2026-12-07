@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, pgEnum, uniqueIndex, index, boolean } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, pgEnum, uniqueIndex, index, boolean, integer, jsonb } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { orders } from "@/server/ordering/schema";
 
@@ -78,3 +78,40 @@ export const orderAttribution = pgTable("order_attribution", {
 ]);
 
 export type OrderAttributionRow = typeof orderAttribution.$inferSelect;
+
+export const trackingRelayProviderEnum = pgEnum("tracking_relay_provider", ["meta", "tiktok"]);
+export const trackingOutboxStatusEnum = pgEnum("tracking_outbox_status", ["queued", "sent", "failed", "skipped"]);
+
+/**
+ * Server-side purchase events awaiting delivery to Meta / TikTok (G1, D8).
+ * Enqueued on the order's own transaction, drained after the response and by
+ * the daily cron — the `whatsapp_status_queue` discipline.
+ *
+ * `payload` holds the event exactly as `./relay` built it: order values and
+ * HASHED identifiers only (plus IP, user agent and click/browser ids, which
+ * the vendors require unhashed). Never a token: credentials are decrypted at
+ * send time. Unique (tenant, provider, event id): a purchase is relayed at
+ * most once per vendor.
+ */
+export const trackingEventOutbox = pgTable("tracking_event_outbox", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  provider: trackingRelayProviderEnum("provider").notNull(),
+  eventName: text("event_name").notNull(),
+  eventId: text("event_id").notNull(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  status: trackingOutboxStatusEnum("status").notNull().default("queued"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+  /** Status code and a short vendor message; never a token. */
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+}, (t) => [
+  uniqueIndex("tracking_event_outbox_event").on(t.tenantId, t.provider, t.eventId),
+  index("tracking_event_outbox_claim").on(t.status, t.nextAttemptAt),
+]);
+
+export type TrackingEventOutboxRow = typeof trackingEventOutbox.$inferSelect;
+export type TrackingRelayProviderName = (typeof trackingRelayProviderEnum.enumValues)[number];

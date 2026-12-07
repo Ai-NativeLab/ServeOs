@@ -5,6 +5,8 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
+import { drainTrackingOutbox } from "@/server/tracking/relay";
+import { activeRelayProviders } from "@/server/tracking/providers";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -48,5 +50,14 @@ export async function GET(req: NextRequest) {
     console.error("customer security data purge failed", error);
     customerSecurity = { error: "purge_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity });
+  // G1: server-side purchase events the after-response send could not deliver
+  // (vendor outage, missing key) are retried here, with the same guard.
+  let tracking: Awaited<ReturnType<typeof drainTrackingOutbox>> | { error: string };
+  try {
+    tracking = await drainTrackingOutbox(activeRelayProviders());
+  } catch (error) {
+    console.error("tracking relay drain failed", { error: error instanceof Error ? error.name : "unknown" });
+    tracking = { error: "drain_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, tracking });
 }

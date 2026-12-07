@@ -34,6 +34,7 @@ import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import { recordOrderAttribution, type OrderAttributionInput } from "@/server/tracking/attribution";
+import { enqueuePurchaseRelay } from "@/server/tracking/relay";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -701,6 +702,13 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       }
     }
 
+    // G1: the server-side purchase (trigger `placed`), queued on this tx so it
+    // exists exactly when the order does. A no-op without consent, tokens, or
+    // for any channel but web.
+    if (channel === "web" && input.attribution) {
+      await enqueuePurchaseRelay(tx, tenantId, order.id, "placed");
+    }
+
     await recordAuditEvent(
       {
         tenantId, branchId: input.branchId,
@@ -1002,6 +1010,9 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     // chat — enqueued here so the row commits with the transition, sent later
     // by the scheduled worker (Phase 3, D7).
     await enqueueStatusUpdate(tx, updated, to);
+    // G1: a store that counts a purchase on completion queues it now (web
+    // orders with consent only — see enqueuePurchaseRelay).
+    if (to === "completed" && updated.channel === "web") await enqueuePurchaseRelay(tx, tenantId, orderId, "completed");
     await tx.insert(orderStatusEvents).values({ tenantId, orderId, fromStatus: order.status, toStatus: to, changedByUserId: userId, reason: reason ?? null });
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },

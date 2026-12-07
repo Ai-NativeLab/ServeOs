@@ -6,11 +6,14 @@ import { domainErrorValue } from "../../action-errors";
 import { transitionStatus, markPaid } from "@/server/ordering/service";
 import { headersFingerprint } from "@/server/audit/fingerprint";
 import type { OrderStatus } from "@/server/ordering/schema";
+import { scheduleRelayDrain } from "@/server/tracking/schedule";
 
 export async function transitionOrderAction(orderId: string, to: OrderStatus, reason?: string) {
   try {
     const { tenantId, user } = await requireOrdersPermission();
     await transitionStatus(tenantId, orderId, to, user.id, reason, { fingerprint: headersFingerprint(await headers()) });
+    // G1: a store counting purchases on completion has just queued one.
+    if (to === "completed") scheduleRelayDrain(tenantId);
     revalidatePath(`/dashboard/orders/${orderId}`);
     revalidatePath("/dashboard/orders");
   } catch (e) {

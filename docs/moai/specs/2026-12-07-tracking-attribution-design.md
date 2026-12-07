@@ -65,3 +65,11 @@ event id, and the order shows its campaign.
 Server relay for events other than purchase; Snap Conversions API and Google measurement protocol; per-market
 consent relaxation; a CSP; a consent-withdrawal link in the footer (clearing the cookie withdraws today);
 attribution reporting beyond the list filter; offline-conversion upload.
+
+## Environment
+
+- `TRACKING_SECRET_KEY` — base64 of 32 random bytes (`openssl rand -base64 32`). Required to save or use the Meta
+  and TikTok server tokens. Rotating it makes saved tokens unreadable (the relay records `secret_key_missing`);
+  owners then re-enter them.
+- `TRACKING_RELAY_DISABLED=1` — swap the Meta and TikTok providers for recording fakes (local development,
+  end-to-end runs, any non-production deployment that must not reach a vendor).

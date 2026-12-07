@@ -33,6 +33,9 @@ vi.mock("@/server/customers/service", () => ({
   validateCustomerSession: vi.fn(async () => null),
 }));
 
+const scheduleMock = vi.fn();
+vi.mock("@/server/tracking/schedule", () => ({ scheduleRelayDrain: (id: string) => scheduleMock(id) }));
+
 const cookieJar = new Map<string, string>();
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: (k: string) => (cookieJar.has(k) ? { value: cookieJar.get(k) } : undefined) }),
@@ -152,7 +155,9 @@ describe("/api/orders attribution and consent (G1)", () => {
 
   it("forwards the browser's attribution re-sanitised, and no relay context without consent", async () => {
     cookieJar.clear();
+    scheduleMock.mockClear();
     await POST(withHeaders({ attribution: { utmSource: "facebook", utmCampaign: "x".repeat(900), referrer: "javascript:1" }, adConsent: true }));
+    expect(scheduleMock).not.toHaveBeenCalled();
     const a = sent().attribution!;
     expect(a.adConsent).toBe(false);
     expect(a.relay).toBeNull();
@@ -164,7 +169,9 @@ describe("/api/orders attribution and consent (G1)", () => {
     cookieJar.clear();
     cookieJar.set("serveos_consent", "granted");
     cookieJar.set("_fbp", "fb.1.1700000000000.42");
+    scheduleMock.mockClear();
     await POST(withHeaders({}));
+    expect(scheduleMock).toHaveBeenCalledWith("t-1");
     expect(sent().attribution).toMatchObject({
       data: null, adConsent: true,
       relay: { clientIp: "41.33.1.2", userAgent: "Mozilla/5.0", fbp: "fb.1.1700000000000.42", eventSourceUrl: "https://roma.serveos.tech/checkout" },

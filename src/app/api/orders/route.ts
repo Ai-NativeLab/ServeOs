@@ -11,6 +11,7 @@ import { paymentMethodEnum } from "@/server/ordering/schema";
 import { sanitizeAttribution } from "@/lib/tracking/attribution";
 import { CONSENT_COOKIE, hasAdConsent, parseConsent } from "@/lib/tracking/consent";
 import { relayContextFromRequest } from "@/server/tracking/attribution";
+import { scheduleRelayDrain } from "@/server/tracking/schedule";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -121,6 +122,9 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await placeOrder(tenant.id, input);
+    // G1: deliver the server-side purchase after the response, if one was queued
+    // (only ever with consent — see enqueuePurchaseRelay).
+    if (input.attribution?.adConsent) scheduleRelayDrain(tenant.id);
     return NextResponse.json(result, { status: 201 });
   } catch (e) {
     if (e instanceof DomainError) {
