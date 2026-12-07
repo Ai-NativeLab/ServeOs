@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { Branch, OpeningHours } from "./schema";
 import {
   wallClock, localDateKey, isBranchOrderableAt, isWithinSchedulingHorizon,
-  listSlots, getBranchOpenState, SLOT_STEP_MINUTES, MIN_LEAD_MINUTES,
+  listSlots, getBranchOpenState, SLOT_STEP_MINUTES, MIN_LEAD_MINUTES, storefrontHoursView,
 } from "./slots";
 
 const CAIRO = "Africa/Cairo"; // UTC+3 in July (DST since 2023)
@@ -114,3 +114,27 @@ describe("getBranchOpenState", () => {
     expect(getBranchOpenState(branch(ALL_WEEK_10_23), CAIRO, new Date("2026-07-07T07:30:00Z")).open).toBe(true);
   });
 });
+
+describe("storefrontHoursView (S1)", () => {
+  // 01:30 Wed in Riyadh — outside 10:00–23:00.
+  const night = new Date("2026-07-07T22:30:00Z");
+
+  it("never shows a store without premises closed by opening hours — it ships around the clock", () => {
+    const view = storefrontHoursView(branch(ALL_WEEK_10_23), false);
+    expect(getBranchOpenState(view, RIYADH, night)).toEqual({ open: true });
+    expect(isBranchOrderableAt(view, RIYADH, night)).toBe(true);
+    expect(view.openingHours).toEqual([]);
+  });
+
+  it("still lets the pause switch close it", () => {
+    const view = storefrontHoursView(branch(ALL_WEEK_10_23, { acceptingOrders: false }), false);
+    expect(isBranchOrderableAt(view, RIYADH, night)).toBe(false);
+  });
+
+  it("keeps a premises branch's hours exactly as they are", () => {
+    const b = branch(ALL_WEEK_10_23);
+    expect(storefrontHoursView(b, true)).toBe(b);
+    expect(getBranchOpenState(storefrontHoursView(b, true), RIYADH, night).open).toBe(false);
+  });
+});
+

@@ -6,9 +6,12 @@ import { can } from "@/server/rbac/authorize";
 import { listBranches } from "@/server/branches/service";
 import { listProducts } from "@/server/catalog/service";
 import { listOrders } from "@/server/ordering/service";
+import { listActiveShippingZones } from "@/server/shipping";
+import { getFiscalConfig } from "@/server/fiscal/config-service";
 import { getTenantById } from "@/server/tenancy";
 import { buildTenantUrl } from "@/lib/urls";
 import { onboardingSteps } from "@/lib/onboarding";
+import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import { orderStatusMeta } from "@/lib/order-status";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
@@ -24,14 +27,22 @@ export default async function DashboardHome() {
     redirect("/dashboard/orders");
   }
 
-  const [branches, products, orders, tenant] = await Promise.all([
+  const [branches, products, orders, tenant, shippingZones] = await Promise.all([
     listBranches(tenantId),
     listProducts(tenantId),
     listOrders(tenantId, { limit: 100 }),
     getTenantById(tenantId),
+    listActiveShippingZones(tenantId),
   ]);
 
+  const caps = getCapabilities(selectStorefrontTemplate(tenant?.vertical as VerticalId));
+  // Only an online store's checklist asks about e-invoicing its shipping fee.
+  const fiscal = !caps.premises && tenant?.country === "EG" ? await getFiscalConfig(tenantId) : null;
   const steps = onboardingSteps({
+    premises: caps.premises,
+    shippingZoneCount: shippingZones.length,
+    etaActive: fiscal?.activationStatus === "active",
+    deliveryFeeLineConfigured: Boolean(fiscal?.wireContext?.feeLines?.delivery),
     branchCount: branches.length,
     publishedProductCount: products.filter((p) => p.isPublished).length,
     hasOpeningHours: branches.some((b) => (b.openingHours ?? []).length > 0),

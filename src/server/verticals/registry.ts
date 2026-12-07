@@ -5,7 +5,7 @@ import { CapabilityNotEnabledError } from "./errors";
 const restaurant: VerticalDescriptor = {
   key: "restaurant",
   accent: "#F0522B",
-  capabilities: { modifiers: true, variants: false, stockTracking: true, serviceCharge: true, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: true },
+  capabilities: { modifiers: true, variants: false, stockTracking: true, serviceCharge: true, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: true, shipping: false, landingPages: true, orderProtection: true, premises: true },
   terminology: {
     businessNoun: { en: "restaurant", ar: "مطعم" },
     catalogNoun: { en: "Menu", ar: "القائمة" },
@@ -29,7 +29,7 @@ const restaurant: VerticalDescriptor = {
 const retail: VerticalDescriptor = {
   key: "retail",
   accent: "#2DD4C4",
-  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: false },
+  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: false, shipping: true, landingPages: true, orderProtection: true, premises: true },
   terminology: {
     businessNoun: { en: "store", ar: "متجر" },
     catalogNoun: { en: "Products", ar: "المنتجات" },
@@ -49,7 +49,7 @@ const retail: VerticalDescriptor = {
 const pharmacy: VerticalDescriptor = {
   key: "pharmacy",
   accent: "#38D08C",
-  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: true, pharmacistReview: true, taxClasses: false, inventory: true, recipes: false },
+  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: true, pharmacistReview: true, taxClasses: false, inventory: true, recipes: false, shipping: true, landingPages: true, orderProtection: true, premises: true },
   terminology: {
     businessNoun: { en: "pharmacy", ar: "صيدلية" },
     catalogNoun: { en: "Products", ar: "المنتجات" },
@@ -69,7 +69,7 @@ const pharmacy: VerticalDescriptor = {
 const timber: VerticalDescriptor = {
   key: "timber",
   accent: "#E8A33D",
-  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: true, unitsOfMeasure: true, tradeAccounts: true, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: false },
+  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: true, unitsOfMeasure: true, tradeAccounts: true, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: false, shipping: false, landingPages: true, orderProtection: true, premises: true },
   terminology: {
     businessNoun: { en: "yard", ar: "منشرة" },
     catalogNoun: { en: "Yard", ar: "المخزون" },
@@ -86,7 +86,30 @@ const timber: VerticalDescriptor = {
   checkout: { adjustments: ["vat"] },
 };
 
-const REGISTRY: Record<VerticalId, VerticalDescriptor> = { restaurant, retail, pharmacy, timber };
+// S1: the seller with no premises (EasyOrders' market). No branches or opening
+// hours to manage — one implicit branch is created at registration — and orders
+// ship to an address through shipping zones instead of pickup or branch delivery.
+const online_store: VerticalDescriptor = {
+  key: "online_store",
+  accent: "#7C5CFF",
+  capabilities: { modifiers: false, variants: true, stockTracking: true, serviceCharge: false, dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false, prescriptionUpload: false, pharmacistReview: false, taxClasses: false, inventory: true, recipes: false, shipping: true, landingPages: true, orderProtection: true, premises: false },
+  terminology: {
+    businessNoun: { en: "store", ar: "متجر" },
+    catalogNoun: { en: "Products", ar: "المنتجات" },
+    storefrontHeading: { en: "Products", ar: "المنتجات" },
+    businessTypeLabel: { en: "Store type", ar: "نوع المتجر" },
+    notFoundTitle: { en: "Store not found", ar: "المتجر غير موجود" },
+    gettingReadyBody: { en: "This store is getting ready. Check back soon!", ar: "المتجر قيد التجهيز، عد قريباً!" },
+    emptyCatalogTitle: { en: "Products coming soon", ar: "المنتجات قريباً" },
+    emptyCatalogBody: { en: "This store hasn't published any products yet.", ar: "لم ينشر هذا المتجر أي منتجات بعد." },
+    statusPreparing: { en: "Being packed", ar: "قيد التجهيز" },
+    statusReady: { en: "Ready to ship", ar: "جاهز للشحن" },
+  },
+  storefront: { template: "store", showWhatsapp: true },
+  checkout: { adjustments: ["vat"] },
+};
+
+const REGISTRY: Record<VerticalId, VerticalDescriptor> = { restaurant, retail, pharmacy, timber, online_store };
 
 export { VERTICAL_IDS };
 export type { VerticalId };

@@ -1,4 +1,5 @@
-import { VERTICAL_IDS, type VerticalId } from "@/server/verticals";
+import { DEMO_TRADES, type DemoTrade } from "@/server/demo/entry";
+import type { VerticalId } from "@/server/verticals";
 import type { SurfaceKey } from "../_content/surfaces";
 
 /**
@@ -11,7 +12,7 @@ import type { SurfaceKey } from "../_content/surfaces";
 export const CAPTURED_SURFACES = ["storefront", "dashboard"] as const;
 export type CapturedSurface = (typeof CAPTURED_SURFACES)[number];
 
-export type Shot = { trade: VerticalId; surface: CapturedSurface };
+export type Shot = { trade: DemoTrade; surface: CapturedSurface };
 
 /**
  * The device each surface is captured on, and therefore the frame the tour
@@ -79,8 +80,19 @@ export function deviceAspect(device: Device): string {
  * PNG because Playwright writes PNG or JPEG only, and next/image serves the
  * browser a modern format regardless of source — converting buys nothing.
  */
-export function shotPath(trade: VerticalId, surface: CapturedSurface): string {
+export function shotPath(trade: DemoTrade, surface: CapturedSurface): string {
   return `/marketing/shots/${trade}/${surface}.png`;
+}
+
+/**
+ * The captures a trade's tour shows. Every trade with a demo tenant shows its
+ * own. The online store (S1) has no demo tenant to capture from yet, so it
+ * shows the retail captures: its `store` storefront is built from the same
+ * shop template and the dashboard is the same app. Replace with its own
+ * captures once an online-store demo tenant exists.
+ */
+export function screenshotTrade(trade: VerticalId): DemoTrade {
+  return (DEMO_TRADES as readonly string[]).includes(trade) ? (trade as DemoTrade) : "retail";
 }
 
 /**
@@ -92,11 +104,12 @@ export function posShotPath(): string {
 }
 
 /**
- * 8 captures: every automated surface for every trade.
+ * 8 captures: every automated surface for every trade with a demo tenant
+ * (the captures are taken from those tenants — DEMO_TRADES).
  *
  * Derived from CAPTURED_SURFACES rather than maintained beside the tour, so the
  * matrix cannot drift from what the page renders.
  */
-export const SHOT_MATRIX: Shot[] = VERTICAL_IDS.flatMap((trade) =>
+export const SHOT_MATRIX: Shot[] = DEMO_TRADES.flatMap((trade) =>
   CAPTURED_SURFACES.map((surface) => ({ trade, surface })),
 );

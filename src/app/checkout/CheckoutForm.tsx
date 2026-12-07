@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
+import { shippingQuote, type CheckoutFulfilment, type ShippingZoneOption } from "./fulfilment-options";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -51,6 +52,8 @@ export function CheckoutForm({
   initialCart,
   initialPayMethod = "cash",
   rxProductIds = [],
+  fulfilmentOptions = ["delivery", "pickup"],
+  shippingZones = [],
 }: {
   slug: string;
   branchId: string;
@@ -79,10 +82,23 @@ export function CheckoutForm({
    *  persisted before `requiresPrescription` existed carries no flag, so the
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
+  /** What this store offers, first = default (S1, `checkoutFulfilmentOptions`).
+   *  Absent = delivery and pickup, exactly as before shipping existed. */
+  fulfilmentOptions?: CheckoutFulfilment[];
+  /** Active shipping zones; only read when `shipping` is offered. */
+  shippingZones?: ShippingZoneOption[];
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
-  const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("delivery");
+  const [fulfillment, setFulfillment] = useState<CheckoutFulfilment>(fulfilmentOptions[0] ?? "delivery");
+  const shipping = fulfillment === "shipping";
+  // The governorate select's value is "<zoneId>|<area>": an area belongs to
+  // exactly one active zone, and the server re-resolves it either way.
+  const [shipTo, setShipTo] = useState("");
+  const [city, setCity] = useState("");
+  const [street, setStreet] = useState("");
+  const [building, setBuilding] = useState("");
+  const [landmark, setLandmark] = useState("");
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
   const [slotIso, setSlotIso] = useState<string>(slots[0]?.iso ?? "");
   const [slotDay, setSlotDay] = useState<"Today" | "Tomorrow">(slots[0]?.day ?? "Today");
@@ -136,19 +152,26 @@ export function CheckoutForm({
     return () => window.removeEventListener("serveos-cart-changed", sync);
   }, [initialCart]);
 
+  const offersDelivery = fulfilmentOptions.includes("delivery");
   useEffect(() => {
+    if (!offersDelivery) return;
     fetch(`/api/delivery-areas?slug=${encodeURIComponent(slug)}&branch=${branchId}`)
       .then((r) => r.json())
       .then((d) => Array.isArray(d) && setAreas(d))
       .catch(() => {});
-  }, [slug, branchId]);
+  }, [slug, branchId, offersDelivery]);
 
   const rxIds = useMemo(() => new Set(rxProductIds), [rxProductIds]);
   const hasRxLine = cart.lines.some((l) => l.requiresPrescription || rxIds.has(l.productId));
   const subtotal = cartSubtotal(cart.lines);
   const area = useMemo(() => areas.find((a) => a.id === areaId), [areas, areaId]);
-  const deliveryFee = fulfillment === "delivery" && area ? Number(area.deliveryFee) : 0;
+  const [shipZoneId, shipArea] = shipTo ? shipTo.split("|") : ["", ""];
+  const shipZone = shippingZones.find((z) => z.id === shipZoneId);
+  const quote = shippingQuote(shipZone, subtotal);
+  const deliveryFee = fulfillment === "delivery" && area ? Number(area.deliveryFee) : shipping ? quote.fee : 0;
   const totals = computeOrderTotals(pricing, subtotal, deliveryFee);
+  const days = (z: ShippingZoneOption) =>
+    z.etaMinDays === z.etaMaxDays ? tn("time.days", z.etaMaxDays) : tn("time.daysRange", z.etaMaxDays, { min: z.etaMinDays, max: z.etaMaxDays });
   const minShortfall =
     fulfillment === "delivery" && area && subtotal < Number(area.minOrderAmount)
       ? Number(area.minOrderAmount) - subtotal
@@ -173,14 +196,18 @@ export function CheckoutForm({
       setError(t("checkout.errAreaAddress"));
       return;
     }
-    if (when === "scheduled" && !slotIso) {
+    if (shipping && (!shipZone || !city.trim() || !street.trim())) {
+      setError(t("checkout.errShippingAddress"));
+      return;
+    }
+    if (!shipping && when === "scheduled" && !slotIso) {
       setError(t("checkout.errPickTime"));
       return;
     }
     // Stale-slot pre-check (spec §3): if the picked slot slipped under the
     // 30-min lead while the customer dawdled, prompt a re-pick before the
     // server would 422 anyway.
-    if (when === "scheduled" && new Date(slotIso).getTime() < Date.now() + 30 * 60_000) {
+    if (!shipping && when === "scheduled" && new Date(slotIso).getTime() < Date.now() + 30 * 60_000) {
       setSlotIso("");
       setError(t("checkout.errSlotGone"));
       return;
@@ -225,7 +252,12 @@ export function CheckoutForm({
           ...checkoutEmailPayload(fiscalEnabled, email),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
-          scheduledFor: when === "scheduled" ? slotIso : undefined,
+          // A shipped order is never scheduled — it ships, it is not timed to a slot.
+          scheduledFor: !shipping && when === "scheduled" ? slotIso : undefined,
+          ...(shipping ? {
+            shippingZoneId: shipZoneId,
+            shippingAddress: { governorate: shipArea, city, street, building, landmark },
+          } : {}),
           paymentMethod: payMethod,
           paymentReference: selectedMethod ? payRef.trim() : undefined,
           lines: cart.lines.map((l) => ({
@@ -277,7 +309,7 @@ export function CheckoutForm({
       const placed = data as { statusToken: string; orderNumber: number };
       rememberOrder({
         token: placed.statusToken, orderNumber: placed.orderNumber,
-        placedAt: new Date().toISOString(), status: "pending",
+        placedAt: new Date().toISOString(), status: "pending", fulfillmentType: fulfillment,
       });
       clearCart();
       window.location.href = `/order/${placed.statusToken}`;
@@ -315,14 +347,17 @@ export function CheckoutForm({
 
   return (
     <div className="mt-6 space-y-6">
+      {fulfilmentOptions.length > 1 && (
       <div className="flex gap-1 rounded-full bg-muted p-1">
-        {(["delivery", "pickup"] as const).map((f) => (
+        {fulfilmentOptions.map((f) => (
           <button key={f} type="button" onClick={() => setFulfillment(f)} className={`${segment(fulfillment === f)} capitalize`}>
-            {t(f === "delivery" ? "checkout.delivery" : "checkout.pickup")}
+            {t(f === "delivery" ? "checkout.delivery" : f === "shipping" ? "checkout.shipping" : "checkout.pickup")}
           </button>
         ))}
       </div>
+      )}
 
+      {!shipping && (
       <div>
         <div className="eyebrow text-muted-foreground">{t("checkout.when")}</div>
         <div className="mt-2 flex gap-1 rounded-full bg-muted p-1">
@@ -375,6 +410,7 @@ export function CheckoutForm({
           <p className="mt-2 text-sm text-muted-foreground">{t("checkout.noSlots")}</p>
         )}
       </div>
+      )}
 
       {hasRxLine && !customer && (
         <div className="card-lift rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
@@ -543,6 +579,56 @@ export function CheckoutForm({
             </div>
           </>
         )}
+        {shipping && (
+          <>
+            <div className="eyebrow pt-1 text-muted-foreground">{t("checkout.shippingAddress")}</div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="co-governorate">{t("checkout.governorate")}</Label>
+              <select
+                id="co-governorate"
+                value={shipTo}
+                onChange={(e) => setShipTo(e.target.value)}
+                className="h-9 rounded-md border border-input bg-transparent px-3 text-base outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm"
+              >
+                <option value="">{t("checkout.selectGovernorate")}</option>
+                {shippingZones.map((z) => (
+                  <optgroup key={z.id} label={text(z.nameEn, z.nameAr)}>
+                    {z.areas.map((a) => (
+                      <option key={`${z.id}|${a}`} value={`${z.id}|${a}`}>{a}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="co-city">{t("checkout.city")}</Label>
+              <Input id="co-city" autoComplete="address-level2" value={city} onChange={(e) => setCity(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="co-street">{t("checkout.street")}</Label>
+              <Input id="co-street" autoComplete="street-address" value={street} onChange={(e) => setStreet(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="co-building">{t("checkout.building")}</Label>
+              <Input id="co-building" value={building} onChange={(e) => setBuilding(e.target.value)} />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="co-landmark">{t("checkout.landmark")}</Label>
+              <Input id="co-landmark" value={landmark} onChange={(e) => setLandmark(e.target.value)} />
+            </div>
+            {shipZone && (
+              <p data-testid="shipping-quote" className="rounded-lg bg-muted px-3 py-2 text-sm text-ink">
+                {t("checkout.shippingQuote", {
+                  fee: quote.free ? t("checkout.shippingFree") : money(quote.fee, currency),
+                  duration: days(shipZone),
+                })}
+                {!quote.free && shipZone.freeShippingThreshold !== null && (
+                  <><br /><span className="text-xs text-muted-foreground">{t("checkout.freeShippingFrom", { amount: money(shipZone.freeShippingThreshold, currency) })}</span></>
+                )}
+              </p>
+            )}
+          </>
+        )}
         <div className="grid gap-1.5">
           <Label htmlFor="co-notes">{t("checkout.notes")}</Label>
           <Input id="co-notes" placeholder={t("checkout.notes")} value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -570,6 +656,9 @@ export function CheckoutForm({
             />
           )}
           {fulfillment === "delivery" && <Row label={t("checkout.deliveryFee")} value={money(totals.deliveryFee, currency)} />}
+          {shipping && shipZone && (
+            <Row label={t("checkout.shippingFee")} value={quote.free ? t("checkout.shippingFree") : money(totals.deliveryFee, currency)} />
+          )}
           <Row label={t("checkout.total")} value={money(totals.total, currency)} bold />
         </div>
         {minShortfall > 0 && (

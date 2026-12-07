@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bike, ShoppingBag } from "lucide-react";
+import { Bike, ShoppingBag, Truck } from "lucide-react";
+import { fulfillmentLabel } from "@/lib/fulfillment";
 import type { OrderRow } from "@/server/ordering/service";
 import type { TenantEventType, TenantRealtimeConfig } from "@/lib/realtime";
 import { useTenantEvents, RELAXED_POLL_MS } from "@/lib/realtime-client";
@@ -133,7 +134,7 @@ export function OrdersTable({ initial, timezone, realtime }: {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-sm">{r.orderNumber}</span>
-                    <StatusBadge status={r.status} />
+                    <StatusBadge status={r.status} fulfillmentType={r.fulfillmentType} />
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2">
                     <span className="text-sm text-ink truncate">{r.customerName}</span>
@@ -141,10 +142,8 @@ export function OrdersTable({ initial, timezone, realtime }: {
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5">
-                      {r.fulfillmentType === "delivery"
-                        ? <Bike className="size-3.5" strokeWidth={1.5} />
-                        : <ShoppingBag className="size-3.5" strokeWidth={1.5} />}
-                      {r.fulfillmentType === "delivery" ? "Delivery" : "Pickup"}
+                      <FulfillmentIcon type={r.fulfillmentType} className="size-3.5" />
+                      {fulfillmentLabel(r.fulfillmentType)}
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                       {r.paymentStatus === "pending_verification"
@@ -190,15 +189,13 @@ export function OrdersTable({ initial, timezone, realtime }: {
                     <TableCell>{r.customerName}</TableCell>
                     <TableCell>
                       <div className="space-y-0.5">
-                        {r.fulfillmentType === "delivery"
-                          ? <span className="inline-flex items-center gap-1.5 text-sm"><Bike className="size-4" strokeWidth={1.5} />Delivery</span>
-                          : <span className="inline-flex items-center gap-1.5 text-sm"><ShoppingBag className="size-4" strokeWidth={1.5} />Pickup</span>}
+                        <span className="inline-flex items-center gap-1.5 text-sm"><FulfillmentIcon type={r.fulfillmentType} className="size-4" />{fulfillmentLabel(r.fulfillmentType)}</span>
                         <ScheduledChip iso={r.scheduledFor} timezone={timezone} />
                       </div>
                     </TableCell>
                     <TableCell className="font-mono text-sm text-right">{Number(r.total).toFixed(2)}</TableCell>
                     <TableCell><PaymentBadge status={r.paymentStatus} /></TableCell>
-                    <TableCell><StatusBadge status={r.status} /></TableCell>
+                    <TableCell><StatusBadge status={r.status} fulfillmentType={r.fulfillmentType} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -208,4 +205,9 @@ export function OrdersTable({ initial, timezone, realtime }: {
       )}
     </div>
   );
+}
+
+function FulfillmentIcon({ type, className }: { type: OrderRow["fulfillmentType"]; className: string }) {
+  const Icon = type === "shipping" ? Truck : type === "delivery" ? Bike : ShoppingBag;
+  return <Icon className={className} strokeWidth={1.5} />;
 }

@@ -12,7 +12,7 @@
 
 - **Tenant**: A business (restaurant, retail shop, pharmacy, timber yard) that subscribes to ServeOS. Identified by a unique slug.
 - **Surface**: One of the 5 user-facing applications (Storefront PWA, Merchant Dashboard, Admin Console, Marketing Site, Desktop POS).
-- **Vertical**: The type of business a tenant operates — restaurant, retail, pharmacy, or timber. Each vertical unlocks different capabilities.
+- **Vertical**: The type of business a tenant operates — restaurant, retail, pharmacy, timber, or online store (a seller with no premises who ships). Each vertical unlocks different capabilities.
 - **Capability**: A feature that is enabled or disabled per vertical (e.g. modifiers for restaurants, variants for retail, prescriptions for pharmacy, cutLists for timber).
 
 ## Users & Roles
@@ -46,7 +46,7 @@
 
 - **Order**: A purchase record. Unified across ALL channels — a POS sale, web checkout, and WhatsApp order all create the same kind of Order.
 - **Order Channel**: Where the order originated — web (storefront), pos (counter POS), or whatsapp.
-- **Fulfillment Type**: How the order is fulfilled — pickup or delivery.
+- **Fulfillment Type**: How the order is fulfilled — pickup, delivery (from a branch, to one of its delivery areas), or shipping (to an address in a shipping zone).
 - **Order Status**: Lifecycle states — pending → confirmed → preparing → ready → out_for_delivery → completed (or rejected/cancelled).
 - **Payment Status**: unpaid, pending_verification (a non-cash online payment awaiting staff confirmation), partially_paid, paid, partially_refunded, refunded.
 - **Status Token**: A unique opaque token per order used for anonymous order tracking URLs.
@@ -91,6 +91,8 @@
 
 - **Branch**: A physical location/outlet of a tenant's business. Has opening hours, address, and can accept/refuse orders.
 - **Delivery Area**: A geographic zone served by a branch — with delivery fee, minimum order amount, and estimated delivery time.
+- **Shipping Zone**: A tenant-wide group of governorates or areas a business ships to, with a fee, an optional free-shipping threshold, and an estimated delivery time in days. An area belongs to at most one active zone.
+- **Implicit Branch**: The single branch created at registration for a vertical without premises (online store). It has no opening hours (always open) and is never managed by the seller; it exists because every order belongs to a branch.
 
 ## Audit & Security
 

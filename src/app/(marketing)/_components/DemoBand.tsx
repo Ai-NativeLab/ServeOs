@@ -1,5 +1,5 @@
 import type { Locale } from "@/shared/errors";
-import { VERTICAL_IDS } from "@/server/verticals";
+import { DEMO_TRADES } from "@/server/demo/entry";
 import { DEMO } from "../_content/demo";
 import { TRADE_CONTENT } from "../_content/trades";
 import { DemoCard } from "./DemoCard";
@@ -15,7 +15,7 @@ export function DemoBand({ locale }: { locale: Locale }) {
         <p className="mt-4 max-w-xl text-[15px] leading-8 text-white/70">{t.body}</p>
 
         <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {VERTICAL_IDS.map((trade) => (
+          {DEMO_TRADES.map((trade) => (
             <DemoCard
               key={trade}
               trade={trade}

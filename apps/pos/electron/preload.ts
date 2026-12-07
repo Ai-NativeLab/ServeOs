@@ -22,13 +22,14 @@ import type {
   SaleFiscalStatus,
   SyncStatus,
   PosRealtimeMessage,
+  PosFulfillmentType,
 } from "./pos-main";
 
 export type OrderSummary = {
   id: string;
   orderNumber: number;
   customerName: string;
-  fulfillmentType: "pickup" | "delivery";
+  fulfillmentType: PosFulfillmentType;
   total: string;
   status: string;
   paymentStatus: string;
@@ -55,6 +56,7 @@ export type {
   SaleBuyer,
   SyncStatus,
   PosRealtimeMessage,
+  PosFulfillmentType,
 } from "./pos-main";
 
 export interface PosBridge {

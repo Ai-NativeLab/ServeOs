@@ -1,7 +1,7 @@
 import { requireDashboardUser } from "@/server/auth/dashboard-context";
 import { pendingOrderCount } from "@/server/ordering/service";
 import { unreadNotificationCount } from "@/server/notifications/service";
-import { getVerticalTerms, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
+import { getCapabilities, getVerticalTerms, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import { dashboardNavItems } from "@/components/dashboard/nav-items";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Topbar } from "@/components/dashboard/Topbar";
@@ -20,8 +20,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
     pendingOrderCount(tenantId),
     unreadNotificationCount(tenantId, user.id, roleKeys),
   ]);
-  const terms = getVerticalTerms(selectStorefrontTemplate(tenant?.vertical as VerticalId));
-  const items = dashboardNavItems(roleKeys, terms.catalogNoun.en, tenant?.country);
+  const vertical = selectStorefrontTemplate(tenant?.vertical as VerticalId);
+  const terms = getVerticalTerms(vertical);
+  const items = dashboardNavItems(roleKeys, terms.catalogNoun.en, tenant?.country, { premises: getCapabilities(vertical).premises });
 
   return (
     <div className="min-h-screen flex bg-background text-foreground">

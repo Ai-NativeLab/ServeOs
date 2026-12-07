@@ -24,3 +24,17 @@ describe("order state machine", () => {
     expect(canTransition("confirmed", "rejected", "delivery")).toBe(false);
   });
 });
+
+describe("shipping orders (S1)", () => {
+  it("take the delivery path: out_for_delivery stands for 'shipped' until courier states (S6)", () => {
+    expect(nextStatuses("ready", "shipping")).toEqual(["out_for_delivery", "cancelled"]);
+    expect(canTransition("ready", "completed", "shipping")).toBe(false);
+    expect(nextStatuses("out_for_delivery", "shipping")).toEqual(["completed", "cancelled"]);
+  });
+
+  it("gain no new states — every other step matches delivery", () => {
+    for (const s of ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed", "rejected", "cancelled"] as const) {
+      expect(nextStatuses(s, "shipping"), s).toEqual(nextStatuses(s, "delivery"));
+    }
+  });
+});

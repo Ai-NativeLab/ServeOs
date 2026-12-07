@@ -1,11 +1,14 @@
 import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
+import type { ShippingAddress } from "@/server/shipping/schema";
 
 export const orderStatusEnum = pgEnum("order_status", [
   "pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed", "rejected", "cancelled",
 ]);
-export const fulfillmentTypeEnum = pgEnum("fulfillment_type", ["pickup", "delivery"]);
+/** `shipping` (S1): to an address through one of the tenant's shipping zones —
+ *  offered when the vertical has the `shipping` capability and a zone exists. */
+export const fulfillmentTypeEnum = pgEnum("fulfillment_type", ["pickup", "delivery", "shipping"]);
 export const orderChannelEnum = pgEnum("order_channel", ["web", "pos", "whatsapp"]);
 export const paymentStatusEnum = pgEnum("payment_status", ["unpaid", "pending_verification", "partially_paid", "paid", "refunded", "partially_refunded"]);
 /** P3: pharmacist review is a SEPARATE axis from order_status (decision R2) —
@@ -94,6 +97,20 @@ export const orders = pgTable("orders", {
   deliveryAreaId: uuid("delivery_area_id"),
   deliveryAreaNameSnapshot: text("delivery_area_name_snapshot"),
   deliveryAddressText: text("delivery_address_text"),
+  /**
+   * S1 shipping snapshot — null for every pickup and delivery order. A shipped
+   * order ALSO fills the delivery columns beside it (fee in `deliveryFee`,
+   * governorate in `deliveryAreaNameSnapshot`, the flattened address in
+   * `deliveryAddressText`), so totals, receipts, fiscal documents and every
+   * existing order screen treat it like a delivery without knowing about it.
+   * No foreign key on the zone id, like `deliveryAreaId`: a deleted zone must
+   * not rewrite or block the history of what was charged.
+   */
+  shippingZoneId: uuid("shipping_zone_id"),
+  shippingZoneNameSnapshot: text("shipping_zone_name_snapshot"),
+  shippingAddress: jsonb("shipping_address").$type<ShippingAddress>(),
+  shippingEtaMinDays: integer("shipping_eta_min_days"),
+  shippingEtaMaxDays: integer("shipping_eta_max_days"),
   subtotal: numeric("subtotal").notNull(),
   vatRateSnapshot: numeric("vat_rate_snapshot").notNull(),
   vatAmount: numeric("vat_amount").notNull(),

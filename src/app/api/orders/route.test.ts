@@ -137,3 +137,39 @@ describe("/api/orders offline payment fields (R4)", () => {
     expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).paymentProofId).toBeUndefined();
   });
 });
+
+describe("/api/orders shipping (S1)", () => {
+  const zoneId = "3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607";
+  const address = { governorate: "Giza", city: "Dokki", street: "12 Tahrir St", building: "3/7", landmark: "Bank" };
+
+  it("passes a shipped order's zone and address through", async () => {
+    await POST(req({ fulfillmentType: "shipping", shippingZoneId: zoneId, shippingAddress: address }));
+    const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as Record<string, unknown>;
+    expect(sent.fulfillmentType).toBe("shipping");
+    expect(sent.shippingZoneId).toBe(zoneId);
+    expect(sent.shippingAddress).toEqual(address);
+  });
+
+  it("copies only the known address fields, and only strings", async () => {
+    await POST(req({
+      fulfillmentType: "shipping", shippingZoneId: zoneId,
+      shippingAddress: { ...address, landmark: 42, isAdmin: true, street: "12 Tahrir St" },
+    }));
+    const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as Record<string, unknown>;
+    expect(sent.shippingAddress).toEqual({ governorate: "Giza", city: "Dokki", street: "12 Tahrir St", building: "3/7" });
+  });
+
+  it("drops a zone id that is not a UUID, and an address that is not an object", async () => {
+    await POST(req({ fulfillmentType: "shipping", shippingZoneId: "'; drop table", shippingAddress: "Giza" }));
+    const sent = (placeOrderMock.mock.lastCall?.[1] ?? {}) as Record<string, unknown>;
+    expect(sent.shippingZoneId).toBeUndefined();
+    expect(sent.shippingAddress).toBeUndefined();
+  });
+
+  it("keeps delivery and pickup as they were; anything unknown is still pickup", async () => {
+    await POST(req({ fulfillmentType: "delivery" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).fulfillmentType).toBe("delivery");
+    await POST(req({ fulfillmentType: "teleport" }));
+    expect((placeOrderMock.mock.lastCall?.[1] as Record<string, unknown>).fulfillmentType).toBe("pickup");
+  });
+});

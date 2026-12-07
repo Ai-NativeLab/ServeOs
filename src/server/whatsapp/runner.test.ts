@@ -156,3 +156,20 @@ describe("handleInbound", () => {
   });
 });
 
+describe("handleInbound for a business without premises", () => {
+  it("hands checkout to the storefront instead of asking pickup or delivery, and places nothing", async () => {
+    const { account, tenantId, categoryId, productId } = await seedWhatsappContext("online_store");
+    const p = new FakeWhatsAppProvider();
+
+    await handleInbound(account, inboundText("menu"), p);
+    await handleInbound(account, await inboundTap(tenantId, WA, "start", "go"), p);
+    await handleInbound(account, await inboundTap(tenantId, WA, "cat", categoryId), p);
+    await handleInbound(account, await inboundTap(tenantId, WA, "add", productId), p);
+    await handleInbound(account, await inboundTap(tenantId, WA, "checkout", "x"), p);
+
+    expect(p.sent.some((s) => s.msg.kind === "buttons" && s.msg.buttons.some((b) => b.id.startsWith("ful:")))).toBe(false);
+    const last = p.sent[p.sent.length - 1];
+    expect((last?.msg as { body: string }).body).toContain("/?handoff=");
+    expect(await withTenant(tenantId, (tx) => tx.select().from(orders))).toHaveLength(0);
+  });
+});

@@ -69,3 +69,20 @@ export function computeCartTotals(
     discountAmount: round2(lineDiscounts + orderDiscount),
   };
 }
+
+export type ShippingRate = { fee: number; freeShippingThreshold: number | null };
+
+/**
+ * S1: what a shipping zone charges for a basket. The zone fee, or nothing once
+ * the merchandise subtotal — after line and order discounts, before VAT and
+ * the fee itself — reaches the zone's free-shipping threshold. The result goes
+ * into computeOrderTotals' `deliveryFee` slot, so a shipping fee is treated
+ * exactly like a delivery fee: added AFTER VAT (it bears no VAT), totalled,
+ * reported, and e-invoiced as the untaxed delivery fee line. Whether delivery
+ * and shipping fees should bear VAT is an open owner decision, not this
+ * function's to make.
+ */
+export function computeShippingFee(rate: ShippingRate, merchandiseSubtotal: number): number {
+  if (rate.freeShippingThreshold !== null && round2(merchandiseSubtotal) >= round2(rate.freeShippingThreshold)) return 0;
+  return round2(rate.fee);
+}

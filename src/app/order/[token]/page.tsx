@@ -72,7 +72,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   // The snapshot is the English name as it was at order time. An Arabic reader
   // gets the area's Arabic name when the area still exists and has one.
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
-  const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
+  const shipped = order.fulfillmentType === "shipping";
+  // A shipped order walks the delivery path; its out_for_delivery reads "Shipped".
+  const steps = order.fulfillmentType === "pickup" ? STEPS_PICKUP : STEPS_DELIVERY;
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
@@ -81,6 +83,12 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   // The vertical's own wording for these two ("Being packed" for a shop).
   statusLabels.preparing = terms.statusPreparing[locale];
   statusLabels.ready = terms.statusReady[locale];
+  if (shipped) statusLabels.out_for_delivery = t("status.shipped");
+  const etaDays = shipped && order.shippingEtaMinDays && order.shippingEtaMaxDays
+    ? (order.shippingEtaMinDays === order.shippingEtaMaxDays
+      ? tn("time.days", order.shippingEtaMaxDays)
+      : tn("time.daysRange", order.shippingEtaMaxDays, { min: order.shippingEtaMinDays, max: order.shippingEtaMaxDays }))
+    : null;
 
   return (
     <main className="min-h-screen bg-background px-4 py-8 sm:px-6">
@@ -143,8 +151,8 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             {order.serviceChargeAmount != null && Number(order.serviceChargeAmount) > 0 && (
               <div className="flex justify-between"><span>{t("order.serviceCharge")}</span><span className="font-mono">{money(Number(order.serviceChargeAmount), currency)}</span></div>
             )}
-            {order.fulfillmentType === "delivery" && (
-              <div className="flex justify-between"><span>{t("order.deliveryFee")}</span><span className="font-mono">{money(Number(order.deliveryFee), currency)}</span></div>
+            {order.fulfillmentType !== "pickup" && (
+              <div className="flex justify-between"><span>{t(shipped ? "order.shippingFee" : "order.deliveryFee")}</span><span className="font-mono">{money(Number(order.deliveryFee), currency)}</span></div>
             )}
             <div className="flex justify-between font-display font-bold text-ink">
               <span>{t("order.total")}</span><span className="font-mono">{money(Number(order.total), currency)}</span>
@@ -224,9 +232,15 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
 
         <section className="card-lift mt-4 rounded-2xl border border-border bg-card p-5 text-sm">
           <div className="eyebrow text-muted-foreground">
-            {order.fulfillmentType === "delivery" ? t("order.delivery") : t("order.pickup")}
+            {shipped ? t("order.shipping") : order.fulfillmentType === "delivery" ? t("order.delivery") : t("order.pickup")}
           </div>
-          {order.fulfillmentType === "delivery" ? (
+          {shipped ? (
+            <p className="mt-1.5 text-ink">
+              {order.deliveryAreaNameSnapshot}
+              {etaDays ? ` · ${t("order.arrivesIn", { duration: etaDays })}` : ""}
+              {order.deliveryAddressText && <><br /><span className="text-muted-foreground">{order.deliveryAddressText}</span></>}
+            </p>
+          ) : order.fulfillmentType === "delivery" ? (
             <p className="mt-1.5 text-ink">
               {areaName}
               {eta ? ` · ${t("time.approx", { duration: tn("time.minutes", eta) })}` : ""}

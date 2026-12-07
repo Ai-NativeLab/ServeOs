@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeOrderTotals, type CheckoutPricing, computeLineTotal, computeCartTotals } from "./order-totals";
+import { computeOrderTotals, type CheckoutPricing, computeLineTotal, computeCartTotals, computeShippingFee } from "./order-totals";
 
 const base: CheckoutPricing = { vatEnabled: true, vatRate: 14, pricesIncludeVat: false, serviceChargeRate: 0 };
 
@@ -107,5 +107,28 @@ describe("computeCartTotals", () => {
     expect(t.subtotal).toBe(220);
     expect(t.discountAmount).toBe(45);
     expect(t.total).toBe(275.88);
+  });
+});
+
+describe("computeShippingFee (S1)", () => {
+  it("charges the zone fee below the free-shipping threshold", () => {
+    expect(computeShippingFee({ fee: 50, freeShippingThreshold: 1000 }, 999.99)).toBe(50);
+  });
+
+  it("is free at or above the threshold", () => {
+    expect(computeShippingFee({ fee: 50, freeShippingThreshold: 1000 }, 1000)).toBe(0);
+    expect(computeShippingFee({ fee: 50, freeShippingThreshold: 1000 }, 1500)).toBe(0);
+  });
+
+  it("never waives the fee when the zone has no threshold", () => {
+    expect(computeShippingFee({ fee: 35.5, freeShippingThreshold: null }, 1_000_000)).toBe(35.5);
+  });
+
+  it("rounds to two decimals like every other money figure", () => {
+    expect(computeShippingFee({ fee: 10.006, freeShippingThreshold: null }, 1)).toBe(10.01);
+  });
+
+  it("compares the rounded subtotal, so float noise cannot cost the shopper the waiver", () => {
+    expect(computeShippingFee({ fee: 20, freeShippingThreshold: 0.3 }, 0.1 + 0.2)).toBe(0);
   });
 });

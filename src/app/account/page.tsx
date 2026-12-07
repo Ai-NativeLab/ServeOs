@@ -5,7 +5,7 @@ import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { currentCustomer } from "@/server/customers/require-customer";
 import { listCustomerOrders } from "@/server/customers/service";
 import { hasLivePhoneCode } from "@/server/customers";
-import { orderStatusMeta } from "@/lib/order-status";
+import { orderStatusMeta, shopperStatusKey } from "@/lib/order-status";
 import { getI18n } from "@/lib/i18n/server";
 import type { I18n, MessageKey } from "@/lib/i18n";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
@@ -113,7 +113,7 @@ async function OrderList({ tenantId, customerId, currency, i18n }: { tenantId: s
               </div>
             </div>
             <div className="flex items-center gap-3">
-              <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}>{t(`status.${o.status}` as MessageKey)}</span>
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${meta.badgeClass}`}>{t(shopperStatusKey(o.status, o.fulfillmentType) ?? (`status.${o.status}` as MessageKey))}</span>
               <span className="font-mono text-sm text-ink">{locale === "ar" ? money(Number(o.total), currency) : Number(o.total).toFixed(2)}</span>
             </div>
           </li>

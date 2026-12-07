@@ -1,4 +1,5 @@
-import type { OrderStatus } from "@/server/ordering/schema";
+import type { OrderStatus, FulfillmentType } from "@/server/ordering/schema";
+import type { MessageKey } from "@/lib/i18n";
 
 export type OrderStatusMeta = { label: string; badgeClass: string };
 
@@ -18,9 +19,28 @@ const MAP: Record<OrderStatus, OrderStatusMeta> = {
 
 export type StatusLabelOverrides = { preparing?: string; ready?: string };
 
-export function orderStatusMeta(status: OrderStatus, overrides?: StatusLabelOverrides): OrderStatusMeta {
+/**
+ * `fulfillment` matters for one status: a shipped order (S1) uses
+ * out_for_delivery for "handed to the courier" until courier states arrive with
+ * S6, so it reads "Shipped". Without it the label is the delivery wording.
+ */
+export function orderStatusMeta(status: OrderStatus, overrides?: StatusLabelOverrides, fulfillment?: FulfillmentType): OrderStatusMeta {
   const base = MAP[status] ?? { label: String(status), badgeClass: badge("completed") };
+  if (status === "out_for_delivery" && fulfillment === "shipping") return { ...base, label: "Shipped" };
   if (status === "preparing" && overrides?.preparing) return { ...base, label: overrides.preparing };
   if (status === "ready" && overrides?.ready) return { ...base, label: overrides.ready };
   return base;
+}
+
+const SHOPPER_STATUSES = new Set<string>(Object.keys(MAP));
+
+/**
+ * The shopper-facing (`src/lib/i18n`) key for an order's status: "Shipped" /
+ * "تم الشحن" for a shipped order that has left the store, otherwise the
+ * status's own key. Null for a status the dictionaries do not know.
+ */
+export function shopperStatusKey(status: string, fulfillment?: string | null): MessageKey | null {
+  if (!SHOPPER_STATUSES.has(status)) return null;
+  if (status === "out_for_delivery" && fulfillment === "shipping") return "status.shipped";
+  return `status.${status}` as MessageKey;
 }

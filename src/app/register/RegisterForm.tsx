@@ -12,12 +12,14 @@ const NAME_LABEL: Record<VerticalId, string> = {
   retail: "Shop name",
   pharmacy: "Pharmacy name",
   timber: "Yard name",
+  online_store: "Store name",
 };
 const CARD_LABEL: Record<VerticalId, string> = {
   restaurant: "Restaurant",
   retail: "Retail",
   pharmacy: "Pharmacy",
   timber: "Timber",
+  online_store: "Online store",
 };
 
 function Field({

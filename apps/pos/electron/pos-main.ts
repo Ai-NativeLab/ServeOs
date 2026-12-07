@@ -104,13 +104,16 @@ type Device = { token: string; tenantId: string; branchId: string; branchName: s
  */
 type StoredDevice = Device & { baseUrl: string };
 
+/** How an order reaches its customer — the server's fulfillment_type, including S1 shipping. */
+export type PosFulfillmentType = "pickup" | "delivery" | "shipping";
+
 export type OrderLine = { productId: string; quantity: number; selectedOptionIds: string[] };
 export type OrderDraft = { lines: OrderLine[]; notes?: string };
 export type OrderSummary = {
   id: string;
   orderNumber: number;
   customerName: string;
-  fulfillmentType: "pickup" | "delivery";
+  fulfillmentType: PosFulfillmentType;
   total: string;
   status: string;
   paymentStatus: string;
@@ -218,7 +221,7 @@ export type SalesRow = {
   orderNumber: number;
   customerName: string;
   customerPhone: string;
-  fulfillmentType: "pickup" | "delivery";
+  fulfillmentType: PosFulfillmentType;
   total: string;
   status: string;
   paymentStatus: string;
@@ -271,7 +274,7 @@ export type SaleDetail = {
   orderNumber: number;
   customerName: string;
   customerPhone: string;
-  fulfillmentType: "pickup" | "delivery";
+  fulfillmentType: PosFulfillmentType;
   total: string;
   subtotal: string;
   vatAmount: string;

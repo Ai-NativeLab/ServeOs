@@ -4,7 +4,11 @@ import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
-import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
+import { computeOrderTotals, computeLineTotal, computeShippingFee } from "@/lib/order-totals";
+import { shippingZones, type ShippingAddress } from "@/server/shipping/schema";
+import { areaKey } from "@/server/shipping/areas";
+import { ShippingNotAvailableError } from "@/server/shipping/errors";
+import { isUuid } from "@/lib/uuid";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -26,7 +30,7 @@ import { canTransition } from "./state-machine";
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
-import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
+import { AreaNotShippedError, InvalidShippingAddressError, FulfilmentNotOfferedError, OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -85,7 +89,7 @@ export type LineSnapshot = {
 
 export type PlaceOrderInput = {
   branchId: string;
-  fulfillmentType: "pickup" | "delivery";
+  fulfillmentType: "pickup" | "delivery" | "shipping";
   customerName: string;
   customerPhone: string;
   /**
@@ -101,6 +105,10 @@ export type PlaceOrderInput = {
   locale?: "en" | "ar";
   areaId?: string;
   addressText?: string;
+  /** S1 shipping: the zone the shopper's governorate belongs to. */
+  shippingZoneId?: string;
+  /** S1 shipping: the destination; validated and trimmed here. */
+  shippingAddress?: ShippingAddress;
   /** ISO 8601. Absent/undefined = ASAP. */
   scheduledFor?: string;
   lines: PlaceOrderLine[];
@@ -198,6 +206,34 @@ function isEmailShaped(email: string): boolean {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
+/** Per-field ceilings for a shipping address — enough for any real address, small enough to print. */
+const ADDRESS_LIMITS = { governorate: 80, city: 120, street: 300, building: 120, landmark: 200 } as const;
+
+/**
+ * Trims a shipped order's address and checks the required parts are there.
+ * Governorate, city and street are required; building and landmark optional.
+ */
+export function normaliseShippingAddress(raw: ShippingAddress | undefined): ShippingAddress {
+  if (!raw || typeof raw !== "object") throw new InvalidShippingAddressError("address");
+  const out: ShippingAddress = { governorate: "", city: "", street: "" };
+  for (const field of ["governorate", "city", "street", "building", "landmark"] as const) {
+    const value = typeof raw[field] === "string" ? raw[field]!.trim().replace(/\s+/g, " ") : "";
+    if (value.length > ADDRESS_LIMITS[field]) throw new InvalidShippingAddressError(field);
+    if (!value) {
+      if (field === "governorate" || field === "city" || field === "street") throw new InvalidShippingAddressError(field);
+      continue;
+    }
+    out[field] = value;
+  }
+  return out;
+}
+
+/** One line for every screen that already shows `deliveryAddressText`. */
+export function flattenShippingAddress(a: ShippingAddress): string {
+  const line = [a.street, a.building, a.city, a.governorate].filter(Boolean).join(", ");
+  return a.landmark ? `${line} (${a.landmark})` : line;
+}
+
 export async function placeOrder(tenantId: string, input: PlaceOrderInput): Promise<PlaceOrderResult> {
   if (!input.lines || input.lines.length === 0) throw new OrderValidationError("empty cart");
   if (!input.customerName.trim() || !input.customerPhone.trim()) throw new OrderValidationError("missing customer details");
@@ -270,6 +306,23 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const channel = input.channel ?? "web";
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
 
+  // S1 fulfilment rules, by capability. A business without premises has no
+  // counter to collect from and no branch area to deliver to, so it takes
+  // orders by shipping only — on every channel (the WhatsApp bot hands such a
+  // basket to the storefront instead of placing a pickup). A shipped order
+  // needs the capability, an address, and no slot — it ships, it is not timed
+  // to an opening-hours window.
+  if (!caps.premises && input.fulfillmentType !== "shipping") {
+    throw new FulfilmentNotOfferedError(input.fulfillmentType);
+  }
+  let shippingAddress: ShippingAddress | null = null;
+  if (input.fulfillmentType === "shipping") {
+    if (!caps.shipping) throw new ShippingNotAvailableError();
+    if (input.scheduledFor !== undefined) throw new OrderValidationError("shipping orders are not scheduled");
+    if (!input.shippingZoneId || !isUuid(input.shippingZoneId)) throw new ShippingNotAvailableError();
+    shippingAddress = normaliseShippingAddress(input.shippingAddress);
+  }
+
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {
     const at = new Date(input.scheduledFor);
@@ -283,7 +336,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // 1. Branch + orderability
     const [branch] = await tx.select().from(branches).where(eq(branches.id, input.branchId)).limit(1);
     if (!branch) throw new OrderValidationError("unknown branch");
-    if (scheduledFor) {
+    if (input.fulfillmentType === "shipping") {
+      // A parcel is not handed over at the counter, so opening hours do not
+      // bound it — only the branch being live and not paused (S1).
+      if (!branch.isActive || !branch.acceptingOrders) throw new BranchNotAcceptingOrdersError();
+    } else if (scheduledFor) {
       if (!isBranchOrderableAt(branch, tz, scheduledFor)) throw new InvalidScheduleError("closed_at_time");
     } else if (!isBranchOrderableAt(branch, tz, now)) {
       throw new BranchNotAcceptingOrdersError();
@@ -492,11 +549,24 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       }
     }
 
-    // 3. Fulfillment: delivery fee + area, or pickup.
+    // 3. Fulfillment: delivery fee + area, shipping zone, or pickup.
     let deliveryFee = 0;
     let deliveryAreaId: string | null = null;
     let deliveryAreaName: string | null = null;
     let deliveryAddress: string | null = null;
+    let shipping: { zone: typeof shippingZones.$inferSelect; address: ShippingAddress } | null = null;
+    if (input.fulfillmentType === "shipping" && shippingAddress) {
+      const [zone] = await tx.select().from(shippingZones)
+        .where(and(eq(shippingZones.id, input.shippingZoneId!), eq(shippingZones.tenantId, tenantId), eq(shippingZones.isActive, true)))
+        .limit(1);
+      if (!zone) throw new ShippingNotAvailableError();
+      // Recorded in the zone's own spelling, so every order for one place reads the same.
+      const governorate = zone.areas.find((a) => areaKey(a) === areaKey(shippingAddress!.governorate));
+      if (!governorate) throw new AreaNotShippedError();
+      shipping = { zone, address: { ...shippingAddress, governorate } };
+      deliveryAreaName = governorate;
+      deliveryAddress = flattenShippingAddress(shipping.address);
+    }
     if (input.fulfillmentType === "delivery") {
       if (!input.areaId) throw new AreaNotDeliverableError();
       if (!input.addressText?.trim()) throw new OrderValidationError("missing delivery address");
@@ -531,6 +601,14 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // discount further reduces that before computeOrderTotals — called
     // exactly once — applies the service charge and VAT to the final base.
     const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
+    // A shipping fee depends on the basket after discounts (free-shipping
+    // threshold), so it is settled here rather than with the delivery area.
+    if (shipping) {
+      deliveryFee = computeShippingFee({
+        fee: Number(shipping.zone.fee),
+        freeShippingThreshold: shipping.zone.freeShippingThreshold === null ? null : Number(shipping.zone.freeShippingThreshold),
+      }, subtotal - orderDiscount);
+    }
     const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
 
     // The register must never quietly charge a different amount than the one
@@ -615,6 +693,13 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       customerPhone: normalizePhone(input.customerPhone), customerEmail, notes: input.notes?.trim() || null,
       locale: input.locale === "ar" || input.locale === "en" ? input.locale : null,
       deliveryAreaId, deliveryAreaNameSnapshot: deliveryAreaName, deliveryAddressText: deliveryAddress,
+      ...(shipping ? {
+        shippingZoneId: shipping.zone.id,
+        shippingZoneNameSnapshot: shipping.zone.nameEn,
+        shippingAddress: shipping.address,
+        shippingEtaMinDays: shipping.zone.etaMinDays,
+        shippingEtaMaxDays: shipping.zone.etaMaxDays,
+      } : {}),
       subtotal: money(totals.subtotal),
       vatRateSnapshot: money(totals.vatRate),
       vatAmount: money(totals.vatAmount),

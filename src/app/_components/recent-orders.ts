@@ -1,4 +1,8 @@
-export type RecentOrder = { token: string; orderNumber: number; placedAt: string; status?: string };
+import { shopperStatusKey } from "@/lib/order-status";
+import type { MessageKey } from "@/lib/i18n";
+
+/** `fulfillmentType` arrived with S1; entries remembered before it have none. */
+export type RecentOrder = { token: string; orderNumber: number; placedAt: string; status?: string; fulfillmentType?: string };
 
 const KEY = "serveos.recent-orders";
 const TERMINAL = new Set(["completed", "rejected", "cancelled"]);
@@ -32,9 +36,14 @@ export function rememberOrder(o: RecentOrder): void {
   save(pruneRecentOrders([o, ...loadRecentOrders().filter((e) => e.token !== o.token)], new Date()));
 }
 
-export function updateRecentOrderStatus(token: string, status: string): void {
+/** The strip's label key — "Shipped" for a shipped order on its way. Null = show "view". */
+export function recentOrderStatusKey(o: RecentOrder): MessageKey | null {
+  return o.status ? shopperStatusKey(o.status, o.fulfillmentType) : null;
+}
+
+export function updateRecentOrderStatus(token: string, status: string, fulfillmentType?: string): void {
   save(pruneRecentOrders(
-    loadRecentOrders().map((e) => (e.token === token ? { ...e, status } : e)),
+    loadRecentOrders().map((e) => (e.token === token ? { ...e, status, ...(fulfillmentType ? { fulfillmentType } : {}) } : e)),
     new Date(),
   ));
 }

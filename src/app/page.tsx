@@ -6,11 +6,12 @@ import { getPublishedMenu } from "@/server/catalog/service";
 import { getActiveBanners } from "@/server/banners/service";
 import { listBranches, listDeliveryAreas } from "@/server/branches/service";
 import { hasFeature } from "@/server/entitlements/service";
-import { getBranchOpenState, isBranchOrderableAt } from "@/server/branches/slots";
+import { getBranchOpenState, isBranchOrderableAt, storefrontHoursView } from "@/server/branches/slots";
 import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { getPopularProductIds } from "@/server/catalog/popular";
 import { createI18n } from "@/lib/i18n";
-import { selectStorefrontTemplate, getVerticalTerms, type VerticalId } from "@/server/verticals";
+import { selectStorefrontTemplate, getVerticalTerms, getCapabilities, type VerticalId } from "@/server/verticals";
+import { listActiveShippingZones } from "@/server/shipping";
 import { redeemHandoff } from "@/server/whatsapp/handoff";
 import { HandoffCartSeed } from "./_components/storefront/HandoffCartSeed";
 import type { PublishedMenu } from "@/server/catalog/schema";
@@ -19,6 +20,7 @@ import { RestaurantStorefront } from "./_components/storefront/templates/Restaur
 import { RetailStorefront } from "./_components/storefront/templates/RetailStorefront";
 import { PharmacyStorefront } from "./_components/storefront/templates/PharmacyStorefront";
 import { TimberStorefront } from "./_components/storefront/templates/TimberStorefront";
+import { OnlineStoreStorefront } from "./_components/storefront/templates/OnlineStoreStorefront";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 
 export default async function Home({
@@ -58,10 +60,13 @@ export default async function Home({
     // our brand. The tenant comes from the host header, never from the token.
     const handoffToken = handoff ? await redeemHandoff(tenant.id, handoff) : null;
 
+    // S1: without premises the store ships around the clock, so opening hours
+    // never show it "Closed" — only the pause switch does (storefrontHoursView).
+    const caps = getCapabilities(selectStorefrontTemplate(tenant.vertical as VerticalId));
     const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet] = await Promise.all([
       getActiveBanners(tenant.id),
       getPublishedMenu(tenant.id, branchId),
-      listBranches(tenant.id),
+      listBranches(tenant.id).then((rows) => rows.map((b) => storefrontHoursView(b, caps.premises))),
       hasFeature(tenant.id, "online_ordering"),
       getWhatsappNumber(tenant.id),
       getPopularProductIds(tenant.id),
@@ -86,6 +91,19 @@ export default async function Home({
       : openState.open
         ? openState.closesAt ? t("store.openCloses", { time: openState.closesAt }) : t("store.open")
         : openState.opensAt ? t("store.closedOpens", { time: openState.opensAt }) : t("store.closed");
+
+    // S1: a store without premises quotes its shipping estimate instead of a
+    // delivery-area ETA — the widest range across its active zones.
+    const zones = !caps.premises && caps.shipping ? await listActiveShippingZones(tenant.id) : [];
+    const shipsInLabel = zones.length === 0
+      ? undefined
+      : (() => {
+          const min = Math.min(...zones.map((z) => z.etaMinDays));
+          const max = Math.max(...zones.map((z) => z.etaMaxDays));
+          return t("store.shipsIn", {
+            duration: min === max ? tn("time.days", max) : tn("time.daysRange", max, { min, max }),
+          });
+        })();
 
     const etaMinutesList = activeAreas
       .map((a) => a.etaMinutes)
@@ -115,6 +133,7 @@ export default async function Home({
       retail: RetailStorefront,
       pharmacy: PharmacyStorefront,
       timber: TimberStorefront,
+      online_store: OnlineStoreStorefront,
     }[resolvedVertical];
 
     // Resolve the handed-off id-only lines against the published menu NOW, so
@@ -149,7 +168,7 @@ export default async function Home({
         popularIds={[...popularSet]}
         whatsappNumber={whatsappNumber}
         openLabel={openLabel}
-        etaLabel={etaLabel}
+        etaLabel={shipsInLabel ?? etaLabel}
         minOrderLabel={minOrderLabel}
         locale={locale}
         />

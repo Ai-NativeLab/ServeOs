@@ -89,3 +89,15 @@ export function getBranchOpenState(branch: Branch, timeZone: string, now: Date):
   }
   return { open };
 }
+
+/**
+ * The branch as the storefront should read its hours (S1). A business without
+ * premises ships, and a shipped order is not bounded by opening hours — only
+ * the pause switch (acceptingOrders / isActive) stops it. So for the
+ * storefront its hours are empty, which every reader here already treats as
+ * "always open": no "Closed" banner, no pre-order mode, no hours in the footer.
+ * A premises branch is returned as is.
+ */
+export function storefrontHoursView<B extends Pick<Branch, "openingHours">>(branch: B, premises: boolean): B {
+  return premises ? branch : { ...branch, openingHours: [] };
+}

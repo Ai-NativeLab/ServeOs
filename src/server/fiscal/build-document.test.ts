@@ -72,6 +72,11 @@ const order: Order = {
   deliveryAreaId: null,
   deliveryAreaNameSnapshot: null,
   deliveryAddressText: null,
+  shippingZoneId: null,
+  shippingZoneNameSnapshot: null,
+  shippingAddress: null,
+  shippingEtaMinDays: null,
+  shippingEtaMaxDays: null,
   subtotal: "200.00",
   vatRateSnapshot: "14",
   vatAmount: "30.80",
@@ -354,6 +359,37 @@ describe("buildReceipt — fees as their own receipt lines", () => {
       buildReceipt(input);
       expect.unreachable("buildReceipt should have thrown");
     } catch (err) {
+      expect((err as FeeLineConfigMissingError).fee).toBe("delivery");
+      expect((err as FeeLineConfigMissingError).amount).toBe("25.00");
+    }
+  });
+});
+
+describe("buildReceipt — a shipped order's fee is the delivery fee (S1)", () => {
+  // computeShippingFee's result is stored in orders.deliveryFee, so a shipped
+  // order needs exactly the delivery fee line configuration — no separate one.
+  const shippedOrder: Order = {
+    ...order,
+    fulfillmentType: "shipping",
+    shippingZoneId: "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a",
+    shippingZoneNameSnapshot: "Cairo & Giza",
+    shippingAddress: { governorate: "Giza", city: "Dokki", street: "12 Tahrir St" },
+    shippingEtaMinDays: 2,
+    shippingEtaMaxDays: 4,
+  };
+
+  it("emits the shipping fee on the delivery fee line, outside the taxable base", () => {
+    const doc = buildReceipt({ ...saleInput, order: shippedOrder });
+    expect(doc.lines[3]).toMatchObject({ itemCode: "10009000", internalCode: "DLV", quantity: 1, lineTotal: "25.00" });
+    expect(doc.lines[3].taxes).toEqual([]);
+  });
+
+  it("fails with the delivery FeeLineConfigMissingError when the delivery fee line is not configured", () => {
+    try {
+      buildReceipt({ ...saleInput, order: shippedOrder, feeLines: { serviceCharge: feeLines.serviceCharge } });
+      expect.unreachable("buildReceipt should have thrown");
+    } catch (err) {
+      expect(err).toBeInstanceOf(FeeLineConfigMissingError);
       expect((err as FeeLineConfigMissingError).fee).toBe("delivery");
       expect((err as FeeLineConfigMissingError).amount).toBe("25.00");
     }

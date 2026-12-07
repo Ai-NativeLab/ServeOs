@@ -19,6 +19,19 @@ function parseDimensions(raw: unknown): PlaceOrderLine["dimensions"] {
   return out.lengthMm === undefined && out.widthMm === undefined && out.thicknessMm === undefined ? undefined : out;
 }
 
+/** S1: the shipping address, field by field — strings only, nothing else copied. */
+function parseShippingAddress(raw: unknown): PlaceOrderInput["shippingAddress"] {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const a = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+  const out: NonNullable<PlaceOrderInput["shippingAddress"]> = {
+    governorate: str(a.governorate) ?? "", city: str(a.city) ?? "", street: str(a.street) ?? "",
+  };
+  if (str(a.building) !== undefined) out.building = str(a.building);
+  if (str(a.landmark) !== undefined) out.landmark = str(a.landmark);
+  return out;
+}
+
 export async function POST(req: NextRequest) {
   let body: Record<string, unknown>;
   try {
@@ -51,7 +64,7 @@ export async function POST(req: NextRequest) {
     customerId: customerSession?.customer.id,
     // The id returned by the just-completed prescription upload (#187 review).
     prescriptionId: isUuid(body.prescriptionId) ? body.prescriptionId : undefined,
-    fulfillmentType: body.fulfillmentType === "delivery" ? "delivery" : "pickup",
+    fulfillmentType: body.fulfillmentType === "delivery" || body.fulfillmentType === "shipping" ? body.fulfillmentType : "pickup",
     customerName: String(body.customerName ?? ""),
     customerPhone: String(body.customerPhone ?? ""),
     // Optional, and shaped-checked (not coerced) exactly like `notes` beside
@@ -65,6 +78,9 @@ export async function POST(req: NextRequest) {
     locale: body.locale === "ar" || body.locale === "en" ? body.locale : undefined,
     areaId: typeof body.areaId === "string" ? body.areaId : undefined,
     addressText: typeof body.addressText === "string" ? body.addressText : undefined,
+    // S1 shipping. A malformed zone id never reaches the uuid column.
+    shippingZoneId: isUuid(body.shippingZoneId) ? body.shippingZoneId : undefined,
+    shippingAddress: parseShippingAddress(body.shippingAddress),
     scheduledFor: typeof body.scheduledFor === "string" ? body.scheduledFor : undefined,
     // An allowlist against the order enum itself, so a method added there is
     // orderable here without a second list to forget (that is how `bank` came

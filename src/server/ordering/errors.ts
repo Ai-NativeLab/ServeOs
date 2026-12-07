@@ -157,3 +157,38 @@ export class TotalMismatchError extends Error {
     this.name = "TotalMismatchError";
   }
 }
+
+/** S1: the shopper's governorate is not one the chosen shipping zone covers. */
+export class AreaNotShippedError extends DomainError {
+  readonly code = "area_not_shipped";
+  constructor() { super("Governorate not covered by the shipping zone"); this.name = "AreaNotShippedError"; }
+  messageFor(locale: Locale): string {
+    return locale === "ar" ? "لا نشحن إلى هذه المحافظة حالياً" : "We don't ship to this governorate yet";
+  }
+}
+
+/** S1: a shipped order's address is missing a required part or is too long. */
+export class InvalidShippingAddressError extends DomainError {
+  readonly code = "invalid_shipping_address";
+  constructor(public readonly field: "governorate" | "city" | "street" | "building" | "landmark" | "address") {
+    super(`Invalid shipping address: ${field}`);
+    this.name = "InvalidShippingAddressError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "يرجى إدخال عنوان الشحن كاملاً: المحافظة والمدينة والشارع"
+      : "Please enter the full shipping address: governorate, city and street";
+  }
+}
+
+/** S1: a business without premises offers neither pickup nor branch delivery on its storefront. */
+export class FulfilmentNotOfferedError extends DomainError {
+  readonly code = "fulfilment_not_offered";
+  constructor(public readonly fulfillmentType: string) {
+    super(`Fulfilment not offered: ${fulfillmentType}`);
+    this.name = "FulfilmentNotOfferedError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar" ? "هذا المتجر يشحن الطلبات فقط — يرجى إدخال عنوان الشحن" : "This store only ships orders — please enter a shipping address";
+  }
+}

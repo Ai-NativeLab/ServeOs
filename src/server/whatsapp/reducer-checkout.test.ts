@@ -71,3 +71,30 @@ describe("checkout flow", () => {
     expect(out.nextState).toBe("idle");
   });
 });
+
+describe("checkout for a business without premises (online store)", () => {
+  it("does not ask pickup or delivery: checkout hands the basket to the storefront", () => {
+    const out = reduce(base({ premises: false }));
+    expect(out.effects).toContainEqual({ kind: "mintHandoff" });
+    expect(out.nextState).not.toBe("fulfillment");
+    const asked = out.outbound.some((m) => m.kind === "buttons" && m.buttons.some((b) => b.id.startsWith("ful:")));
+    expect(asked).toBe(false);
+    expect(out.outbound.some((m) => m.kind === "text" && /shipping address/i.test(m.body))).toBe(true);
+  });
+
+  it("never continues a pickup in chat, even from a fulfilment step left over from before", () => {
+    const out = reduce(base({ premises: false, state: "fulfillment", inbound: { kind: "interactive", replyId: "ful:5:pickup" } }));
+    expect(out.nextState).not.toBe("contact");
+    expect(out.effects).toContainEqual({ kind: "mintHandoff" });
+  });
+
+  it("never places an order from chat, even from a confirm step left over from before", () => {
+    const out = reduce(base({ premises: false, state: "confirm", customerName: "Ahmed", inbound: { kind: "interactive", replyId: "confirm:5:yes" } }));
+    expect(out.effects).not.toContainEqual({ kind: "placeOrder" });
+    expect(out.effects).toContainEqual({ kind: "mintHandoff" });
+  });
+
+  it("still asks pickup or delivery when the business has premises", () => {
+    expect(reduce(base({ premises: true })).nextState).toBe("fulfillment");
+  });
+});

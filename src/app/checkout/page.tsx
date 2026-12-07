@@ -3,7 +3,7 @@ import { currentCustomer } from "@/server/customers/require-customer";
 import { isTenantServable, getCheckoutPricing } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { listBranches } from "@/server/branches/service";
-import { getBranchOpenState, listSlots, localDateKey } from "@/server/branches/slots";
+import { getBranchOpenState, listSlots, localDateKey, storefrontHoursView } from "@/server/branches/slots";
 import { formatSlotLabel } from "@/lib/datetime";
 import { getI18n } from "@/lib/i18n/server";
 import { LanguageSwitch } from "../_components/storefront/LanguageSwitch";
@@ -14,6 +14,8 @@ import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
+import { listActiveShippingZones } from "@/server/shipping";
+import { checkoutFulfilmentOptions } from "./fulfilment-options";
 
 export default async function CheckoutPage({
   searchParams,
@@ -43,7 +45,7 @@ export default async function CheckoutPage({
   }
 
   const caps = getCapabilities(tenant.vertical as VerticalId);
-  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled] = await Promise.all([
+  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, zones] = await Promise.all([
     listBranches(tenant.id),
     getCheckoutPricing(tenant.id),
     // #174 last AC: a stored row that fails validation is warned about in
@@ -61,7 +63,10 @@ export default async function CheckoutPage({
     // The tax-receipt email field is an ETA feature: only a tenant that files
     // (EG AND activation `active`) asks for it. A non-EG tenant pays no query.
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
+    // S1: empty unless the vertical ships (the service gates on the capability).
+    caps.shipping ? listActiveShippingZones(tenant.id) : Promise.resolve([]),
   ]);
+  const fulfilmentOptions = checkoutFulfilmentOptions(caps, zones.length);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
     branches.length === 1 ? branches[0] : (branches.find((b) => b.id === branchParam) ?? null);
@@ -76,8 +81,19 @@ export default async function CheckoutPage({
     );
   }
 
+  // A store that only ships, with nowhere to ship yet: say so rather than
+  // render a form that can only be refused.
+  if (fulfilmentOptions.length === 0) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-background p-6">
+        <EmptyState title={t("checkout.notShippingTitle")} description={t("checkout.notShippingBody")} />
+      </main>
+    );
+  }
+
   const now = new Date();
-  const openState = getBranchOpenState(branch, tenant.timezone, now);
+  // S1: opening hours never close a store without premises (it only ships).
+  const openState = getBranchOpenState(storefrontHoursView(branch, caps.premises), tenant.timezone, now);
   const today = localDateKey(now, tenant.timezone);
   const slots: SlotOption[] = listSlots(branch, tenant.timezone, now).map((d) => ({
     iso: d.toISOString(),
@@ -99,7 +115,8 @@ export default async function CheckoutPage({
           <LanguageSwitch className="absolute end-0 top-0" />
           <h1 className="eyebrow text-muted-foreground">{t("checkout.title")}</h1>
           <p className="mt-1 font-display text-2xl font-extrabold text-ink">{tenant.name}</p>
-          <p className="text-sm text-muted-foreground">{branch.name}</p>
+          {/* A store without premises has one implicit branch named after it. */}
+          {caps.premises && <p className="text-sm text-muted-foreground">{branch.name}</p>}
         </header>
         <CheckoutForm
           slug={slug}
@@ -120,6 +137,13 @@ export default async function CheckoutPage({
           customer={me ? { id: me.id, name: me.name, email: me.email } : null}
           country={tenant.country}
           rxProductIds={rxProductIds}
+          fulfilmentOptions={fulfilmentOptions}
+          shippingZones={zones.map((z) => ({
+            id: z.id, nameEn: z.nameEn, nameAr: z.nameAr, areas: z.areas,
+            fee: Number(z.fee),
+            freeShippingThreshold: z.freeShippingThreshold === null ? null : Number(z.freeShippingThreshold),
+            etaMinDays: z.etaMinDays, etaMaxDays: z.etaMaxDays,
+          }))}
         />
       </div>
     </main>

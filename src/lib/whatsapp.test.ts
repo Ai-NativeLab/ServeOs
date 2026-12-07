@@ -75,3 +75,11 @@ describe("whatsappChatLink", () => {
     expect(link).toBe("https://wa.me/201234567890?text=hello%20world");
   });
 });
+
+describe("buildOrderWhatsappMessage — shipping (S1)", () => {
+  it("labels a shipped order as shipping, in either language", () => {
+    const order = { orderNumber: 7, fulfillmentType: "shipping" as const, items: [{ quantity: 1, nameEn: "Shirt", nameAr: "قميص" }], total: "450.00" };
+    expect(buildOrderWhatsappMessage(order).split("\n")[1]).toBe("Shipping");
+    expect(buildOrderWhatsappMessage(order, createI18n("ar")).split("\n")[1]).toBe("شحن");
+  });
+});
