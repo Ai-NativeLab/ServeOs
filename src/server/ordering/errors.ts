@@ -201,3 +201,59 @@ export class OrderAssigneeInvalidError extends DomainError {
       : "This order can't be assigned to that user — pick an active team member";
   }
 }
+
+/**
+ * G7: an order edit was refused by a rule, not by bad input. One class with a
+ * `reason` rather than seven classes: the UI shows the message and the edit
+ * screen uses the same reasons to explain up front what is locked.
+ * Spec: docs/moai/specs/2026-12-07-order-operations-design.md §8.
+ */
+export type OrderEditRefusal =
+  | "status_content"      // items / area / fulfilment type, but the order is past `pending`
+  | "status_details"      // address / note, but the order has left or is finished
+  | "pos_sale"            // a POS sale is corrected at the till, never edited here
+  | "payment_confirmed"   // payment taken — the total may not change
+  | "fiscal_issued"       // a live ETA document lists these lines
+  | "prescription"        // a pharmacist reviewed a script against this basket
+  | "empty";              // an edit may not remove the last item
+
+export class OrderNotEditableError extends DomainError {
+  readonly code = "order_not_editable";
+  constructor(public readonly reason: OrderEditRefusal) {
+    super(`Order cannot be edited: ${reason}`);
+    this.name = "OrderNotEditableError";
+  }
+  messageFor(locale: Locale): string {
+    const ar = locale === "ar";
+    switch (this.reason) {
+      case "status_content":
+        return ar
+          ? "يمكن تعديل الأصناف ومنطقة التوصيل وطريقة الاستلام قبل تأكيد الطلب فقط"
+          : "Items, delivery area and fulfilment type can only be changed before the order is confirmed";
+      case "status_details":
+        return ar
+          ? "لا يمكن تعديل العنوان أو الملاحظة بعد خروج الطلب أو إغلاقه"
+          : "The address and note can't be changed once the order has left or is closed";
+      case "pos_sale":
+        return ar
+          ? "مبيعات نقطة البيع لا تُعدَّل من هنا — استخدم الاسترجاع من الكاشير"
+          : "A POS sale can't be edited here — use a refund at the till";
+      case "payment_confirmed":
+        return ar
+          ? "تم تأكيد الدفع لهذا الطلب — لا يمكن إجراء تعديل يغيّر الإجمالي"
+          : "Payment is already confirmed for this order — it can't be edited in a way that changes the total";
+      case "fiscal_issued":
+        return ar
+          ? "صدر مستند ضريبي لهذا الطلب — لا يمكن تعديل الأصناف أو التوصيل"
+          : "A tax document has been issued for this order — its items and delivery can't be changed";
+      case "prescription":
+        return ar
+          ? "هذا الطلب مرتبط بوصفة طبية — لا يمكن تعديل أصنافه"
+          : "This order is tied to a prescription — its items can't be changed";
+      case "empty":
+        return ar
+          ? "لا يمكن حذف كل الأصناف — ألغِ الطلب بدلاً من ذلك"
+          : "An order can't be left with no items — cancel it instead";
+    }
+  }
+}

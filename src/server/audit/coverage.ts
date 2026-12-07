@@ -50,6 +50,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/ordering/service.ts",
   "src/server/ordering/notes.ts",
   "src/server/ordering/assignment.ts",
+  "src/server/ordering/edit.ts",
   "src/server/pos/record-sale.ts",
   "src/server/pos/refund.ts",
   "src/server/pos/cashier.ts",

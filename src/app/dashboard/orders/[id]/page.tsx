@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeft, Bike, Clock, ShoppingBag, StickyNote } from "lucide-react";
+import { ArrowLeft, Bike, Clock, Pencil, ShoppingBag, StickyNote } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
@@ -24,6 +24,9 @@ import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
 import { listOrderNotes } from "@/server/ordering/notes";
 import { listAssignableStaff } from "@/server/ordering/assignment";
+import { getOrderEditability, listOrderEdits } from "@/server/ordering/edit";
+import { describeOrderEdit } from "@/server/ordering/edit-summary";
+import { Button } from "@/components/ui/button";
 import { assignOrderAction } from "./actions";
 import { OrderNotes } from "./OrderNotes";
 
@@ -46,6 +49,22 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const timezone = tenant?.timezone ?? "Africa/Cairo";
   const notes = await listOrderNotes(tenantId, id);
   const staff = await listAssignableStaff(tenantId);
+  // G7: the Edit entry point is offered only to a role that may edit AND only
+  // while something on this order is still editable — the edit page and the
+  // service enforce both again.
+  const editability = await getOrderEditability(tenantId, id);
+  const canEdit = can(ctx.roleKeys, "orders:edit") && (editability.content.allowed || editability.details.allowed);
+  // History is status changes and content edits, one timeline.
+  const edits = await listOrderEdits(tenantId, id);
+  const history = [
+    ...order.events.map((e) => ({
+      key: e.id, at: e.createdAt,
+      lines: [`${e.fromStatus ? `${e.fromStatus} → ` : ""}${e.toStatus}${e.reason ? ` (${e.reason})` : ""}`],
+    })),
+    ...edits.map((e) => ({
+      key: e.id, at: e.createdAt, lines: [`Edited by ${e.editorName}`, ...describeOrderEdit(e.changes)],
+    })),
+  ].sort((a, b) => a.at.getTime() - b.at.getTime());
   // An assignee who has since been deactivated is no longer in `staff`, but the
   // order still says who had it — keep them visible as the current choice.
   const assigneeGone = order.assignedUserId !== null && !staff.some((s) => s.id === order.assignedUserId);
@@ -100,7 +119,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <PageHeader
         eyebrow="Order"
         title={`#${order.orderNumber}`}
-        action={<StatusBadge status={order.status} />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/dashboard/orders/${id}/edit`}><Pencil className="size-4" strokeWidth={1.5} /> Edit order</Link>
+              </Button>
+            )}
+            <StatusBadge status={order.status} />
+          </div>
+        }
       />
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">
@@ -297,11 +325,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       />
 
       <h2 className="eyebrow text-primary mb-2 mt-6">History</h2>
-      <ul className="text-sm text-muted-foreground space-y-1">
-        {order.events.map((e) => (
-          <li key={e.id} className="flex gap-2">
-            <span className="font-mono text-xs pt-0.5">{new Date(e.createdAt).toLocaleString()}</span>
-            <span>{e.fromStatus ? `${e.fromStatus} → ` : ""}{e.toStatus}{e.reason ? ` (${e.reason})` : ""}</span>
+      <ul className="text-sm text-muted-foreground space-y-1" aria-label="Order history">
+        {history.map((h) => (
+          <li key={h.key} className="flex gap-2">
+            <span className="font-mono text-xs pt-0.5 shrink-0">{new Date(h.at).toLocaleString()}</span>
+            <span>
+              {h.lines.map((line, i) => (
+                <span key={i} className={i === 0 ? "block" : "block text-xs"}>{line}</span>
+              ))}
+            </span>
           </li>
         ))}
       </ul>
