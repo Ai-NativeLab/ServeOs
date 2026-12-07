@@ -6,7 +6,6 @@ import { listCategories, listProducts } from "@/server/catalog/service";
 import { listBranches } from "@/server/branches/service";
 import { createPromotionAction, setPromotionStatusAction, deletePromotionAction } from "./actions";
 import { PromotionFields } from "./PromotionFields";
-import { tzOffsetMinutes } from "./form";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -24,7 +23,6 @@ export default async function PromotionsPage() {
     listProducts(ctx.tenantId),
     listBranches(ctx.tenantId),
   ]);
-  const offset = tzOffsetMinutes(ctx.tenant.timezone, new Date());
 
   return (
     <>
@@ -84,7 +82,7 @@ export default async function PromotionsPage() {
         <h2 className="eyebrow mb-3 text-primary">New promotion</h2>
         <ToastForm action={createPromotionAction} successMessage="Promotion created" className="grid gap-4">
           <PromotionFields
-            tzOffsetMinutes={offset}
+            timeZone={ctx.tenant.timezone}
             categories={categories.map((c) => ({ id: c.id, name: c.nameEn }))}
             products={products.map((c) => ({ id: c.id, name: c.nameEn }))}
             branches={branches.map((b) => ({ id: b.id, name: b.name }))}

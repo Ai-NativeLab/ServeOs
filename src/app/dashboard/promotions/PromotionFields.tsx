@@ -1,7 +1,7 @@
 import type { Promotion } from "@/server/promotions";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { toLocalInput } from "./form";
+import { toZonedInput } from "./form";
 
 type Option = { id: string; name: string };
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -15,20 +15,20 @@ const multiClass = "min-h-24 rounded-md border border-input bg-transparent px-2 
  * rules live in `normalizePromotionInput`, which answers in a toast.
  */
 export function PromotionFields({
-  promotion, products, categories, branches, tzOffsetMinutes,
+  promotion, products, categories, branches, timeZone,
 }: {
   promotion?: Promotion;
   products: Option[];
   categories: Option[];
   branches: Option[];
-  tzOffsetMinutes: number;
+  /** The store's IANA timezone: each date shows at its own offset (review #7). */
+  timeZone: string;
 }) {
   const p = promotion;
   const window = p?.schedule?.[0];
   const channels = p?.channels ?? ["web", "whatsapp", "pos"];
   return (
     <div className="grid gap-4">
-      <input type="hidden" name="tzOffsetMinutes" value={tzOffsetMinutes} />
       <div className="grid gap-4 md:grid-cols-2">
         <div className="grid gap-1.5">
           <Label htmlFor="nameEn">Name (EN)</Label>
@@ -118,11 +118,11 @@ export function PromotionFields({
       <div className="grid gap-4 md:grid-cols-2">
         <div className="grid gap-1.5">
           <Label htmlFor="startsAt">Starts (store time)</Label>
-          <Input id="startsAt" name="startsAt" type="datetime-local" defaultValue={toLocalInput(p?.startsAt ?? null, tzOffsetMinutes)} />
+          <Input id="startsAt" name="startsAt" type="datetime-local" defaultValue={toZonedInput(p?.startsAt ?? null, timeZone)} />
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="endsAt">Ends (store time)</Label>
-          <Input id="endsAt" name="endsAt" type="datetime-local" defaultValue={toLocalInput(p?.endsAt ?? null, tzOffsetMinutes)} />
+          <Input id="endsAt" name="endsAt" type="datetime-local" defaultValue={toZonedInput(p?.endsAt ?? null, timeZone)} />
         </div>
       </div>
       <fieldset className="grid gap-2">

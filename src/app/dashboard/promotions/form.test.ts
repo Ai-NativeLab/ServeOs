@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parsePromotionForm, toLocalInput, tzOffsetMinutes } from "./form";
+import { parsePromotionForm, toLocalInput, toZonedInput, tzOffsetMinutes } from "./form";
 
 const fd = (entries: [string, string][]) => {
   const f = new FormData();
@@ -47,5 +47,27 @@ describe("timezone helpers", () => {
     const off = tzOffsetMinutes("Africa/Cairo", at);
     expect(off).toBe(120);
     expect(toLocalInput(at, off)).toBe("2026-12-10T09:00");
+  });
+});
+
+describe("store time across Egypt's daylight-saving change (review #7)", () => {
+  // Cairo is UTC+2 in winter and UTC+3 in summer (last Friday of April to
+  // last Thursday of October). The form is filled in December; the offer
+  // starts in July. The offset that applies is July's, not today's.
+  it("reads a summer date entered in winter at the summer offset", () => {
+    const input = parsePromotionForm(fd([
+      ["nameEn", "Summer"], ["type", "percentage"], ["value", "10"],
+      ["startsAt", "2027-07-01T09:00"], ["endsAt", "2026-12-20T09:00"],
+      // A stale hidden offset from the page is ignored when the zone is known.
+      ["tzOffsetMinutes", "120"],
+    ]), "Africa/Cairo");
+    expect(input.startsAt?.toISOString()).toBe("2027-07-01T06:00:00.000Z");
+    expect(input.endsAt?.toISOString()).toBe("2026-12-20T07:00:00.000Z");
+  });
+
+  it("shows a stored summer instant at its own wall-clock time", () => {
+    expect(toZonedInput(new Date("2027-07-01T06:00:00Z"), "Africa/Cairo")).toBe("2027-07-01T09:00");
+    expect(toZonedInput(new Date("2026-12-20T07:00:00Z"), "Africa/Cairo")).toBe("2026-12-20T09:00");
+    expect(toZonedInput(null, "Africa/Cairo")).toBe("");
   });
 });

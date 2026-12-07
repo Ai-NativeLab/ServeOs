@@ -5,7 +5,6 @@ import { listCategories, listProducts } from "@/server/catalog/service";
 import { listBranches } from "@/server/branches/service";
 import { updatePromotionAction } from "../actions";
 import { PromotionFields } from "../PromotionFields";
-import { tzOffsetMinutes } from "../form";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
@@ -28,7 +27,7 @@ export default async function EditPromotionPage({ params }: { params: Promise<{ 
         <ToastForm action={updatePromotionAction.bind(null, promotion.id)} successMessage="Promotion saved" className="grid gap-4">
           <PromotionFields
             promotion={promotion}
-            tzOffsetMinutes={tzOffsetMinutes(ctx.tenant.timezone, new Date())}
+            timeZone={ctx.tenant.timezone}
             categories={categories.map((c) => ({ id: c.id, name: c.nameEn }))}
             products={products.map((c) => ({ id: c.id, name: c.nameEn }))}
             branches={branches.map((b) => ({ id: b.id, name: b.name }))}

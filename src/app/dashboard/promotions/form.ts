@@ -6,11 +6,14 @@ import { PROMOTION_CHANNELS, PROMOTION_TYPES, type PromotionChannel, type Promot
  * windows, coupon-only per-customer limits, ids belonging to the tenant) is
  * the service's, so a hand-crafted POST is held to the same checks.
  *
- * Dates arrive as `datetime-local` values with the tenant's UTC offset in a
- * hidden field (minutes east of UTC), so "starts 09:00" means 09:00 at the
- * store, not on the server.
+ * Dates arrive as `datetime-local` values meaning the store's wall clock, so
+ * "starts 09:00" is 09:00 at the store, not on the server. With the store's
+ * `timeZone` (what the actions pass) each date is converted at ITS OWN offset
+ * from the timezone database — a July date entered in December gets Cairo's
+ * summer offset (review #7). Without one, the page's hidden
+ * `tzOffsetMinutes` is the fallback.
  */
-export function parsePromotionForm(form: FormData): PromotionInput {
+export function parsePromotionForm(form: FormData, timeZone?: string): PromotionInput {
   const str = (k: string) => {
     const v = form.get(k);
     return typeof v === "string" ? v.trim() : "";
@@ -21,6 +24,7 @@ export function parsePromotionForm(form: FormData): PromotionInput {
   const localDate = (k: string): Date | null => {
     const v = str(k);
     if (!v) return null;
+    if (timeZone) return zonedWallTimeToInstant(v, timeZone);
     const asUtc = new Date(`${v}:00Z`);
     return Number.isNaN(asUtc.getTime()) ? new Date(NaN) : new Date(asUtc.getTime() - offsetMinutes * 60_000);
   };
@@ -71,4 +75,24 @@ export function tzOffsetMinutes(timeZone: string, at: Date): number {
   const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? "0");
   const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"));
   return Math.round((asUtc - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
+}
+
+/**
+ * A `datetime-local` value ("2027-07-01T09:00") read as wall-clock time in
+ * `timeZone`, as an instant. The offset is the zone's offset AT that moment
+ * (looked up twice, so a date on the far side of a daylight-saving change
+ * gets its own offset, not today's). Invalid input gives an invalid Date.
+ */
+export function zonedWallTimeToInstant(value: string, timeZone: string): Date {
+  const wall = new Date(`${value}:00Z`).getTime();
+  if (Number.isNaN(wall)) return new Date(NaN);
+  const first = wall - tzOffsetMinutes(timeZone, new Date(wall)) * 60_000;
+  return new Date(wall - tzOffsetMinutes(timeZone, new Date(first)) * 60_000);
+}
+
+/** A stored instant as the `datetime-local` value the store's clock showed
+ *  AT THAT INSTANT — its own offset, across daylight-saving changes. */
+export function toZonedInput(at: Date | null, timeZone: string): string {
+  if (!at) return "";
+  return toLocalInput(at, tzOffsetMinutes(timeZone, at));
 }

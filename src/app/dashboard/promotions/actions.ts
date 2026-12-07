@@ -9,7 +9,7 @@ import { parsePromotionForm } from "./form";
 export async function createPromotionAction(formData: FormData) {
   const ctx = await requirePromotionsPermission();
   try {
-    await createPromotion(ctx.tenantId, parsePromotionForm(formData), await actionAudit(ctx));
+    await createPromotion(ctx.tenantId, parsePromotionForm(formData, ctx.tenant.timezone), await actionAudit(ctx));
   } catch (e) {
     return domainErrorValue(e);
   }
@@ -19,7 +19,7 @@ export async function createPromotionAction(formData: FormData) {
 export async function updatePromotionAction(id: string, formData: FormData) {
   const ctx = await requirePromotionsPermission();
   try {
-    await updatePromotion(ctx.tenantId, id, parsePromotionForm(formData), await actionAudit(ctx));
+    await updatePromotion(ctx.tenantId, id, parsePromotionForm(formData, ctx.tenant.timezone), await actionAudit(ctx));
   } catch (e) {
     return domainErrorValue(e);
   }
