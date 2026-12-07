@@ -26,7 +26,12 @@ import { drainEtaSubmissions, MAX_ATTEMPTS } from "./worker";
 import { etaSecretKeyPrefix } from "./config";
 import { SUBMISSION_WINDOW_MS } from "./constants";
 import { getSubmissionById, listSubmissions } from "./read-model";
-import { finalizeSubmissionRow, reconcileMissingReceipts } from "./finalize";
+import { enqueueAndFinalizeReceipt, finalizeSubmissionRow, reconcileMissingReceipts } from "./finalize";
+import { customers } from "@/server/customers/schema";
+import { ROLE_PERMISSIONS } from "@/server/rbac/permissions";
+import { DEFAULT_LOYALTY_RULES } from "@/lib/loyalty";
+import { updateLoyaltyProgram } from "@/server/loyalty/program";
+import { adjustLoyaltyBalance } from "@/server/loyalty/service";
 import { enqueueCorrectedResubmission } from "./enqueue";
 import { BuyerIdRequiredError } from "./errors";
 import { TestCertSigner } from "./test-support/test-cert-signer";
@@ -1026,6 +1031,42 @@ describe("drainEtaSubmissions — online orders", () => {
 
     const [chain] = await chainFor(s.tenantId);
     expect(chain.deviceId).toBe(s.ctx.deviceId);
+  });
+
+  // Loyalty (G13 review #8): a web order has no order_payments rows, so its
+  // store-credit / points tenders are read from the loyalty ledger.
+  it.each([
+    { label: "mostly store credit → GC", credit: 80, points: 0, code: "GC" },
+    { label: "mostly points → P", credit: 0, points: 680, code: "P" },
+    { label: "mostly paid by its own method → C", credit: 10, points: 0, code: "C" },
+  ])("an online order paid with a balance: $label on the receipt", async ({ credit, points, code }) => {
+    const s = await seedPosContext("owner");
+    await seedTaxCode(s.tenantId, s.productId);
+    await seedFiscalConfig(s.tenantId, { onlineDeviceId: s.ctx.deviceId });
+    await seedDeviceCredential(s.tenantId, s.ctx.deviceId, "POS-ONLINE");
+    const actor = { tenantId: s.tenantId, actorUserId: s.ctx.cashierUserId, permissions: ROLE_PERMISSIONS.owner };
+    await updateLoyaltyProgram(actor, { ...DEFAULT_LOYALTY_RULES, creditEnabled: true, pointsEnabled: true, maxRedeemPercent: 60 });
+    const [customer] = await withTenant(s.tenantId, (tx) => tx.insert(customers).values({
+      tenantId: s.tenantId, name: "Mona", email: "mona-eta@x.com", phone: "01012345678", passwordHash: "x", phoneVerifiedAt: new Date(),
+    }).returning());
+    if (credit > 0) await adjustLoyaltyBalance(actor, { phone: "01012345678", currency: "credit", amount: credit, reason: "x" });
+    if (points > 0) await adjustLoyaltyBalance(actor, { phone: "01012345678", currency: "points", amount: points, reason: "x" });
+    const placed = await placeOrder(s.tenantId, {
+      branchId: s.branchId, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "01012345678", customerId: customer.id,
+      channel: "web", lines: [{ productId: s.productId, quantity: 1, selectedOptionIds: [] }],
+      loyalty: { useCredit: credit > 0, usePoints: points > 0 },
+    });
+    await withTenant(s.tenantId, (tx) => tx.update(orders).set({ paymentStatus: "paid" }).where(eq(orders.id, placed.orderId)));
+
+    await enqueueAndFinalizeReceipt({ tenantId: s.tenantId }, placed.orderId);
+
+    const [row] = await rowsFor(s.tenantId);
+    expect(row.orderId).toBe(placed.orderId);
+    expect(row.etaUuid).toMatch(/^[0-9a-f]{64}$/);
+    expect((row.requestJson as Record<string, unknown>).paymentMethod).toBe(code);
+    // A tender, never a discount: the declared total is the order's.
+    const [order] = await withTenant(s.tenantId, (tx) => tx.select().from(orders).where(eq(orders.id, placed.orderId)));
+    expect(Number((row.requestJson as Record<string, unknown>).totalAmount)).toBe(Number(order.total));
   });
 
   it("fails permanently when no online device is nominated", async () => {

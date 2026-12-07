@@ -143,12 +143,24 @@ export type FeeLineConfig = {
   internalCode: string;
 };
 
+/** A balance a web order was paid with (G13): store credit or points, money as a numeric string. */
+export type LoyaltyTender = { method: "store_credit" | "points"; amount: string };
+
 export type FiscalSaleInput = {
   order: Order;
   items: OrderItem[];
   taxCodes: ProductTaxCode[];
   /** The sale's tenders, for the `paymentMethod` code. */
   payments: OrderPayment[];
+  /**
+   * A WEB order's store-credit and points tenders (G13), read from the loyalty
+   * ledger — web orders have no `order_payments` rows, so without these the
+   * code could only ever be the order's own method. Absent (or empty) for
+   * every order that used no balance, which keeps its document unchanged.
+   * They are TENDERS, never discounts: no amount on the document moves
+   * (loyalty spec §5).
+   */
+  loyaltyTenders?: LoyaltyTender[];
   /**
    * Fiscal classification for the fee lines. Required only for the fees the
    * order actually carries — a non-zero fee with no config here is a

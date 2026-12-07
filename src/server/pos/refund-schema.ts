@@ -5,7 +5,7 @@ import { users } from "@/server/auth/schema";
 import { orders, orderItems } from "@/server/ordering/schema";
 
 export const refundKindEnum = pgEnum("refund_kind", ["full", "partial"]);
-export const refundMethodEnum = pgEnum("refund_method", ["cash", "card", "store_credit", "other"]);
+export const refundMethodEnum = pgEnum("refund_method", ["cash", "card", "store_credit", "other", "points"]);
 
 /**
  * The header of one return against one completed order. An order may accrue many

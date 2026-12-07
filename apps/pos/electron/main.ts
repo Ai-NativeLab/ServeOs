@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import path from "node:path";
-import { PosMain, type RecordSaleInput, type CashMovementInput } from "./pos-main";
+import { PosMain, type RecordSaleInput, type CashMovementInput, type LoyaltyClaimRequest } from "./pos-main";
 import { initAutoUpdate } from "./updater";
 
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
@@ -57,6 +57,10 @@ app.whenReady().then(() => {
     posMain!.authorize(email, password, permission));
   ipcMain.handle("pos:recordSale", (_e, input: RecordSaleInput) => posMain!.recordSale(input));
   ipcMain.handle("pos:applyCoupon", (_e, code: string) => posMain!.applyCoupon(code));
+  ipcMain.handle("pos:loyaltyLookup", (_e, phone: string) => posMain!.loyaltyLookup(phone));
+  ipcMain.handle("pos:loyaltyClaim", (_e, req: LoyaltyClaimRequest) => posMain!.loyaltyClaim(req));
+  ipcMain.handle("pos:loyaltyVerify", (_e, claimId: string, code: string) => posMain!.loyaltyVerify(claimId, code));
+  ipcMain.handle("pos:loyaltyRelease", (_e, claimId: string) => posMain!.loyaltyRelease(claimId));
   ipcMain.handle("pos:holdTicket", (_e, label: string, draft: unknown) => posMain!.holdTicket(label, draft));
   ipcMain.handle("pos:listHeldTickets", () => posMain!.listHeldTickets());
   ipcMain.handle("pos:discardTicket", (_e, id: string) => posMain!.discardTicket(id));

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { toastMessageFor } from "@/lib/errors-client";
 import { Button } from "@/components/ui/button";
 import { issueRefundAction } from "./refund-actions";
+import { fullRefundTenders, refundTenderSplit, type RefundBasis } from "@/lib/loyalty";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -16,18 +17,28 @@ const newRefundId = () =>
 
 type FormItem = { id: string; nameEn: string; quantity: number; lineTotal: string };
 type RefundLine = { orderItemId: string; quantity: number; amount: number; restock: boolean };
-type RefundTender = { method: "cash" | "card" | "store_credit" | "other"; amount: number; reference?: string };
+type RefundTender = { method: "cash" | "card" | "store_credit" | "other" | "points"; amount: number; reference?: string };
 
 const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export function RefundForm({
-  orderId, items, priorLineQtys, netPaidRemaining,
+  orderId, items, priorLineQtys, netPaidRemaining, saleHasPhone = true, tenders = [], priorRefundPayments = [], loyaltyBasis = null,
 }: {
   orderId: string;
   items: FormItem[];
   priorLineQtys: { orderItemId: string; quantity: number }[];
   netPaidRemaining: number;
+  /** False for a walk-in till sale: a refund to store credit then needs the
+   *  customer's phone, which is whose balance the credit lands in. */
+  saleHasPhone?: boolean;
+  /** The sale's tenders and earlier refunds' payments (G13): a sale paid partly
+   *  with store credit or points starts its refund by giving that share back. */
+  tenders?: { method: string; amount: string }[];
+  priorRefundPayments?: { method: string; amount: string }[];
+  /** What the sale spent from a balance (review #10): a partial refund's
+   *  payments follow its lines with exactly the split the server requires. */
+  loyaltyBasis?: RefundBasis | null;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -42,9 +53,13 @@ export function RefundForm({
       })
       .map((it) => ({ orderItemId: it.id, quantity: 1, amount: Number(it.lineTotal), restock: false })),
   );
-  const [payments, setPayments] = useState<RefundTender[]>(() => [{ method: "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
+  const [payments, setPayments] = useState<RefundTender[]>(() =>
+    tenders.some((t) => t.method === "store_credit" || t.method === "points")
+      ? fullRefundTenders(tenders, priorRefundPayments)
+      : [{ method: "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
+  const [creditPhone, setCreditPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
   // One idempotency key per composer session: a submit retry (network blip) is a
   // replay, so the server returns the already-committed refund instead of
@@ -52,6 +67,22 @@ export function RefundForm({
   const [clientRefundId] = useState(newRefundId);
 
   const lineTotal = round2(lines.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
+  const refundedBeforeMinor = priorRefundPayments.reduce((s, p) => s + Math.round(Number(p.amount) * 100), 0);
+
+  /** A partial refund of a sale paid with a balance: the payments follow the lines, split as the server requires. */
+  function applyLines(next: RefundLine[], k: "full" | "partial" = kind) {
+    setLines(next);
+    if (k !== "partial" || !loyaltyBasis) return;
+    const total = round2(next.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
+    setPayments(refundTenderSplit(loyaltyBasis, refundedBeforeMinor, total));
+  }
+
+  function chooseKind(k: "full" | "partial") {
+    setKind(k);
+    if (!loyaltyBasis) return;
+    if (k === "partial") applyLines(lines, k);
+    else setPayments(fullRefundTenders(tenders, priorRefundPayments));
+  }
   const payTotal = round2(payments.filter((p) => p.amount > 0).reduce((s, p) => s + p.amount, 0));
 
   function submit() {
@@ -71,7 +102,7 @@ export function RefundForm({
 
     startTransition(async () => {
       try {
-        await issueRefundAction({
+        const result = await issueRefundAction({
           orderId,
           kind,
           lines: lineEntries,
@@ -79,7 +110,9 @@ export function RefundForm({
           reasonCode,
           reasonText: reasonText.trim() || undefined,
           clientRefundId,
+          ...(creditPhone.trim() ? { creditPhone: creditPhone.trim() } : {}),
         });
+        if (result && "error" in result) { setError(result.error); return; }
         toast.success("Refund issued");
         router.refresh();
       } catch (err) {
@@ -96,7 +129,7 @@ export function RefundForm({
         {(["full", "partial"] as const).map((k) => (
           <button
             key={k}
-            onClick={() => setKind(k)}
+            onClick={() => chooseKind(k)}
             className={`flex-1 rounded-lg border px-3 py-1.5 text-sm font-medium capitalize ${kind === k ? "border-primary bg-accent text-ink" : "border-border text-muted-foreground"}`}
           >
             {k}
@@ -119,14 +152,14 @@ export function RefundForm({
                   type="number" min={1} max={max} value={l.quantity}
                   onChange={(e) => {
                     const q = Math.max(1, Math.min(max, Number(e.target.value) || 1));
-                    setLines(lines.map((x, j) => (j === i ? { ...x, quantity: q } : x)));
+                    applyLines(lines.map((x, j) => (j === i ? { ...x, quantity: q } : x)));
                   }}
                   className={`${inputCls} w-16 text-right`}
                   aria-label={`Quantity for ${item?.nameEn ?? "item"}`}
                 />
                 <input
                   type="number" min={0} step="0.01" value={l.amount}
-                  onChange={(e) => setLines(lines.map((x, j) => (j === i ? { ...x, amount: Number(e.target.value) || 0 } : x)))}
+                  onChange={(e) => applyLines(lines.map((x, j) => (j === i ? { ...x, amount: Number(e.target.value) || 0 } : x)))}
                   className={`${inputCls} w-24 text-right`}
                   aria-label={`Refund amount for ${item?.nameEn ?? "item"}`}
                 />
@@ -155,6 +188,7 @@ export function RefundForm({
               <option value="cash">Cash</option>
               <option value="card">Card</option>
               <option value="store_credit">Store credit</option>
+              <option value="points">Points (sale paid with points)</option>
               <option value="other">Other</option>
             </select>
             <input
@@ -176,6 +210,19 @@ export function RefundForm({
           + Add payment
         </button>
       </div>
+
+      {!saleHasPhone && payments.some((p) => p.method === "store_credit" && p.amount > 0) && (
+        <label className="mt-3 flex flex-col gap-1 text-sm">
+          <span className="text-xs text-muted-foreground">Customer phone — the store credit goes to this number&apos;s balance</span>
+          <input
+            type="tel" inputMode="tel" value={creditPhone}
+            onChange={(e) => setCreditPhone(e.target.value)}
+            placeholder="01xxxxxxxxx"
+            className={inputCls}
+            aria-label="Customer phone for store credit"
+          />
+        </label>
+      )}
 
       <div className="mt-3 flex flex-col gap-1.5 text-sm">
         <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value as (typeof REASON_CODES)[number])} className={inputCls}>

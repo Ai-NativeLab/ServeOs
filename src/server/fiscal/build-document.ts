@@ -5,6 +5,7 @@ import type {
   FiscalSaleInput,
   FiscalRefundInput,
   FeeLineConfig,
+  LoyaltyTender,
 } from "./provider";
 import type { ProductTaxCode } from "./schema";
 import type { Order, OrderItem } from "@/server/ordering/schema";
@@ -372,6 +373,11 @@ function tenderCode(method: OrderPayment["method"]): string {
     // Table row "V | Visa" — the only card row in ETA's table, so every card
     // scheme reports as V. Worth revisiting if ETA publishes a generic code.
     case "card": return "V";
+    // Table row "GC | Gift Card" — stored value the customer holds with the
+    // seller, which is what store credit is (loyalty spec §5).
+    case "store_credit": return "GC";
+    // Table row "P | Points".
+    case "points": return "P";
     // Table row "O | Others".
     default: return "O";
   }
@@ -386,12 +392,20 @@ function tenderCode(method: OrderPayment["method"]): string {
  * fall back to `orders.paymentMethod`, whose instapay/wallet values have no
  * counterpart in ETA's table and therefore report as "O | Others".
  */
-export function paymentMethodCode(order: Order, payments: OrderPayment[]): string {
+export function paymentMethodCode(order: Order, payments: OrderPayment[], loyaltyTenders: LoyaltyTender[] = []): string {
   if (payments.length > 0) {
     const largest = payments.reduce((best, payment) => (compareDecimal(payment.amount, best.amount) > 0 ? payment : best));
     return tenderCode(largest.method);
   }
-  return order.paymentMethod === "cash" ? "C" : "O";
+  const own = order.paymentMethod === "cash" ? "C" : "O";
+  // A web order paid partly with store credit or points (G13): the same
+  // largest-tender rule, with what is left of the total paid by the order's
+  // own method recorded first (so it wins a tie).
+  const used = loyaltyTenders.filter((t) => compareDecimal(t.amount, "0") > 0);
+  if (used.length === 0) return own;
+  const remainder = subtractDecimal("web remainder tender", order.total, sumDecimal("loyalty tenders", used.map((t) => t.amount)));
+  const candidates = [{ code: own, amount: remainder }, ...used.map((t) => ({ code: tenderCode(t.method), amount: t.amount }))];
+  return candidates.reduce((best, c) => (compareDecimal(c.amount, best.amount) > 0 ? c : best)).code;
 }
 
 /**
@@ -431,7 +445,7 @@ export function buildReceipt(input: FiscalSaleInput): FiscalDocument {
     // throws if the parts stop summing to it. See `aggregateTaxTotals`.
     taxTotals: aggregateTaxTotals(lines),
     total: order.total,
-    paymentMethodCode: paymentMethodCode(order, input.payments),
+    paymentMethodCode: paymentMethodCode(order, input.payments, input.loyaltyTenders),
     currency: CURRENCY,
     issuedAt: toEtaUtc(order.placedAt),
   };

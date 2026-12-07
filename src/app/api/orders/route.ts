@@ -96,6 +96,17 @@ export async function POST(req: NextRequest) {
     expectedPromotionIds: Array.isArray(body.expectedPromotionIds)
       ? (body.expectedPromotionIds as unknown[]).filter((v): v is string => typeof v === "string").slice(0, 50)
       : undefined,
+    // Loyalty (G13): "use my credit / points" and the amounts the page showed —
+    // compared under the wallet lock at placement, never trusted. Only a
+    // signed-in customer with a verified phone can spend (checked there).
+    ...(body.useCredit === true || body.usePoints === true ? {
+      loyalty: {
+        useCredit: body.useCredit === true,
+        usePoints: body.usePoints === true,
+        expectedCredit: typeof body.expectedCredit === "number" && Number.isFinite(body.expectedCredit) ? body.expectedCredit : undefined,
+        expectedPoints: typeof body.expectedPoints === "number" && Number.isFinite(body.expectedPoints) ? body.expectedPoints : undefined,
+      },
+    } : {}),
     // Storefront placement — the actor stays a `customer`; capture the request
     // fingerprint (IP/UA) for the audit trail.
     audit: { fingerprint: webFingerprint(req) },

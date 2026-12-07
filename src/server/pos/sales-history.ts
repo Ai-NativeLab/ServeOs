@@ -1,4 +1,6 @@
 import { and, desc, eq, gte, inArray, lte, notInArray, sql } from "drizzle-orm";
+import { orderLoyaltyTx } from "@/server/loyalty/ledger";
+import { toMinor, type RefundBasis } from "@/lib/loyalty";
 import { withTenant } from "@/db/with-tenant";
 import { money } from "@/server/ordering/service";
 import { OrderNotFoundError } from "@/server/ordering/errors";
@@ -66,6 +68,13 @@ export type SaleDetail = Order & {
   tenders: OrderPayment[];
   adjustments: PosAdjustmentEvent[];
   refunds: RefundWithDetails[];
+  /**
+   * What the sale spent from a balance and has been given back (G13 review
+   * #10) — the refund forms prefill a partial refund's split from it with
+   * `refundTenderSplit`, the server's own arithmetic. Present only for a sale
+   * that touched a wallet, so every other sale's shape is unchanged.
+   */
+  loyalty?: RefundBasis;
 };
 
 /** One order fully loaded: its line items, its tenders, its adjustment events,
@@ -87,7 +96,16 @@ export async function getSale(tenantId: string, orderId: string): Promise<SaleDe
       refundsOut.push({ ...r, lines, payments });
     }
 
-    return { ...order, items, tenders, adjustments, refunds: refundsOut };
+    const spent = await orderLoyaltyTx(tx, orderId);
+    const loyalty: RefundBasis | null = spent.walletId && (spent.creditSpentMinor > 0 || spent.pointsSpent > 0)
+      ? {
+        totalMinor: toMinor(order.total),
+        creditSpentMinor: spent.creditSpentMinor, pointsSpent: spent.pointsSpent, pointsValueSpentMinor: spent.pointsValueSpentMinor,
+        creditReturnedMinor: spent.creditReturnedMinor, pointsReturned: spent.pointsReturned, pointsValueReturnedMinor: spent.pointsValueReturnedMinor,
+      }
+      : null;
+
+    return { ...order, items, tenders, adjustments, refunds: refundsOut, ...(loyalty ? { loyalty } : {}) };
   });
 }
 

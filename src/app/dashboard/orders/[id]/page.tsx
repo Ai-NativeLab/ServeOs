@@ -6,8 +6,10 @@ import { getOrderPromotions } from "@/server/promotions";
 import { getSale } from "@/server/pos/sales-history";
 import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
-import { transitionOrderAction, markPaidAction } from "./actions";
+import { transitionOrderAction, markPaidAction, returnOrderLoyaltyAction } from "./actions";
 import { RefundForm } from "./RefundForm";
+import { walletKey } from "@/server/loyalty/ledger";
+import { getOrderLoyalty, previewWebOrderReturn } from "@/server/loyalty/service";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
 import { can } from "@/server/rbac/authorize";
 import { recordCustomerPiiView } from "@/server/audit/read-events";
@@ -42,6 +44,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // PII — log that it was viewed (the storefront's own-order view does not qualify).
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
+  // G13: what this order paid in store credit and points — tenders, so the
+  // figures above are unchanged; a web order's amount to collect is the rest.
+  const loyalty = await getOrderLoyalty(tenantId, id);
+  const loyaltyPaid = (loyalty.creditSpentMinor + loyalty.pointsValueSpentMinor) / 100;
+  // Review #4: web orders have no refund path, so a cancelled/returned one
+  // that used a balance offers to give it back (loyalty:manage).
+  const loyaltyReturn = can(ctx.roleKeys, "loyalty:manage") ? await previewWebOrderReturn(tenantId, id) : null;
   const tenant = await getTenantById(tenantId);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
@@ -186,6 +195,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span className="font-medium">Total</span>
                 <span className="font-display text-xl font-bold">{Number(order.total).toFixed(2)}</span>
               </div>
+              {loyaltyPaid > 0 && (
+                <div data-testid="order-loyalty" className="space-y-0.5 pt-1">
+                  {loyalty.pointsSpent > 0 && (
+                    <div className="flex justify-between"><span>Paid with points ({loyalty.pointsSpent})</span><span className="font-mono">−{(loyalty.pointsValueSpentMinor / 100).toFixed(2)}</span></div>
+                  )}
+                  {loyalty.creditSpentMinor > 0 && (
+                    <div className="flex justify-between"><span>Paid with store credit</span><span className="font-mono">−{(loyalty.creditSpentMinor / 100).toFixed(2)}</span></div>
+                  )}
+                  {sale.tenders.length === 0 && (
+                    <div className="flex justify-between font-medium text-ink"><span>To collect</span><span className="font-mono">{Math.max(0, Number(order.total) - loyaltyPaid).toFixed(2)}</span></div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </Card>
@@ -283,12 +305,35 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         )}
       </div>
 
+      {loyaltyReturn && (
+        <Card className="mt-4 p-4" data-testid="order-loyalty-return">
+          <h2 className="font-display text-base font-semibold text-ink">Return credit and points to the customer</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            This order was paid partly with {loyaltyReturn.credit > 0 ? `${loyaltyReturn.credit.toFixed(2)} store credit` : ""}
+            {loyaltyReturn.credit > 0 && loyaltyReturn.points > 0 ? " and " : ""}
+            {loyaltyReturn.points > 0 ? `${loyaltyReturn.points} points (${loyaltyReturn.pointsValue.toFixed(2)})` : ""}.
+            Web orders cannot be refunded here, so give the balance back when the order is cancelled or the goods are returned
+            {loyaltyReturn.pointsToReverse > 0 ? `; the ${loyaltyReturn.pointsToReverse} points it earned are taken back` : ""}.
+            Any money the customer paid is refunded outside ServeOS.
+          </p>
+          <ToastForm action={returnOrderLoyaltyAction.bind(null, id)} successMessage="Credit and points returned" className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input name="reason" required placeholder="Reason (recorded in the audit log)" aria-label="Reason"
+              className="flex-1 rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink" />
+            <SubmitButton variant="outline">Return to the customer</SubmitButton>
+          </ToastForm>
+        </Card>
+      )}
+
       {canRefund && netPaidRemaining > 0.001 && order.status !== "cancelled" && order.status !== "rejected" && (
         <RefundForm
           orderId={id}
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
+          saleHasPhone={walletKey(order.customerPhone) !== null}
+          tenders={sale.tenders.map((t) => ({ method: t.method, amount: String(t.amount) }))}
+          priorRefundPayments={sale.refunds.flatMap((r) => r.payments.map((p) => ({ method: p.method, amount: String(p.amount) })))}
+          loyaltyBasis={sale.loyalty ?? null}
         />
       )}
 

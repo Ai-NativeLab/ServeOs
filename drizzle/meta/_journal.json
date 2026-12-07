@@ -442,6 +442,27 @@
       "when": 1796658175266,
       "tag": "0062_natural_warpath",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796674231240,
+      "tag": "0063_magenta_shadow_king",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796679129172,
+      "tag": "0064_loyalty_append_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796679327081,
+      "tag": "0065_loyalty_till_spend_check",
+      "breakpoints": true
     }
   ]
 }

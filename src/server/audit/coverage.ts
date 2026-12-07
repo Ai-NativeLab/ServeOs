@@ -75,6 +75,13 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/pos/shifts.ts",
   "src/server/pos/cash-movements.ts",
   "src/server/pos/sync-ingest.ts",
+  // Loyalty and store credit (G13, #251). Every public writer emits on the
+  // caller's (or its own) transaction; `ledger.ts` holds the primitives they
+  // share — its one exported writer, `settleExpiry`, emits `loyalty.expired`.
+  "src/server/loyalty/program.ts",
+  "src/server/loyalty/ledger.ts",
+  "src/server/loyalty/service.ts",
+  "src/server/loyalty/claims.ts",
   "src/server/fiscal/enqueue.ts",
   "src/server/fiscal/finalize.ts",
   // Contributes no symbols today: drainEtaSubmissions is its only export and it
@@ -287,6 +294,8 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // itself (registered / link sent / code sent / login failed). Emitting a
   // second event per row would double the trail for no new fact.
   "rate-limits.recordRateEvent": "limit counter written on the caller's transaction, beside that caller's own audit event",
+  "ledger.lockWallet": "creates an empty wallet row (no balance) on the caller's transaction; the caller's loyalty.* event for the entry it then appends is the record",
+  "ledger.appendEntries": "the ledger primitive; every caller (redeem, return, refund settlement, adjustment, earn, claim redemption) emits its loyalty.* event on the same transaction",
   "tokens.issueCustomerToken": "customer.password_reset_requested / customer.email_verification_sent emitted by the issuing caller on the same transaction",
   "tokens.consumeCustomerToken": "customer.password_reset / customer.email_verified emitted by the consuming caller on the same transaction",
   "tokens.retireCustomerTokens": "bookkeeping beside an issue or a reset, both of which emit on the same transaction",

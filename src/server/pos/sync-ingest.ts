@@ -294,7 +294,22 @@ type SaleRecordedPayload = {
    *  #1). Absent when the till was offline. Not a UUID ⇒ ignored, never a
    *  refusal: the sale then replays as an offline one (accepted, audited). */
   couponClaimId?: unknown;
+  /** Loyalty (G13, #251): the customer's phone (earns on replay) and the
+   *  claim an online till took to spend a balance. Shape-checked by
+   *  `sanitizeLoyalty`, which drops what it cannot read — never a refusal. */
+  loyalty?: unknown;
 };
+
+/** The sale's loyalty block, or nothing. Never throws (the iron rule above). */
+function sanitizeLoyalty(raw: unknown): { phone: string; claimId?: string } | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as { phone?: unknown; claimId?: unknown };
+  if (typeof r.phone !== "string" || !r.phone.trim()) return undefined;
+  return {
+    phone: r.phone.trim().slice(0, 32),
+    ...(typeof r.claimId === "string" && UUID_RE.test(r.claimId) ? { claimId: r.claimId } : {}),
+  };
+}
 
 function asSaleRecordedPayload(payload: Record<string, unknown>): SaleRecordedPayload {
   const p = payload as Partial<SaleRecordedPayload>;
@@ -348,6 +363,7 @@ async function handleSaleRecorded(
     },
     authorizedByUserId: e.authorizedByUserId,
     syncReceipt: receipt,
+    ...(sanitizeLoyalty(p.loyalty) ? { loyalty: sanitizeLoyalty(p.loyalty) } : {}),
   });
   return { result: toJsonSafe(result), idempotent: result.idempotent };
 }

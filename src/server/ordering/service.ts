@@ -9,6 +9,7 @@ import { evaluatePromotions, type AppliedPromotion, type PromotionEvaluation, ty
 import { loadPromotionRulesTx, loadClaimedRulesTx, asRungAtTill } from "@/server/promotions/service";
 import { recordPromotionUses, releasePromotionUses } from "@/server/promotions/redeem";
 import { CouponRejectedError, PromotionChangedError } from "@/server/promotions/errors";
+import { earnForOrderTx, redeemForWebOrderTx, releaseOrderLoyaltyTx, type WebLoyaltyRequest } from "@/server/loyalty/service";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -155,6 +156,13 @@ export type PlaceOrderInput = {
    * forever even after the page re-reads the live offers.
    */
   expectedPromotionIds?: string[];
+  /**
+   * "Use my credit / points" (G13, #251). Signed-in customers with a verified
+   * phone only; spent as TENDERS on the final total, under the wallet lock,
+   * after every discount (loyalty spec §1, §5). Never on a replay — the till
+   * spends through its own claim.
+   */
+  loyalty?: WebLoyaltyRequest;
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
@@ -778,6 +786,24 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       });
     }
 
+    // Loyalty tenders (G13, spec §5): spent on the FINAL total — after every
+    // promotion, discount and VAT — under the wallet lock, so two checkouts
+    // racing for one balance cannot both spend it. The order's figures do not
+    // change; only who pays does. Fully covered = nothing left to collect.
+    if (input.loyalty && !input.replay && (input.loyalty.useCredit || input.loyalty.usePoints)) {
+      const plan = await redeemForWebOrderTx(tx, {
+        tenantId, branchId: input.branchId,
+        actorUserId: input.audit?.actorUserId ?? null, actorType: input.audit?.actorType ?? "customer",
+        fingerprint: input.audit?.fingerprint ?? emptyFingerprint(),
+      }, {
+        orderId: order.id, orderNumber, customerId: input.customerId, totalMinor: Math.round(totals.total * 100),
+        request: input.loyalty, now,
+      });
+      if (totals.total > 0 && plan.creditMinor + plan.pointsValueMinor >= Math.round(totals.total * 100)) {
+        await tx.update(orders).set({ paymentStatus: "paid" }).where(eq(orders.id, order.id));
+      }
+    }
+
     // Inventory deduction — atomic with the order because it runs on THIS tx. A
     // retail shortfall throws OutOfStockError and rolls the whole order back, so
     // no order exists, exactly as the flat-integer guard behaved. A sellable with
@@ -994,6 +1020,10 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
       tenantId, branchId: updated.branchId, orderId: order.id,
       audit: { fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorUserId: null, actorType: "customer" },
     });
+    await releaseOrderLoyaltyTx(tx, {
+      tenantId, branchId: updated.branchId, actorUserId: null, actorType: "customer",
+      fingerprint: audit?.fingerprint ?? emptyFingerprint(),
+    }, { orderId: order.id });
     await tx.insert(orderStatusEvents).values({
       tenantId, orderId: order.id, fromStatus: order.status, toStatus: "cancelled",
       changedByUserId: null, reason: "cancelled_by_customer",
@@ -1110,6 +1140,20 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
         tenantId, branchId: updated.branchId, orderId,
         audit: { fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorUserId: userId, actorType: "user" },
       });
+      // Credit and points the order spent go back; points it earned are
+      // reversed (loyalty spec §7). A no-op for an order that touched no wallet.
+      await releaseOrderLoyaltyTx(tx, {
+        tenantId, branchId: updated.branchId, actorUserId: userId, actorType: "user",
+        fingerprint: audit?.fingerprint ?? emptyFingerprint(),
+      }, { orderId });
+    }
+    // Points are credited when an order COMPLETES, never at placement
+    // (loyalty spec §1). A no-op for a tenant without points switched on.
+    if (to === "completed") {
+      await earnForOrderTx(tx, {
+        tenantId, branchId: updated.branchId, actorUserId: userId, actorType: "user",
+        fingerprint: audit?.fingerprint ?? emptyFingerprint(),
+      }, updated);
     }
     // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
     // chat — enqueued here so the row commits with the transition, sent later

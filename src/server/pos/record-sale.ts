@@ -22,6 +22,11 @@ import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/f
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
 import type { AppliedPromotion } from "@/lib/promotions";
 import { couponNeedsManager } from "@/server/promotions";
+import { getTenantById } from "@/server/tenancy";
+import { isValidCustomerPhone, type CountryCode } from "@/lib/phone";
+import { earnForOrderTx } from "@/server/loyalty/service";
+import { redeemSaleLoyaltyTx } from "@/server/loyalty/claims";
+import { walletKey } from "@/server/loyalty/ledger";
 
 export const REASON_CODES = [
   "staff_meal", "comp_service", "promo", "manager_discretion",
@@ -31,7 +36,8 @@ export type ReasonCode = (typeof REASON_CODES)[number];
 
 export type TenderInput = {
   clientPaymentId: string;
-  method: "cash" | "card" | "other";
+  /** `store_credit` / `points` only through a loyalty claim (G13, spec §6). */
+  method: "cash" | "card" | "other" | "store_credit" | "points";
   amount: number;
   tipAmount?: number;
   tenderedAmount?: number;
@@ -110,6 +116,12 @@ export type RecordSaleInput = {
    * naming a buyer is asking for a tax invoice, which is what the till asks for.
    */
   buyer?: EtaSubmissionBuyer;
+  /**
+   * Loyalty (G13, #251): the customer's phone, looked up at the till. The
+   * sale is recorded against it and EARNS points when it is recorded paid —
+   * including on replay, which is how an offline sale earns (spec §6).
+   */
+  loyalty?: { phone: string; claimId?: string };
 };
 
 export type SaleReceipt = {
@@ -271,8 +283,26 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
   }
   const couponUnauthorized = couponNeedsAuth && couponAuthorizer === null;
 
-  // Validate tenders before touching the DB.
-  for (const p of input.payments) validateTender(p);
+  // Validate tenders before touching the DB. A balance tender (store credit,
+  // points) is only ever accepted through a loyalty claim — live, the claim
+  // must be named; a replay is never refused and settles it below.
+  const allowBalance = isReplay || Boolean(input.loyalty?.claimId);
+  for (const p of input.payments) validateTender(p, { allowBalance });
+
+  // The loyalty customer's phone (G13). Live, a number that is not a valid
+  // mobile for the store's country refuses the sale like any bad input; on
+  // replay it is dropped and flagged — the sale is a fact, the phone is not
+  // worth halting the queue over.
+  let loyaltyPhone: string | null = null;
+  let loyaltyPhoneDropped = false;
+  if (input.loyalty?.phone) {
+    const tenant = await getTenantById(ctx.tenantId);
+    const valid = walletKey(input.loyalty.phone) !== null
+      && isValidCustomerPhone(input.loyalty.phone, (tenant?.country ?? "EG") as CountryCode);
+    if (valid) loyaltyPhone = input.loyalty.phone;
+    else if (isReplay) loyaltyPhoneDropped = true;
+    else throw new PosSaleError("Invalid customer phone");
+  }
 
   // Paid/change math is a pure function of the tenders — no dependency on the
   // placed order — so it can run before placeOrder. Whether that paid amount
@@ -308,7 +338,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     branchId: ctx.branchId,
     fulfillmentType: "pickup",
     customerName: "Walk-in",
-    customerPhone: "000000000",
+    customerPhone: loyaltyPhone ?? "000000000",
     notes: input.notes,
     lines: input.lines,
     channel: "pos",
@@ -338,6 +368,18 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
 
       const tenderRows = tenderData.map((t) => ({ ...t, orderId: placed.orderId }));
       if (tenderRows.length > 0) await tx.insert(orderPayments).values(tenderRows);
+
+      // Loyalty tenders (G13, spec §6): redeem the claim the online till took
+      // (live: the tenders must equal it, or the sale is refused); a replay
+      // with no usable claim is recorded and audited, never refused.
+      const tenderedMinor = (m: string) => Math.round(input.payments.filter((p) => p.method === m).reduce((s, p) => s + p.amount, 0) * 100);
+      await redeemSaleLoyaltyTx(tx, ctx, {
+        orderId: placed.orderId, orderNumber: placed.orderNumber, phone: loyaltyPhone,
+        claimId: input.loyalty?.claimId ?? null,
+        creditTenderedMinor: tenderedMinor("store_credit"), pointsTenderedMinor: tenderedMinor("points"),
+        saleTotalMinor: Math.round(placed.total * 100),
+        replay: isReplay,
+      });
 
       const events = [];
       input.lines.forEach((line, i) => {
@@ -375,6 +417,21 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
       // refuses pending_verification outright.
       const paymentStatus = paymentStatusFor(placed.total);
       await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, placed.orderId));
+
+      // Loyalty (G13): a till sale completes when it is recorded paid — the
+      // goods leave the counter — so that is when it earns (spec §1). On
+      // replay too: that is how an offline sale earns. The lot is dated by
+      // the SERVER's receipt of the sale, never the till's `occurredAt` — a
+      // till clock (or a payload) must not be able to backdate or extend
+      // expiry (review #1).
+      if (loyaltyPhone && paymentStatus === "paid") {
+        await earnForOrderTx(tx, {
+          tenantId: ctx.tenantId, branchId: ctx.branchId, actorUserId: ctx.cashierUserId, actorType: "user", fingerprint: ctx.fingerprint,
+        }, {
+          id: placed.orderId, orderNumber: placed.orderNumber, total: money(placed.total), deliveryFee: "0",
+          customerId: null, customerPhone: loyaltyPhone,
+        }, new Date());
+      }
 
       // Emit the audit chain for this sale on the SAME tx. order.placed was already
       // appended by placeOrder above; discount.* rows come next, and sale.recorded
@@ -427,6 +484,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           ...(shiftUnresolvedAtReplay ? { shiftUnresolvedAtReplay: true } : {}),
           ...(overpaidAtReplay > 0 ? { overpaidAtReplay: money(overpaidAtReplay) } : {}),
           ...(couponAuthorizer ? { couponAuthorizedByUserId: couponAuthorizer } : {}),
+          ...(loyaltyPhoneDropped ? { loyaltyPhoneDropped: true } : {}),
         }, actorType: "user",
       }, tx);
 
@@ -529,7 +587,13 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
  * routes' 400) rather than left to money()'s floor, which would surface it as
  * a 500 three frames down.
  */
-function validateTender(t: TenderInput): void {
+function validateTender(t: TenderInput, opts: { allowBalance?: boolean } = {}): void {
+  // `store_credit` and `points` (G13) are balances: a till may only tender one
+  // through a server claim (loyalty spec §6), never by naming the method.
+  const methods: readonly string[] = opts.allowBalance ? ["cash", "card", "other", "store_credit", "points"] : ["cash", "card", "other"];
+  if (!methods.includes(t.method)) {
+    throw new PosSaleError("Unknown tender method");
+  }
   if (!Number.isFinite(t.amount) || !(t.amount > 0)) {
     throw new PosSaleError("A tender must be a positive finite amount");
   }

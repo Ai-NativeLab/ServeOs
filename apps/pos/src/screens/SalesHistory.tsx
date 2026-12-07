@@ -10,6 +10,7 @@ import {
 } from "../fiscal/sale-fiscal";
 import { ReceiptFiscalFooter } from "./Receipt";
 import { ManagerAuthModal } from "./ManagerAuthModal";
+import { fullRefundTenders, partialRefundTenders } from "../order/loyalty";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -20,7 +21,12 @@ const newRefundId = () =>
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 type RefundLineEntry = { orderItemId: string; quantity: number; amount: number; restock: boolean };
-type RefundTenderEntry = { method: "cash" | "card" | "store_credit" | "other"; amount: number; reference?: string };
+type RefundTenderEntry = { method: "cash" | "card" | "store_credit" | "other" | "points"; amount: number; reference?: string };
+
+/** A walk-in sale carries the till's sentinel number, which identifies nobody:
+ *  a refund to store credit then asks for the customer's phone. Mirrors the
+ *  server's `walletKey` (≥ 8 digits once the trunk zeros are dropped). */
+const saleHasPhone = (phone: string) => phone.replace(/\D/g, "").replace(/^0+/, "").length >= 8;
 type PendingGrant = { permission: string; action: string; onGranted: (grant: string) => void };
 
 function PaymentBadge({ status }: { status: string }) {
@@ -68,6 +74,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
   const [payments, setPayments] = useState<RefundTenderEntry[]>([{ method: "cash", amount: 0 }]);
   const [reasonCode, setReasonCode] = useState<string>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
+  const [creditPhone, setCreditPhone] = useState("");
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundError, setRefundError] = useState<string | null>(null);
   const [pendingGrant, setPendingGrant] = useState<PendingGrant | null>(null);
@@ -159,6 +166,22 @@ export function SalesHistory({ offline }: { offline: boolean }) {
   }
   const reprintSlip = keyedFiscalFor(reprintFiscal, reprintOrderId);
 
+  /** A partial refund of a sale paid with a balance: the payments follow the
+   *  lines, split as the server requires (review #10), not learnt from a refusal. */
+  function applyLines(next: RefundLineEntry[], k: "full" | "partial" = kind) {
+    setLines(next);
+    if (k !== "partial" || !selected?.loyalty) return;
+    const total = round2(next.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
+    setPayments(partialRefundTenders(selected, total));
+  }
+
+  function chooseKind(k: "full" | "partial") {
+    setKind(k);
+    if (!selected?.loyalty) return;
+    if (k === "partial") applyLines(lines, k);
+    else setPayments(fullRefundTenders(selected.tenders, selected.refunds.flatMap((r) => r.payments)));
+  }
+
   function openRefund(sale: SaleDetail) {
     const remaining = sale.items
       .map((it) => ({ item: it, remainingQty: it.quantity - returnedQty(sale, it.id) }))
@@ -172,10 +195,12 @@ export function SalesHistory({ offline }: { offline: boolean }) {
         restock: false,
       })),
     );
-    const netPaid = round2(tendersTotal(sale) - refundsTotal(sale));
-    setPayments([{ method: "cash", amount: netPaid > 0 ? netPaid : 0 }]);
+    // A sale paid partly with store credit or points gives that share back
+    // to the same balance (G13); the rest starts as cash.
+    setPayments(fullRefundTenders(sale.tenders, sale.refunds.flatMap((r) => r.payments)));
     setReasonCode("customer_changed_mind");
     setReasonText("");
+    setCreditPhone("");
     setRefundError(null);
     setClientRefundId(newRefundId());
     setRefundOpen(true);
@@ -208,6 +233,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
       reasonText: reasonText.trim() || undefined,
       clientRefundId,
       grantToken: extra?.grantToken,
+      ...(creditPhone.trim() ? { creditPhone: creditPhone.trim() } : {}),
     };
 
     setRefundBusy(true);
@@ -440,7 +466,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
 
             <div className="mt-3 flex gap-2">
               {(["full", "partial"] as const).map((k) => (
-                <button key={k} onClick={() => setKind(k)}
+                <button key={k} onClick={() => chooseKind(k)}
                   className={`flex-1 rounded-lg border px-3 py-1.5 text-sm font-medium capitalize ${kind === k ? "border-primary bg-accent text-ink" : "border-border text-muted-foreground"}`}>
                   {k}
                 </button>
@@ -464,11 +490,11 @@ export function SalesHistory({ offline }: { offline: boolean }) {
                         <input type="number" min={1} max={max} value={l.quantity}
                           onChange={(e) => {
                             const q = Math.max(1, Math.min(max, Number(e.target.value) || 1));
-                            setLines(lines.map((x, j) => j === i ? { ...x, quantity: q } : x));
+                            applyLines(lines.map((x, j) => j === i ? { ...x, quantity: q } : x));
                           }}
                           className="w-16 rounded-lg border border-border bg-background px-2 py-1 text-right text-sm" />
                         <input type="number" min={0} step="0.01" value={l.amount}
-                          onChange={(e) => setLines(lines.map((x, j) => j === i ? { ...x, amount: Number(e.target.value) || 0 } : x))}
+                          onChange={(e) => applyLines(lines.map((x, j) => j === i ? { ...x, amount: Number(e.target.value) || 0 } : x))}
                           className="w-24 rounded-lg border border-border bg-background px-2 py-1 text-right text-sm" />
                         <label className="flex items-center gap-1 text-xs text-muted-foreground">
                           <input type="checkbox" checked={l.restock}
@@ -493,6 +519,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
                       <option value="cash">Cash</option>
                       <option value="card">Card</option>
                       <option value="store_credit">Store credit</option>
+                      <option value="points">Points</option>
                       <option value="other">Other</option>
                     </select>
                     <input type="number" min={0} step="0.01" value={p.amount}
@@ -506,6 +533,14 @@ export function SalesHistory({ offline }: { offline: boolean }) {
               </div>
               <button onClick={() => setPayments([...payments, { method: "cash", amount: 0 }])}
                 className="mt-1.5 text-xs font-medium text-primary">+ Add payment</button>
+              {selected && !saleHasPhone(selected.customerPhone) && payments.some((p) => p.method === "store_credit" && p.amount > 0) && (
+                <label className="mt-2 block text-sm">
+                  <span className="text-xs text-muted-foreground">Customer phone — the store credit goes to this number&apos;s balance</span>
+                  <input type="tel" inputMode="tel" value={creditPhone} onChange={(e) => setCreditPhone(e.target.value)}
+                    placeholder="01xxxxxxxxx" aria-label="Customer phone for store credit"
+                    className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm" />
+                </label>
+              )}
             </div>
 
             <div className="mt-3">

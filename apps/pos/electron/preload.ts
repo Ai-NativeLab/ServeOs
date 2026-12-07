@@ -2,6 +2,10 @@ import { contextBridge, ipcRenderer } from "electron";
 import type {
   MenuForTill,
   CouponApplyResult,
+  LoyaltyLookupResult,
+  LoyaltyClaimResult,
+  LoyaltyClaimRequest,
+  LoyaltyVerifyResult,
   RecordSaleInput,
   SaleReceipt,
   HeldTicket,
@@ -88,6 +92,10 @@ export interface PosBridge {
   recordSale(input: RecordSaleInput): Promise<SaleReceipt>;
   /** Checks a coupon and, online, holds a use of it for this sale (#225). */
   applyCoupon(code: string): Promise<CouponApplyResult>;
+  loyaltyLookup(phone: string): Promise<LoyaltyLookupResult>;
+  loyaltyClaim(req: LoyaltyClaimRequest): Promise<LoyaltyClaimResult>;
+  loyaltyVerify(claimId: string, code: string): Promise<LoyaltyVerifyResult>;
+  loyaltyRelease(claimId: string): Promise<boolean>;
   holdTicket(label: string, draft: unknown): Promise<{ id: string }>;
   listHeldTickets(): Promise<HeldTicket[]>;
   discardTicket(id: string): Promise<void>;
@@ -133,6 +141,10 @@ contextBridge.exposeInMainWorld("pos", {
     ipcRenderer.invoke("pos:authorize", email, password, permission),
   recordSale: (input: RecordSaleInput) => ipcRenderer.invoke("pos:recordSale", input),
   applyCoupon: (code: string) => ipcRenderer.invoke("pos:applyCoupon", code),
+  loyaltyLookup: (phone: string) => ipcRenderer.invoke("pos:loyaltyLookup", phone),
+  loyaltyClaim: (req: LoyaltyClaimRequest) => ipcRenderer.invoke("pos:loyaltyClaim", req),
+  loyaltyVerify: (claimId: string, code: string) => ipcRenderer.invoke("pos:loyaltyVerify", claimId, code),
+  loyaltyRelease: (claimId: string) => ipcRenderer.invoke("pos:loyaltyRelease", claimId),
   holdTicket: (label: string, draft: unknown) => ipcRenderer.invoke("pos:holdTicket", label, draft),
   listHeldTickets: () => ipcRenderer.invoke("pos:listHeldTickets"),
   discardTicket: (id: string) => ipcRenderer.invoke("pos:discardTicket", id),

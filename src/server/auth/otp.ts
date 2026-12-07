@@ -63,6 +63,14 @@ export type OtpMessage = {
   ttlMs: number;
   /** Stable per issued code, so a retried send cannot become a second message. */
   idempotencyKey: string;
+  /**
+   * What the code authorises. Default: confirming a phone number. `till_spend`
+   * (loyalty, review #3): paying `amount` from the customer's balance at a
+   * till — the message names the amount so the customer knows what they are
+   * agreeing to before they read the code out.
+   */
+  purpose?: "phone_verification" | "till_spend";
+  amount?: string;
 };
 
 export interface OtpProvider {
@@ -104,11 +112,12 @@ export class WhatsAppOtpProvider implements OtpProvider {
 
   async send(message: OtpMessage): Promise<void> {
     const i18n = createI18n(message.locale);
+    const duration = formatDuration(i18n, message.ttlMs);
     await this.whatsapp.send(this.sender, message.to, {
       kind: "text",
-      body: i18n.t("otp.whatsappMessage", {
-        store: message.storeName, code: message.code, duration: formatDuration(i18n, message.ttlMs),
-      }),
+      body: message.purpose === "till_spend"
+        ? i18n.t("otp.tillSpendMessage", { store: message.storeName, code: message.code, amount: message.amount ?? "", duration })
+        : i18n.t("otp.whatsappMessage", { store: message.storeName, code: message.code, duration }),
     });
   }
 }
