@@ -1,4 +1,4 @@
-import { and, eq, like, or } from "drizzle-orm";
+import { and, eq, like, or, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { DomainError, type Locale } from "@/shared/errors";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
@@ -41,26 +41,49 @@ export class SlugTakenError extends DomainError {
 const table = (kind: CatalogSlugKind) => (kind === "product" ? products : categories);
 
 /**
+ * Serialises slug allocation and changes for one tenant and kind until the
+ * caller's transaction ends. Without it two creations of the same name (or two
+ * edits to the same slug) both pass the "is it free?" read and the second write
+ * hits the unique index — a 500. Catalog writes are rare enough that queueing
+ * them per tenant costs nothing noticeable.
+ */
+async function lockSlugs(tx: Tx, tenantId: string, kind: CatalogSlugKind): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`catalog-slug:${tenantId}:${kind}`}, 0))`);
+}
+
+/** Slugs that are not free: every live item's, and every retired one that still redirects. */
+async function takenSlugs(tx: Tx, tenantId: string, kind: CatalogSlugKind, base: string): Promise<Set<string>> {
+  const t = table(kind);
+  const live = await tx.select({ slug: t.slug }).from(t)
+    .where(and(eq(t.tenantId, tenantId), or(eq(t.slug, base), like(t.slug, `${base}-%`))));
+  const retired = await tx.select({ slug: catalogSlugRedirects.oldSlug }).from(catalogSlugRedirects).where(and(
+    eq(catalogSlugRedirects.tenantId, tenantId), eq(catalogSlugRedirects.kind, kind),
+    or(eq(catalogSlugRedirects.oldSlug, base), like(catalogSlugRedirects.oldSlug, `${base}-%`)),
+  ));
+  return new Set([...live, ...retired].map((r) => r.slug));
+}
+
+/**
  * The slug a NEW item gets, on the creating transaction: from its English
  * name, else its Arabic name transliterated, else its id; suffixed until no
- * live item of the same kind uses it. A retired slug may be reused — its
- * redirect is removed, because the live item must win.
+ * live item of the same kind uses it AND no old link redirects from it (a
+ * shared link must keep reaching the item it was shared for). Allocated under
+ * the tenant's slug lock, which the creating transaction holds until it
+ * commits, so concurrent creations get distinct slugs.
  */
 export async function allocateSlug(
   tx: Tx, tenantId: string, kind: CatalogSlugKind, names: { nameEn: string; nameAr: string; id: string },
 ): Promise<string> {
   const base = baseSlug(names.nameEn, names.nameAr, names.id);
-  const t = table(kind);
-  const rows = await tx.select({ slug: t.slug }).from(t)
-    .where(and(eq(t.tenantId, tenantId), or(eq(t.slug, base), like(t.slug, `${base}-%`))));
-  const slug = uniqueSlug(base, new Set(rows.map((r) => r.slug)));
-  await tx.delete(catalogSlugRedirects).where(and(
-    eq(catalogSlugRedirects.tenantId, tenantId), eq(catalogSlugRedirects.kind, kind), eq(catalogSlugRedirects.oldSlug, slug),
-  ));
-  return slug;
+  await lockSlugs(tx, tenantId, kind);
+  return uniqueSlug(base, await takenSlugs(tx, tenantId, kind, base));
 }
 
-/** The merchant's explicit slug change. The old slug becomes a redirect. */
+/**
+ * The merchant's explicit slug change. The old slug becomes a redirect. A slug
+ * another live item uses, or one that still redirects to ANOTHER item, is
+ * refused; an item may take back one of its own old slugs (that redirect goes).
+ */
 export async function setCatalogSlug(
   tenantId: string, kind: CatalogSlugKind, id: string, requested: string, audit?: AuditActorInput,
 ): Promise<string> {
@@ -72,12 +95,15 @@ export async function setCatalogSlug(
       .where(and(eq(t.id, id), eq(t.tenantId, tenantId))).limit(1);
     if (!current) throw new InvalidSlugError();
     if (current.slug === slug) return slug;
+    await lockSlugs(tx, tenantId, kind);
     const [other] = await tx.select({ id: t.id }).from(t).where(and(eq(t.tenantId, tenantId), eq(t.slug, slug))).limit(1);
     if (other) throw new SlugTakenError();
-
-    await tx.delete(catalogSlugRedirects).where(and(
+    const ownRedirect = and(
       eq(catalogSlugRedirects.tenantId, tenantId), eq(catalogSlugRedirects.kind, kind), eq(catalogSlugRedirects.oldSlug, slug),
-    ));
+    );
+    const [redirect] = await tx.select({ targetId: catalogSlugRedirects.targetId }).from(catalogSlugRedirects).where(ownRedirect).limit(1);
+    if (redirect && redirect.targetId !== id) throw new SlugTakenError();
+    if (redirect) await tx.delete(catalogSlugRedirects).where(ownRedirect);
     if (current.slug) {
       await tx.insert(catalogSlugRedirects).values({ tenantId, kind, oldSlug: current.slug, targetId: id })
         .onConflictDoUpdate({
@@ -119,7 +145,23 @@ export async function resolveCatalogSlug(tenantId: string, kind: CatalogSlugKind
   });
 }
 
-/** The current slug for a product id (old `?product=<id>` links). */
+/**
+ * Where an old `/?product=<id>` link may go: the product's slug only when it
+ * is a page — published, in an active category. An unpublished item's slug
+ * is never revealed. (The caller has already checked the store is servable.)
+ */
+export async function publishedProductSlugById(tenantId: string, productId: string): Promise<string | null> {
+  const [row] = await withTenant(tenantId, (tx) =>
+    tx.select({ slug: products.slug }).from(products)
+      .innerJoin(categories, eq(categories.id, products.categoryId))
+      .where(and(
+        eq(products.id, productId), eq(products.tenantId, tenantId),
+        eq(products.isPublished, true), eq(categories.isActive, true),
+      )).limit(1));
+  return row?.slug || null;
+}
+
+/** The current slug for a product id, published or not (dashboard use). */
 export async function productSlugById(tenantId: string, productId: string): Promise<string | null> {
   const [row] = await withTenant(tenantId, (tx) =>
     tx.select({ slug: products.slug }).from(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).limit(1));
