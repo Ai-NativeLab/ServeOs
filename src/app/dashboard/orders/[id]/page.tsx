@@ -23,8 +23,16 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
-import { findBlockedPhone } from "@/server/risk";
+import { findBlockedPhone, customerHistory, type HistoryBand } from "@/server/risk";
 import { blockPhoneAction, unblockPhoneAction } from "../../settings/protection/actions";
+
+const BAND_LABEL: Record<HistoryBand, string> = { new: "New", good: "Good", mixed: "Mixed", poor: "Poor" };
+const BAND_CLASS: Record<HistoryBand, string> = {
+  new: "bg-muted text-muted-foreground",
+  good: "bg-status-ready/10 text-status-ready-fg",
+  mixed: "bg-status-pending/10 text-status-pending-fg",
+  poor: "bg-status-danger/10 text-status-danger-fg",
+};
 
 const STATUS_LABEL: Record<string, string> = {
   confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
@@ -93,6 +101,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const shopperOrder = order.channel !== "pos";
   const blocked = shopperOrder ? await findBlockedPhone(tenantId, order.customerPhone) : null;
   const canBlock = shopperOrder && can(ctx.roleKeys, "customers:manage");
+  // This number's history at this store only (spec §7), this order excluded.
+  const history = shopperOrder ? await customerHistory(tenantId, order.customerPhone, { excludeOrderId: order.id }) : null;
 
   return (
     <>
@@ -164,6 +174,23 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             {order.notes && (
               <div className="flex items-start gap-1.5 text-muted-foreground">
                 <StickyNote className="size-4 mt-0.5" strokeWidth={1.5} />{order.notes}
+              </div>
+            )}
+            {history && (
+              <div className="mt-2 grid gap-1 rounded-lg border border-border p-2.5" data-testid="customer-history">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="eyebrow text-muted-foreground">History at this store</span>
+                  <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", BAND_CLASS[history.band])}>{BAND_LABEL[history.band]}</span>
+                </div>
+                <div className="font-medium text-ink">
+                  {history.completed + history.refused === 0
+                    ? (history.placed === 0 ? "First order from this number" : "No finished orders yet")
+                    : `Completed ${history.completed} of ${history.completed + history.refused} past orders`}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {history.placed} placed · {history.completed} completed · {history.refused} refused · {history.cancelled} cancelled · {history.open} open
+                </div>
+                <div className="text-xs text-muted-foreground">Refused = rejected, or cancelled after it was confirmed.</div>
               </div>
             )}
           </div>

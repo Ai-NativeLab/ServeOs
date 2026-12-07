@@ -16,3 +16,6 @@ export {
   PhoneCodeInvalidError, PhoneCodeLockedError, PhoneCodeRateLimitedError, PhoneCodeSendFailedError,
   CheckoutSessionExpiredError, OrderProtectionConfigError,
 } from "./errors";
+export {
+  customerHistory, classifyOrderOutcome, historyBand, type CustomerHistory, type HistoryBand, type OrderOutcome,
+} from "./history";
