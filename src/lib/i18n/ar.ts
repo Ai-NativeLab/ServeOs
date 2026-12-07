@@ -309,6 +309,7 @@ export const ar: ArabicMessages = {
   "apiError.invalid_proof": "الرجاء إدخال رقم مرجع الدفعة",
   "apiError.payer_email_required": "أدخل بريداً إلكترونياً صحيحاً — مطلوب للدفع الإلكتروني.",
   "apiError.awaiting_online_payment": "هذا الطلب بانتظار الدفع الإلكتروني.",
+  "apiError.online_payment_not_cancellable": "تم الدفع الإلكتروني لهذا الطلب أو قد يكون جارياً، لذا لا يمكن إلغاؤه من هنا. يرجى التواصل مع المتجر.",
   "apiError.gateway_not_connected": "الدفع الإلكتروني غير متاح لهذا المتجر.",
   "apiError.feature_unavailable": "الطلب عبر الإنترنت غير متاح لهذا المتجر حالياً",
   "apiError.product_not_found": "أحد أصناف سلتك لم يعد متاحاً — يرجى إزالته والمحاولة مرة أخرى",

@@ -286,6 +286,7 @@ export const en = {
   "apiError.invalid_proof": "Please enter your payment reference",
   "apiError.payer_email_required": "Please enter a valid email — it is needed to pay online.",
   "apiError.awaiting_online_payment": "This order is waiting for online payment.",
+  "apiError.online_payment_not_cancellable": "This order's online payment is confirmed or may be in progress, so it can't be cancelled here. Please contact the store.",
   "apiError.gateway_not_connected": "Online payment isn't available for this store.",
   "apiError.feature_unavailable": "Online ordering isn't available for this store right now",
   "apiError.product_not_found": "An item in your cart is no longer available — please remove it and try again",
