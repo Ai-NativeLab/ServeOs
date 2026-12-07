@@ -1,4 +1,4 @@
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -84,6 +84,17 @@ function normalise(input: ShippingZoneInput): ZoneRow {
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
 
+/**
+ * Serialises zone writes per tenant, so two saves cannot both pass the overlap
+ * check before either commits. A transaction-scoped advisory lock taken before
+ * the check, inside the same transaction as the write. Its own key — NOT
+ * hashtext(tenantId), which placeOrder and the audit chain own; this lock is
+ * always taken before that one (the audit event comes after), never after.
+ */
+async function lockTenantZones(tx: Tx, tenantId: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`shipping_zones:${tenantId}`})::bigint)`);
+}
+
 /** An address must resolve to one fee: no area may sit in two ACTIVE zones. */
 async function assertNoOverlap(tx: Tx, tenantId: string, zone: ZoneRow, exceptId: string | null): Promise<void> {
   if (!zone.isActive) return;
@@ -123,6 +134,7 @@ export async function createShippingZone(tenantId: string, input: ShippingZoneIn
   await requireShipping(tenantId);
   const zone = normalise(input);
   return withTenant(tenantId, async (tx) => {
+    await lockTenantZones(tx, tenantId);
     await assertNoOverlap(tx, tenantId, zone, null);
     const [row] = await tx.insert(shippingZones).values({ ...zone, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -137,6 +149,7 @@ export async function createShippingZone(tenantId: string, input: ShippingZoneIn
 export async function updateShippingZone(tenantId: string, zoneId: string, patch: ShippingZonePatch, audit?: AuditActorInput): Promise<ShippingZone> {
   await requireShipping(tenantId);
   return withTenant(tenantId, async (tx) => {
+    await lockTenantZones(tx, tenantId);
     const [current] = await tx.select().from(shippingZones)
       .where(and(eq(shippingZones.id, zoneId), eq(shippingZones.tenantId, tenantId))).limit(1);
     if (!current) throw new ShippingZoneNotFoundError();

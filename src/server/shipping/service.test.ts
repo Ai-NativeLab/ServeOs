@@ -83,6 +83,20 @@ describe("shipping zones", () => {
     await expect(updateShippingZone(t, delta.id, { areas: ["Alexandria", "Giza"] })).rejects.toBeInstanceOf(ShippingAreaOverlapError);
   });
 
+  it("lets only one of two concurrent saves claim the same area", async () => {
+    for (let round = 0; round < 5; round++) {
+      const t = await tenant(`ship-race-${round}`);
+      const results = await Promise.allSettled([
+        createShippingZone(t, { ...cairo, nameEn: "A", areas: ["Cairo"] }),
+        createShippingZone(t, { ...cairo, nameEn: "B", areas: ["cairo", "Giza"] }),
+      ]);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const rejected = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+      expect(rejected.reason).toBeInstanceOf(ShippingAreaOverlapError);
+      expect(await listActiveShippingZones(t)).toHaveLength(1);
+    }
+  });
+
   it("lets an inactive zone hold an area again, but not be reactivated while it clashes", async () => {
     const t = await tenant("ship-inactive");
     const old = await createShippingZone(t, cairo);
