@@ -44,6 +44,32 @@ export function normalizePhone(raw: string): string {
   return plus + compact.replace(/\D/g, "");
 }
 
+/** Country calling codes of the markets we serve, longest first. */
+const CALLING_CODES = ["966", "20"];
+
+/**
+ * The part of a phone number that is the SAME however it was written: the
+ * subscriber number without an international prefix (`+20`, `0020`, `+966`,
+ * `00966`) or the national trunk `0`. `+201012345678`, `00201012345678` and
+ * `01012345678` all give `1012345678`. For phone SEARCH (#227 review): stored
+ * numbers keep whichever form the customer used, and every form contains this
+ * core, so `LIKE %core%` finds the number however either side was written.
+ *
+ * Takes `normalizePhone` output. A short fragment is returned as its digits:
+ * stripping a leading 0 from "0101" would widen a search nobody asked to widen.
+ */
+export function phoneSearchCore(normalized: string): string {
+  const international = normalized.startsWith("+") || normalized.startsWith("00");
+  let digits = normalized.replace(/^\+/, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  if (international) {
+    const code = CALLING_CODES.find((c) => digits.startsWith(c) && digits.length - c.length >= 8);
+    if (code) return digits.slice(code.length);
+  }
+  if (digits.startsWith("0") && digits.length >= 9) return digits.slice(1);
+  return digits;
+}
+
 /**
  * Validates a customer phone number according to the tenant's country.
  * Supports Egypt (EG) and Saudi Arabia (SA). The POS walk-in sentinel

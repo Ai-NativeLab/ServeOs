@@ -46,7 +46,7 @@ ServeOs/
 | `inventory` | items, locations, lots, ledger, recipes, counts, product links, UoM |
 | `notifications` | in-app notifications, email outbox, worker, email events |
 | `onboarding` | tenant registration and applications |
-| `ordering` | `placeOrder`, order state machine, payments confirmation, cancellation |
+| `ordering` | `placeOrder`, order state machine, payments confirmation, cancellation; order operations — search and filters, bulk status change, staff notes, assignment, editing, CSV export |
 | `payments` | offline payment methods (InstaPay, Vodafone Cash, mobile wallet) |
 | `platform` | super-admin operations: approvals, suspensions, subscriptions, platform `audit_logs` |
 | `pos` | devices, pairing, cashier sessions, grants, sales, tenders, refunds, shifts, held tickets, offline sync ingest |
@@ -112,4 +112,6 @@ Thin: authenticate (`resolveInventoryContext`, `resolvePurchasingContext`, `requ
 - Drizzle ORM; schemas re-exported through `src/db/schema.ts`.
 - `src/db/client.ts` creates the `pg` pool lazily (behind a `Proxy`) so importing it at build time does not need a database.
 - Tenant data only through `withTenant(tenantId, tx => …)`, which sets `app.tenant_id` with `set_config(…, true)`.
+- **Indexes under RLS:** a condition from the query can only be an index condition if its operator is leakproof. `uuid =`, `integer =`, timestamp comparisons and a bare boolean column are; **enum equality, `LIKE` and `ILIKE` are not** — an index on an enum column is never used for `WHERE status = …` on a tenant table. Index a trigger-maintained boolean instead (see `orders.is_open`) — not a STORED generated column, which rewrites the table.
+- **Migrations on hot tables (`orders`, `order_items`):** no table rewrite, no non-concurrent index, no foreign key without `NOT VALID`. Index builds go in a file that starts with `-- migrate:no-transaction` and uses `CREATE INDEX CONCURRENTLY IF NOT EXISTS`; every statement in such a file must be safe to re-run. Pinned by `src/db/migration-safety.test.ts`.
 - Money: `numeric` columns, passed around as strings via `money(n)`. Timestamps: `timestamp with time zone`. Bilingual text: `*_en` / `*_ar` columns. Details in [erd.md](../database/erd.md).

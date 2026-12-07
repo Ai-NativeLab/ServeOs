@@ -1,32 +1,31 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, notInArray, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
-import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
-import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
-import { isDimensionalUom } from "@/server/catalog/uom";
-import { customers } from "@/server/customers/schema";
+import { computeOrderTotals } from "@/lib/order-totals";
 import { prescriptions } from "@/server/prescriptions/schema";
 import { isBranchOrderableAt, isWithinSchedulingHorizon, MIN_LEAD_MINUTES } from "@/server/branches/slots";
 import { getTenantById } from "@/server/tenancy";
 import { branches, deliveryAreas } from "@/server/branches/schema";
-import { products, modifierGroups, modifierOptions, branchProductAvailability, productVariants } from "@/server/catalog/schema";
+import { products, productVariants } from "@/server/catalog/schema";
 import { InvalidVariantError } from "@/server/catalog/errors";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isMethodEnabled } from "@/server/payments/offline/methods";
-import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
+import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError, PaymentNeedsReverificationError } from "@/server/payments/offline";
 import { sanitizeHttpUrl } from "@/lib/safe-url";
-import { assertFinite } from "@/shared/errors";
-import { orders, orderItems, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus } from "./schema";
+import { orders, orderItems, orderStatusEvents, type Order, type OrderWithItems, type OrderDetail, type OrderStatus } from "./schema";
 import { canTransition } from "./state-machine";
+import { money } from "./money";
+import { refusesOutOfStock, resolveCatalogLine, type OrderItemRow } from "./line-resolution";
+import { orderLevelDiscount, tradeDiscountFor } from "./trade-discount";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
 // below refuses before totals/inserts (better errors, no wasted work), and the
 // inventory FIFO deduction re-checks inside this same transaction as a backstop
 // against stock changing between menu render and checkout.
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
-import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
+import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError, PosSaleNotReversibleHereError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -149,30 +148,10 @@ export type PlaceOrderResult = {
   itemIds: string[];
 };
 
-/**
- * Round to 2 decimals and format as a numeric string for Postgres.
- *
- * Throws on a non-finite input. `(Math.round(NaN * 100) / 100).toFixed(2)` is
- * the string "NaN", and Postgres `numeric` accepts that literal — as it does
- * "Infinity" — so the bad value persists into a currency column, poisons every
- * SUM it joins, and has no repair path in any screen.
- *
- * This is the LAST line of defence, not the first. Every caller validates its
- * own numbers and keeps doing so, because a guard at the service boundary can
- * say `qtyOrdered must be a positive finite number (got NaN)` while this can
- * only say that something upstream was wrong. The point is that a MISSED guard
- * now fails loudly instead of writing permanent poison: review found two such
- * misses in purchasing alone after the last round of per-caller fixes, which is
- * why the invariant moved to the one function they all pass through.
- *
- * Takes a `number` only: a numeric STRING (a column read straight from the
- * DB) is rejected too, since `Number.isFinite` does not coerce. Convert with
- * `Number()` first. `-0` formats as "0.00".
- */
-export function money(n: number): string {
-  assertFinite(n, "money");
-  return (Math.round(n * 100) / 100).toFixed(2);
-}
+// `money` lives in ./money so the line resolver (./line-resolution) can use it
+// without importing this module back; re-exported because every other caller
+// imports it from here.
+export { money };
 
 /** Only http(s) URLs are safe to persist/render as an href — a customer-supplied
  * `javascript:`/`data:` proof URL would be stored XSS the first time a merchant
@@ -258,16 +237,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // shortfall still goes through the existing negative-on-hand + notification
   // path — it is reported, just not used to reject the sale.
   const allowNegative = caps.inventory && (Boolean(input.replay) || await getAllowNegativeStock(tenantId));
-  // #167 early out-of-stock refusal (#187 review) — channel-dependent, because
-  // allowNegativeStock exists so a KITCHEN is never blocked at the till, not so
-  // a customer can order what the storefront itself shows as sold out:
-  //   • web / WhatsApp — always refuse a tracked line at zero stock;
-  //   • live POS       — honour the tenant's allowNegative policy;
-  //   • POS replay     — never refuse: the sale physically happened.
-  // The inventory FIFO deduction below still applies `allowNegative` on every
-  // channel as the transactional backstop.
+  // #167 early out-of-stock refusal (#187 review) — channel-dependent; the
+  // rule lives in `refusesOutOfStock` (./line-resolution) so an edit of this
+  // order applies the same one.
   const channel = input.channel ?? "web";
-  const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
+  const refuseOutOfStock = refusesOutOfStock(channel, { allowNegative, replay: Boolean(input.replay) });
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {
@@ -297,7 +271,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // gating can't see it; out of scope for till-wins (no replayed cart is
     // expected to carry prescription items today).
     let hasRxLine = false;
-    const itemsToInsert: Array<{ productId: string; variantId: string | null; variantNameEn: string | null; variantNameAr: string | null; nameEn: string; nameAr: string; unitBasePrice: string; quantity: number; lineTotal: string; discountAmount: string; selectedModifiers: SelectedModifier[]; dimensions: PlaceOrderLine["dimensions"] | null }> = [];
+    const itemsToInsert: OrderItemRow[] = [];
     // Till-wins bookkeeping (replay only, stays empty on a live order): every
     // line whose live resolution failed outright — unpublished/deleted
     // product, missing variant/option. Price-only disagreement (live
@@ -306,122 +280,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     const missingEntities: Array<{ lineIndex: number; productId: string; variantId?: string; reason: string }> = [];
     let anyDrift = false;
 
-    /** Resolves ONE line against the live catalog — unchanged from the
-     *  pre-replay behavior. Throws OrderValidationError/InvalidVariantError
-     *  for anything the catalog can't stand behind right now; the caller
-     *  below decides whether that's fatal (a live order) or a fallback to
-     *  the till's own snapshot (replay). */
-    const resolveLiveLine = async (line: PlaceOrderLine) => {
-      const [product] = await tx.select().from(products).where(and(eq(products.id, line.productId), eq(products.isPublished, true))).limit(1);
-      if (!product) throw new OrderValidationError("product unavailable");
-      // #167 early refusal (policy: `refuseOutOfStock`, above). Variant lines
-      // are judged by the variant's own stock check below.
-      if (refuseOutOfStock && !line.variantId && product.trackStock && (product.stockQuantity ?? 0) <= 0) {
-        throw new OutOfStockError(product.nameEn, product.nameAr);
-      }
-
-      const [avail] = await tx.select().from(branchProductAvailability)
-        .where(and(eq(branchProductAvailability.branchId, input.branchId), eq(branchProductAvailability.productId, product.id))).limit(1);
-      if (avail && !avail.isAvailable) throw new OrderValidationError("product unavailable at branch");
-      const effectiveBase = avail?.priceOverride ?? product.basePrice;
-
-      const requiresRxReview = Boolean(product.requiresPrescription && caps.pharmacistReview);
-
-      let unit: number;
-      let selected: Array<typeof modifierOptions.$inferSelect> = [];
-      let groups: Array<typeof modifierGroups.$inferSelect> = [];
-      let variantId: string | null = null;
-      let variantNameEn: string | null = null;
-      let variantNameAr: string | null = null;
-
-      if (product.unitOfMeasure && isDimensionalUom(product.unitOfMeasure)) {
-        // Dimensional product (P4): basePrice is price-per-unit-of-measure
-        // (decision T2), never a fixed each-price — variants/modifiers don't
-        // apply to a cut-list line in v1.
-        if (line.variantId || line.selectedOptionIds.length > 0) {
-          throw new OrderValidationError("variants/modifiers not supported on a dimensional line");
-        }
-        if (!line.dimensions) throw new OrderValidationError("dimensions required for this product");
-        try {
-          unit = computeDimensionalUnitPrice(Number(effectiveBase), product.unitOfMeasure, line.dimensions);
-        } catch (e) {
-          throw new OrderValidationError(e instanceof Error ? e.message : "invalid dimensions");
-        }
-      } else if (line.dimensions) {
-        // Never silently ignore dimensions on a product that isn't priced by them.
-        throw new OrderValidationError("dimensions not applicable to this product");
-      } else if (line.variantId) {
-        if (line.selectedOptionIds.length > 0) throw new OrderValidationError("modifiers not allowed on variant lines");
-        const [variant] = await tx.select().from(productVariants)
-          .where(and(eq(productVariants.id, line.variantId), eq(productVariants.productId, product.id), eq(productVariants.isActive, true)))
-          .limit(1);
-        if (!variant) throw new InvalidVariantError();
-        // Same policy as the product-level gate; a variant tracks stock when its
-        // stockQuantity is set (null = untracked), the rule the storefront's
-        // inStock flag uses.
-        if (refuseOutOfStock && variant.stockQuantity !== null && variant.stockQuantity <= 0) {
-          throw new OutOfStockError(variant.nameEn, variant.nameAr);
-        }
-        unit = Number(variant.price);
-        variantId = variant.id;
-        variantNameEn = variant.nameEn;
-        variantNameAr = variant.nameAr;
-      } else {
-        groups = await tx.select().from(modifierGroups).where(eq(modifierGroups.productId, product.id));
-        const groupIds = groups.map((g) => g.id);
-        const opts = groupIds.length > 0
-          ? await tx.select().from(modifierOptions).where(inArray(modifierOptions.modifierGroupId, groupIds))
-          : [];
-        const optById = new Map(opts.map((o) => [o.id, o]));
-
-        // Dedupe first: a crafted request could repeat an option id to inflate the
-        // per-group count (bypassing maxSelections) and double-charge its priceDelta.
-        selected = [...new Set(line.selectedOptionIds)].map((id) => {
-          const o = optById.get(id);
-          if (!o) throw new OrderValidationError("invalid modifier selection");
-          return o;
-        });
-        for (const g of groups) {
-          const count = selected.filter((o) => o.modifierGroupId === g.id).length;
-          if (g.required && count < Math.max(1, g.minSelections)) throw new OrderValidationError("required modifier missing");
-          // minSelections only binds once the (optional) group has at least one
-          // pick; an untouched optional group is allowed.
-          if (count > 0 && count < g.minSelections) throw new OrderValidationError("too few modifier selections");
-          if (count > g.maxSelections) throw new OrderValidationError("too many modifier selections");
-        }
-
-        const modifiersTotal = selected.reduce((s, o) => s + Number(o.priceDelta), 0);
-        unit = Number(effectiveBase) + modifiersTotal;
-      }
-
-      // Stock is no longer decremented here. The flat integer counter is replaced
-      // by the append-only ledger, and deduction happens in one pass after the
-      // order items exist (below) so each movement can cite its order-item id.
-
-      const lineDiscount = Math.min(
-        Math.max(0, line.discountAmount ?? 0),
-        Math.round(unit * line.quantity * 100) / 100,
-      );
-      const lineTotal = computeLineTotal({ unitPrice: unit, quantity: line.quantity, discountAmount: lineDiscount });
-
-      const snapshot: SelectedModifier[] = selected.map((o) => {
-        const g = groups.find((gg) => gg.id === o.modifierGroupId)!;
-        return { groupNameEn: g.nameEn, groupNameAr: g.nameAr, optionNameEn: o.nameEn, optionNameAr: o.nameAr, priceDelta: o.priceDelta };
-      });
-
-      const row = {
-        productId: product.id, variantId, variantNameEn, variantNameAr, nameEn: product.nameEn, nameAr: product.nameAr,
-        // A dimensional line has no separate modifier breakdown to show — like a
-        // variant, its computed per-piece price IS the unit price, not the raw
-        // per-UoM rate. Non-dimensional/non-variant lines keep storing the base
-        // (modifiers appear separately in selectedModifiers).
-        unitBasePrice: (variantId || product.unitOfMeasure) ? String(unit) : String(effectiveBase),
-        quantity: line.quantity, lineTotal: money(lineTotal),
-        discountAmount: money(lineDiscount), selectedModifiers: variantId ? [] : snapshot,
-        dimensions: product.unitOfMeasure ? (line.dimensions ?? null) : null,
-      };
-      return { row, unit, lineTotal, requiresRxReview };
-    };
+    // One line against the live catalog — `./line-resolution`, shared with
+    // `editOrder` so a line added by an edit is priced by the same rules.
+    const resolveLiveLine = (line: PlaceOrderLine) =>
+      resolveCatalogLine(tx, { branchId: input.branchId, refuseOutOfStock, pharmacistReview: caps.pharmacistReview }, line);
 
     /** Builds the item-insert row straight from the till's own record of the
      *  line — the fallback source of truth on replay. Trusted wholesale:
@@ -513,23 +375,16 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // subtotal, folded into the SAME orderDiscountAmount slot rather than a
     // new pipeline. Capability-gated: a trade-approved customer on a
     // non-timber tenant gets nothing, and a guest (no customerId) never does.
-    let tradeDiscountAmount = 0;
-    if (input.customerId && caps.tradeAccounts) {
-      const [customer] = await tx.select({
-        tradeApproved: customers.tradeApproved,
-        tradeDiscountPercent: customers.tradeDiscountPercent,
-      }).from(customers).where(eq(customers.id, input.customerId)).limit(1);
-      if (customer?.tradeApproved && customer.tradeDiscountPercent) {
-        tradeDiscountAmount = Math.round(subtotal * (Number(customer.tradeDiscountPercent) / 100) * 100) / 100;
-      }
-    }
+    // Shared with `editOrder` (./trade-discount) so an edit charges what
+    // checkout would for the same basket.
+    const tradeDiscountAmount = await tradeDiscountFor(tx, input.customerId, caps, subtotal);
 
     // 4. Totals — single source of money math (src/lib/order-totals.ts).
     // Each line was already reduced by its own discount via computeLineTotal
     // above, so `subtotal` here is the line-discounted total. The order-level
     // discount further reduces that before computeOrderTotals — called
     // exactly once — applies the service charge and VAT to the final base.
-    const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
+    const orderDiscount = orderLevelDiscount(subtotal, input.orderDiscountAmount ?? 0, tradeDiscountAmount);
     const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
 
     // The register must never quietly charge a different amount than the one
@@ -920,7 +775,10 @@ export function toOrderRow(o: Order): OrderRow {
 
 export async function pendingOrderCount(tenantId: string): Promise<number> {
   const [row] = await withTenant(tenantId, (tx) =>
-    tx.select({ c: sql<number>`COUNT(*)` }).from(orders).where(eq(orders.status, "pending")),
+    // `is_open` first: it is what lets this reach `orders_tenant_open_placed`.
+    // A status condition alone cannot use an index under RLS (see
+    // `orders.isOpen`), and this count runs on every dashboard page.
+    tx.select({ c: sql<number>`COUNT(*)` }).from(orders).where(and(eq(orders.isOpen, true), eq(orders.status, "pending"))),
   );
   return Number(row.c);
 }
@@ -934,13 +792,29 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
   return Number(row.c);
 }
 
-export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
+/**
+ * Who is moving the order. Only the till's own API (`/api/pos/v1/orders/status`)
+ * says `pos`; everything else — the dashboard, bulk, the payments queue — is
+ * the default, which may not cancel or reject a POS sale (#227 review).
+ */
+export type TransitionOrigin = "dashboard" | "pos";
+
+export async function transitionStatus(
+  tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string,
+  audit?: { fingerprint?: AuditFingerprint; origin?: TransitionOrigin },
+): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const updated = await withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new OrderNotFoundError();
     if (!canTransition(order.status, to, order.fulfillmentType)) throw new InvalidTransitionError(order.status, to);
+    // A till sale stays `pending` forever, so the state machine would happily
+    // cancel it and restock — with no void and no tender reversal. Off the
+    // till, a POS sale is reversed only by the POS refund and void flows.
+    if (order.channel === "pos" && (to === "cancelled" || to === "rejected") && (audit?.origin ?? "dashboard") !== "pos") {
+      throw new PosSaleNotReversibleHereError();
+    }
     // P3: a script still awaiting (or refused by) a pharmacist blocks release
     // into fulfilment. Cancelling/rejecting stays available — a blocked order
     // must never be stuck.
@@ -1039,23 +913,42 @@ export async function confirmOrderPayment(
   orderId: string,
   userId: string | null,
   audit?: { fingerprint: AuditFingerprint },
+  /** `reverifiedTotal`: the person confirming checked the transfer against the
+   *  order's CURRENT total, after an edit changed it (#227 review). */
+  opts: { reverifiedTotal?: boolean } = {},
 ): Promise<Order> {
   const confirmed = await withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new OrderNotFoundError();
     if (order.paymentStatus !== "pending_verification") throw new PaymentAlreadyResolvedError();
+    // The proof was sent for a different total than the order now has.
+    if (order.paymentProofTotal !== null && !opts.reverifiedTotal) {
+      throw new PaymentNeedsReverificationError(order.paymentProofTotal, order.total);
+    }
     // Mirrors markPaid's terminal-state guard: a cancelled/rejected order can't be paid.
     if (order.status === "cancelled" || order.status === "rejected") throw new PaymentAlreadyResolvedError();
     // Guarded UPDATE serializes against concurrent writers (see cancelOrderByToken).
     const [updated] = await tx.update(orders)
-      .set({ paymentStatus: "paid", updatedAt: new Date() })
+      .set({ paymentStatus: "paid", paymentProofTotal: null, updatedAt: new Date() })
       .where(and(
         eq(orders.id, orderId),
         eq(orders.paymentStatus, "pending_verification"),
+        // Re-read under the guard: an edit that changed the total after the
+        // check above must not slip past it.
+        opts.reverifiedTotal ? sql`true` : isNull(orders.paymentProofTotal),
         notInArray(orders.status, ["cancelled", "rejected"]),
       ))
       .returning();
-    if (!updated) throw new PaymentAlreadyResolvedError();
+    if (!updated) {
+      // The guard lost to a writer that committed while this waited. If that
+      // writer was an edit that changed the total, say so — "already
+      // resolved" would send the person to the wrong conclusion.
+      const [now] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (now?.paymentStatus === "pending_verification" && now.paymentProofTotal !== null) {
+        throw new PaymentNeedsReverificationError(now.paymentProofTotal, now.total);
+      }
+      throw new PaymentAlreadyResolvedError();
+    }
 
     // Accepting money is a financial state change with a named actor, so it
     // belongs in the chain (D1). The rejection path is audited too, via the
@@ -1076,6 +969,8 @@ export async function confirmOrderPayment(
           paymentMethod: updated.paymentMethod,
           paymentReference: updated.paymentReference ?? null,
           total: updated.total,
+          // Set when an edit had changed the total after the proof was sent.
+          proofTotal: order.paymentProofTotal,
         },
         actorType: userId ? "user" : "system",
       },
@@ -1116,7 +1011,7 @@ export async function rejectOrderPayment(tenantId: string, orderId: string, user
       throw new InvalidTransitionError(order.status, "cancelled");
     }
     const [claimed] = await tx.update(orders)
-      .set({ paymentStatus: "unpaid", updatedAt: new Date() })
+      .set({ paymentStatus: "unpaid", paymentProofTotal: null, updatedAt: new Date() })
       .where(and(eq(orders.id, orderId), eq(orders.paymentStatus, "pending_verification")))
       .returning();
     if (!claimed) throw new PaymentAlreadyResolvedError();

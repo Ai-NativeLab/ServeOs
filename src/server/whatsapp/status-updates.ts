@@ -34,3 +34,22 @@ export async function enqueueStatusUpdate(
     body: copy(order.orderNumber),
   });
 }
+
+/**
+ * #227 review: an edit changed what a WhatsApp customer ordered, or what they
+ * pay. They are told in the chat, with the new total, on the EDIT's tx — the
+ * same queue, worker and 24h-window rules as a status message. (A web
+ * customer's tracking page refetches on the edit's realtime event.)
+ */
+export async function enqueueOrderEditedUpdate(
+  tx: Tx,
+  order: { id: string; tenantId: string; channel: string; customerPhone: string; orderNumber: number; total: string },
+): Promise<void> {
+  if (order.channel !== "whatsapp") return;
+  await tx.insert(whatsappStatusQueue).values({
+    tenantId: order.tenantId,
+    orderId: order.id,
+    waId: order.customerPhone.replace(/^\+/, ""),
+    body: `Order #${order.orderNumber} was updated by the store. New total: ${order.total}. Reply here if anything looks wrong.`,
+  });
+}

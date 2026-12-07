@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeft, Bike, Clock, ShoppingBag, StickyNote } from "lucide-react";
+import { ArrowLeft, Bike, Clock, MessageCircle, Pencil, Printer, ShoppingBag, StickyNote } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
@@ -22,6 +22,14 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { listOrderNotes } from "@/server/ordering/notes";
+import { listAssignableStaff } from "@/server/ordering/assignment";
+import { getOrderEditability, isAnythingEditable, listOrderEdits } from "@/server/ordering/edit";
+import { orderHistory } from "@/server/ordering/edit-summary";
+import { customerOrderWhatsappLink } from "@/lib/whatsapp";
+import { Button } from "@/components/ui/button";
+import { assignOrderAction } from "./actions";
+import { OrderNotes } from "./OrderNotes";
 
 const STATUS_LABEL: Record<string, string> = {
   confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
@@ -39,6 +47,24 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
   const tenant = await getTenantById(tenantId);
+  const timezone = tenant?.timezone ?? "Africa/Cairo";
+  const notes = await listOrderNotes(tenantId, id);
+  const staff = await listAssignableStaff(tenantId);
+  // G7: click-to-chat with the customer, prefilled with the order. Null for a
+  // walk-in sale or a number that cannot be messaged — then no link is shown.
+  const whatsappHref = customerOrderWhatsappLink(order, {
+    name: tenant?.name ?? "", country: tenant?.country, defaultLocale: tenant?.defaultLocale,
+  });
+  // G7: the Edit entry point is offered only to a role that may edit AND only
+  // while something on this order is still editable — the edit page and the
+  // service enforce both again.
+  const editability = await getOrderEditability(tenantId, id);
+  const canEdit = can(ctx.roleKeys, "orders:edit") && isAnythingEditable(editability);
+  // History is status changes and content edits, one timeline.
+  const history = orderHistory(order.events, await listOrderEdits(tenantId, id));
+  // An assignee who has since been deactivated is no longer in `staff`, but the
+  // order still says who had it — keep them visible as the current choice.
+  const assigneeGone = order.assignedUserId !== null && !staff.some((s) => s.id === order.assignedUserId);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
   // order is never stuck.
@@ -90,7 +116,22 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <PageHeader
         eyebrow="Order"
         title={`#${order.orderNumber}`}
-        action={<StatusBadge status={order.status} />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            {canEdit && (
+              <Button asChild variant="outline" size="sm">
+                <Link href={`/dashboard/orders/${id}/edit`}><Pencil className="size-4" strokeWidth={1.5} /> Edit order</Link>
+              </Button>
+            )}
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/dashboard/orders/${id}/print/invoice`}><Printer className="size-4" strokeWidth={1.5} /> Invoice</Link>
+            </Button>
+            <Button asChild variant="outline" size="sm">
+              <Link href={`/dashboard/orders/${id}/print/packing-slip`}><Printer className="size-4" strokeWidth={1.5} /> Packing slip</Link>
+            </Button>
+            <StatusBadge status={order.status} />
+          </div>
+        }
       />
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">
@@ -98,7 +139,17 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <h2 className="eyebrow text-primary mb-3">Customer</h2>
           <div className="text-sm space-y-1.5">
             <div className="font-medium text-ink">{order.customerName}</div>
-            <div className="font-mono">{order.customerPhone}</div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-mono">{order.customerPhone}</span>
+              {whatsappHref && (
+                <a
+                  href={whatsappHref} target="_blank" rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                >
+                  <MessageCircle className="size-4" strokeWidth={1.5} /> Message on WhatsApp
+                </a>
+              )}
+            </div>
             <div className="flex items-center gap-1.5 text-muted-foreground">
               {order.fulfillmentType === "delivery"
                 ? <><Bike className="size-4" strokeWidth={1.5} />Delivery — {order.deliveryAreaNameSnapshot ?? ""}{order.deliveryAddressText ? `, ${order.deliveryAddressText}` : ""}</>
@@ -262,12 +313,40 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
 
       {canInvoice && <B2bInvoiceForm orderId={id} />}
 
+      <Card className="p-5 mb-4">
+        <h2 className="eyebrow text-primary mb-3">Assigned to</h2>
+        <ToastForm action={assignOrderAction.bind(null, id)} successMessage="Assignment updated" className="flex flex-wrap items-center gap-2">
+          <select
+            name="assignee" defaultValue={assigneeGone ? "" : order.assignedUserId ?? ""} aria-label="Assigned to"
+            className="rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-ink min-w-48"
+          >
+            <option value="">Unassigned</option>
+            {staff.map((s) => <option key={s.id} value={s.id}>{s.name}{s.id === ctx.user.id ? " (you)" : ""}</option>)}
+          </select>
+          <SubmitButton variant="outline" size="sm">Save</SubmitButton>
+          {assigneeGone && (
+            <span className="text-xs text-muted-foreground">Currently held by a team member who is no longer active.</span>
+          )}
+        </ToastForm>
+      </Card>
+
+      <OrderNotes
+        orderId={id}
+        notes={notes.map((n) => ({
+          id: n.id, authorName: n.authorName, body: n.body, createdAtLabel: formatDayTime(n.createdAt, timezone),
+        }))}
+      />
+
       <h2 className="eyebrow text-primary mb-2 mt-6">History</h2>
-      <ul className="text-sm text-muted-foreground space-y-1">
-        {order.events.map((e) => (
-          <li key={e.id} className="flex gap-2">
-            <span className="font-mono text-xs pt-0.5">{new Date(e.createdAt).toLocaleString()}</span>
-            <span>{e.fromStatus ? `${e.fromStatus} → ` : ""}{e.toStatus}{e.reason ? ` (${e.reason})` : ""}</span>
+      <ul className="text-sm text-muted-foreground space-y-1" aria-label="Order history">
+        {history.map((h) => (
+          <li key={h.key} className="flex gap-2">
+            <span className="font-mono text-xs pt-0.5 shrink-0">{formatDayTime(h.at, timezone)}</span>
+            <span>
+              {h.lines.map((line, i) => (
+                <span key={i} className={i === 0 ? "block" : "block text-xs"}>{line}</span>
+              ))}
+            </span>
           </li>
         ))}
       </ul>

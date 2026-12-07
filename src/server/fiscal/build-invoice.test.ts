@@ -57,6 +57,7 @@ const order: Order = {
   paymentMethod: "cash",
   paymentReference: null,
   paymentProofUrl: null,
+  paymentProofTotal: null,
   paymentProviderRef: null,
   customerName: "Walk-in",
   customerPhone: "+201000000000",
@@ -79,6 +80,9 @@ const order: Order = {
   statusToken: "tok",
   scheduledFor: null,
   cancelReason: null,
+  isOpen: false,
+  assignedUserId: null,
+  assignedAt: null,
   placedAt: PLACED_AT,
   updatedAt: PLACED_AT,
 };

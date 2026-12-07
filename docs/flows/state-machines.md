@@ -47,6 +47,29 @@ stateDiagram-v2
 - For WhatsApp orders: queues a status message on `confirmed`, `ready` and `out_for_delivery` (`whatsapp_status_queue`).
 - After commit: publishes `orders.changed` on the tenant's realtime topic.
 
+**Bulk status change** (`bulkTransitionStatus`, `src/server/ordering/bulk.ts`) is not a different transition: it calls `transitionStatus` once per selected order, each in its own transaction, so every guard and side effect above applies per order. A refused order is reported with its reason and the rest continue. At most 100 orders per request.
+
+### 1a. What can be edited on an order, by status
+
+Source: `orderEditability()` and `editOrder()` in `src/server/ordering/edit.ts`. Needs `orders:edit` (owner, manager). Design: `docs/moai/specs/2026-12-07-order-operations-design.md` §8.
+
+| Status | Items, delivery area, fulfilment type | Delivery address, customer's note |
+|---|---|---|
+| `pending` | editable | editable |
+| `confirmed`, `preparing`, `ready` | locked | editable |
+| `out_for_delivery`, `completed`, `rejected`, `cancelled` | locked | locked |
+
+Further locks on the first column, each with its own refusal reason:
+- **POS sale** (`channel = pos`): never editable — a till sale stays `pending` forever, so the status alone would not protect it.
+- **Payment confirmed** (`payment_status` other than `unpaid` / `pending_verification`): editable only if the total comes out unchanged.
+- **Live fiscal document** (an `eta_submissions` row for the order that is not `rejected`): locked entirely.
+- **Prescription order** (`rx_review_status` other than `not_required`): items locked; a prescription-only product can never be added by an edit.
+- An edit may not remove the last item.
+
+An edit does not move the order's status. It recomputes totals through `src/lib/order-totals.ts` only when the first column changed, reverses and re-deducts stock per changed line through the inventory module, and writes one `order_edit_events` row (full before/after) plus an `order.edited` audit event.
+
+`orders.is_open` is set by the trigger `orders_set_is_open` on every insert and update: false for `completed`, `rejected`, `cancelled`, true otherwise. It exists for indexing (a status condition cannot use an index under RLS); it is not a second status and application code never writes it.
+
 ## 2. Payment status (`payment_status`)
 
 There is no single transition table; each writer sets the status it owns.

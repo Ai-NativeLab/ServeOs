@@ -32,6 +32,19 @@ Both import `Ai-NativeLab/ServeOs`. A push to `main` deploys prod; a push to
 `scripts/release-migrate.ts` **before** `next build`, so every production
 deploy applies pending Drizzle migrations to its environment's database.
 
+**Migrations run against live traffic** — the previous deployment keeps
+serving while the build migrates. A statement that locks `orders` for the
+length of a table rewrite or an index build stops checkout, till sync and every
+dashboard write for that long. So on the hot tables (`orders`, `order_items`):
+no rewrite (no STORED generated column, no volatile default), indexes built
+`CONCURRENTLY` in a file that starts with `-- migrate:no-transaction`, foreign
+keys added `NOT VALID` and validated in that file. The runner commits each
+statement of such a file on its own, through the same transaction pooler; a
+failure part-way leaves the migration unrecorded and the next deploy resumes it.
+Migrations 0056/0057 (order operations, #227) follow this; 0056 still takes a
+milliseconds-long ACCESS EXCLUSIVE lock to add columns, which waits behind any
+long-running transaction on `orders` — avoid deploying while a long export runs.
+
 To promote main to QA: `git push origin main:qa` (fast-forward).
 
 A push to `main` also produces a deployment on `serve-os-qa`, but only a

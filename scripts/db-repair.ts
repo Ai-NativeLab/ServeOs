@@ -49,13 +49,10 @@ async function main() {
     return;
   }
 
-  const { splitStatements, partitionEnumAdditions } = await import("../src/db/migration-sql");
+  const { splitStatements } = await import("../src/db/migration-sql");
 
   const sql = readFileSync(`${migrationsDir}/${entry.tag}.sql`, "utf8");
   const statements = splitStatements(sql);
-  // `ALTER TYPE … ADD VALUE` cannot share a transaction with statements that use
-  // the new value, so it runs first, on its own, and is skipped if already present.
-  const { enumAdditions: enumAdds, rest } = partitionEnumAdditions(statements);
 
   console.log(`${tag}: ${statements.length} statement(s), when=${entry.when}`);
   console.log(`ledger row to insert: hash=${entry.hash.slice(0, 12)}… created_at=${entry.when}`);
@@ -77,38 +74,16 @@ async function main() {
     return;
   }
 
-  for (const { statement, type, value } of enumAdds) {
-    const present = await pool.query(
-      `select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid
-        where t.typname = $1 and e.enumlabel = $2`,
-      [type, value],
-    );
-    if (present.rowCount) {
-      console.log(`  skip (exists): ${type}.${value}`);
-      continue;
-    }
-    await pool.query(statement);
-    console.log(`  added enum value: ${type}.${value}`);
-  }
-
-  // The DDL and its ledger row commit together — a half-applied migration that
-  // claims to be applied is the state this whole tool exists to prevent.
-  const client = await pool.connect();
+  // The same apply path `db:migrate` takes — including no-transaction files
+  // (`-- migrate:no-transaction`), which a hand-rolled BEGIN here would break.
+  const { applyMigration } = await import("../src/db/run-migrations");
   try {
-    await client.query("BEGIN");
-    for (const stmt of rest) await client.query(stmt);
-    await client.query(
-      `insert into drizzle.__drizzle_migrations (hash, created_at) values ($1, $2)`,
-      [entry.hash, entry.when],
-    );
-    await client.query("COMMIT");
+    await applyMigration(pool, entry, migrationsDir);
     console.log(`Applied ${tag} and recorded it.`);
   } catch (e) {
-    await client.query("ROLLBACK");
-    console.error("ROLLED BACK — nothing changed:", (e as Error).message);
+    console.error("FAILED:", (e as Error).message, (e as Error).cause ?? "");
     process.exitCode = 1;
   } finally {
-    client.release();
     await pool.end();
   }
 }

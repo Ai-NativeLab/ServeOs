@@ -60,3 +60,40 @@ export function partitionEnumAdditions(statements: string[]): {
 
   return { enumAdditions, rest };
 }
+
+/**
+ * A migration file that starts with this line runs WITHOUT a transaction: each
+ * statement commits on its own, and the ledger row is written after the last
+ * one succeeds. It exists for `CREATE INDEX CONCURRENTLY`, which Postgres
+ * refuses inside a transaction block and which is the only way to index a
+ * populated table without blocking its writes.
+ *
+ * The price is atomicity: a failure part-way leaves the earlier statements
+ * applied and the migration unrecorded, so the next run starts again from the
+ * top. Every statement in such a file must therefore be safe to re-run
+ * (`IF NOT EXISTS`, `VALIDATE CONSTRAINT`, an idempotent backfill), and an
+ * INVALID index a failed concurrent build left behind is dropped before the
+ * build is retried (see `applyMigration`).
+ */
+export const NO_TRANSACTION_MARKER = "-- migrate:no-transaction";
+
+const CONCURRENT_INDEX = /^\s*(?:--[^\n]*\n\s*)*CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?/i;
+
+export type MigrationMode = "transaction" | "no-transaction";
+
+/** How a migration file must be run. Throws on a file that could never succeed as written. */
+export function migrationMode(sql: string): MigrationMode {
+  if (sql.trimStart().startsWith(NO_TRANSACTION_MARKER)) return "no-transaction";
+  if (splitStatements(sql).some((s) => CONCURRENT_INDEX.test(s))) {
+    throw new Error(
+      `CREATE INDEX CONCURRENTLY cannot run inside a transaction: start the file with "${NO_TRANSACTION_MARKER}" ` +
+      "and keep every statement in it safe to re-run.",
+    );
+  }
+  return "transaction";
+}
+
+/** The index a `CREATE INDEX CONCURRENTLY` statement builds, or null for any other statement. */
+export function concurrentIndexName(statement: string): string | null {
+  return CONCURRENT_INDEX.exec(statement)?.[1] ?? null;
+}

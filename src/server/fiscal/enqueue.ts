@@ -2,6 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
+import { orders } from "@/server/ordering/schema";
 import { etaSubmissions, etaTenantConfig, type EtaSubmissionBuyer } from "./schema";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -109,6 +110,21 @@ const ORDER_LIVE_WHERE = sql`${etaSubmissions.orderId} is not null and ${etaSubm
 const REFUND_LIVE_WHERE = sql`${etaSubmissions.refundId} is not null and ${etaSubmissions.status} <> 'rejected'`;
 
 /**
+ * A document for an order lists that order's lines, so it must not be queued
+ * while an edit of the order is in flight (#227 review). The edit holds the
+ * order row FOR UPDATE from its first read to its commit; this takes the row
+ * FOR SHARE, so the two serialize either way round: the document waits for the
+ * edit (and is then built from the edited lines), or the edit waits for the
+ * document (and then refuses, `fiscal_issued`). The foreign key's own KEY SHARE
+ * lock happened to give the same result, but only while the edit's lock mode
+ * stays FOR UPDATE — this does not depend on it. Concurrent documents for one
+ * order do not block each other.
+ */
+async function lockOrderForDocument(tx: Tx, orderId: string): Promise<void> {
+  await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, orderId)).for("share");
+}
+
+/**
  * Inserts a `pending` `eta_submissions` row. NO network call — a cheap,
  * durable local write; the async worker (Task 5) does the actual ETA I/O.
  *
@@ -161,25 +177,29 @@ export async function enqueueFiscalDocument(ctx: { tenantId: string }, input: En
   // here for the ordinary reason — the check sits INSIDE the closure, so it
   // applies to the branch it guards; `input` is a const parameter, so there is
   // no captured-variable subtlety to survive in the first place.
-  const run = (tx: Tx) =>
-    "orderId" in input
-      ? tx.insert(etaSubmissions).values({
-          tenantId: ctx.tenantId, docType: input.docType, orderId: input.orderId, refundId: null,
-          status: "pending" as const, attempts: 0, requestJson: {},
-          // Only the `e_invoice` arm carries one; `undefined` on the receipt arm
-          // leaves the nullable column at its default, exactly as before.
-          buyerJson: input.docType === "e_invoice" ? input.buyerJson : undefined,
-        }).onConflictDoNothing({
-          target: [etaSubmissions.tenantId, etaSubmissions.docType, etaSubmissions.orderId],
-          where: ORDER_ORIGINAL_WHERE,
-        })
-      : tx.insert(etaSubmissions).values({
-          tenantId: ctx.tenantId, docType: input.docType, orderId: null, refundId: input.refundId,
-          status: "pending" as const, attempts: 0, requestJson: {},
-        }).onConflictDoNothing({
-          target: [etaSubmissions.tenantId, etaSubmissions.docType, etaSubmissions.refundId],
-          where: REFUND_ORIGINAL_WHERE,
-        });
+  const run = async (tx: Tx) => {
+    if ("orderId" in input) {
+      await lockOrderForDocument(tx, input.orderId);
+      await tx.insert(etaSubmissions).values({
+        tenantId: ctx.tenantId, docType: input.docType, orderId: input.orderId, refundId: null,
+        status: "pending" as const, attempts: 0, requestJson: {},
+        // Only the `e_invoice` arm carries one; `undefined` on the receipt arm
+        // leaves the nullable column at its default, exactly as before.
+        buyerJson: input.docType === "e_invoice" ? input.buyerJson : undefined,
+      }).onConflictDoNothing({
+        target: [etaSubmissions.tenantId, etaSubmissions.docType, etaSubmissions.orderId],
+        where: ORDER_ORIGINAL_WHERE,
+      });
+      return;
+    }
+    await tx.insert(etaSubmissions).values({
+      tenantId: ctx.tenantId, docType: input.docType, orderId: null, refundId: input.refundId,
+      status: "pending" as const, attempts: 0, requestJson: {},
+    }).onConflictDoNothing({
+      target: [etaSubmissions.tenantId, etaSubmissions.docType, etaSubmissions.refundId],
+      where: REFUND_ORIGINAL_WHERE,
+    });
+  };
 
   if (tx) {
     await run(tx);
@@ -265,6 +285,7 @@ export async function enqueueCorrectedResubmission(
       );
     }
 
+    if (original.orderId) await lockOrderForDocument(tx, original.orderId);
     const values = {
       tenantId: ctx.tenantId,
       docType: original.docType,

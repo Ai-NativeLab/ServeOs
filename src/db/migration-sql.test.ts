@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { splitStatements, partitionEnumAdditions } from "./migration-sql";
+import { splitStatements, partitionEnumAdditions, migrationMode, concurrentIndexName, NO_TRANSACTION_MARKER } from "./migration-sql";
 
 describe("splitStatements", () => {
   it("splits on drizzle's statement breakpoint and trims each statement", () => {
@@ -77,5 +77,30 @@ describe("partitionEnumAdditions", () => {
 
     expect(enumAdditions).toEqual([]);
     expect(rest).toEqual(statements);
+  });
+});
+
+describe("migrationMode", () => {
+  it("is transactional by default", () => {
+    expect(migrationMode(`CREATE TABLE "x" ();`)).toBe("transaction");
+  });
+
+  it("is no-transaction when the file opts out with the marker", () => {
+    const sql = `${NO_TRANSACTION_MARKER}\nCREATE INDEX CONCURRENTLY IF NOT EXISTS "i" ON "orders" ("a");`;
+    expect(migrationMode(sql)).toBe("no-transaction");
+  });
+
+  it("refuses a CONCURRENTLY statement in a file that did not opt out — it can never run inside a transaction", () => {
+    expect(() => migrationMode(`CREATE INDEX CONCURRENTLY "i" ON "orders" ("a");`)).toThrow(/no-transaction/);
+    expect(() => migrationMode(`CREATE UNIQUE INDEX CONCURRENTLY "i" ON "orders" ("a");`)).toThrow(/no-transaction/);
+  });
+});
+
+describe("concurrentIndexName", () => {
+  it("names the index a CREATE INDEX CONCURRENTLY builds, so a failed earlier build can be found", () => {
+    expect(concurrentIndexName(`CREATE INDEX CONCURRENTLY IF NOT EXISTS "orders_tenant_placed" ON "orders" USING btree ("tenant_id");`))
+      .toBe("orders_tenant_placed");
+    expect(concurrentIndexName(`CREATE UNIQUE INDEX CONCURRENTLY "u" ON "t" ("a");`)).toBe("u");
+    expect(concurrentIndexName(`ALTER TABLE "orders" VALIDATE CONSTRAINT "fk";`)).toBeNull();
   });
 });

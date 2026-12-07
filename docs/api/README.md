@@ -122,7 +122,8 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | GET | `/api/audit/events` | Staff session | `audit:view` | Filtered audit-event list (`action`, `entityType`, `entityId`, `actorUserId`, `actorType`, `from`, `to`, `limit`) |
 | POST | `/api/dashboard/notifications/mark-read` | Staff session | — | Mark the caller's notifications read (`ids` optional = all) |
 | GET | `/api/dashboard/notifications` | Staff session | — | Caller's notifications (`unread=1`, `type`, `severity`) |
-| GET | `/api/dashboard/orders` | Staff session | `orders:manage` | Latest 100 orders as dashboard rows (live-queue polling) |
+| GET | `/api/dashboard/orders` | Staff session | `orders:manage` | Latest 100 orders as dashboard rows (no longer used by the order list, which is server-rendered since G7) |
+| GET | `/api/dashboard/orders/export` | Staff session | `orders:manage` + `orders:export` | The filtered order list as a streamed CSV download (the list page's own query string; UTF-8 BOM; 10,000-row cap). Writes a `data.exported` audit event |
 | GET | `/api/delivery-areas` | Public | — | Active delivery areas for `slug` + `branch` |
 | GET | `/api/demo/login` | Public | — | Signs the visitor into the `demo-<trade>` tenant, sets `serveos_session`, 303 → `/dashboard` |
 | GET | `/api/health` | Public | — | `{ ok, sha }` — DB-free liveness probe used by deploy-watch |
