@@ -98,9 +98,32 @@ RLS: enabled + forced (policy `audit_events_isolation`)
 | `seq` | bigint | yes |  |  |
 | `prev_hash` | char(64) | yes |  |  |
 | `entry_hash` | char(64) | yes |  |  |
+| `hash_version` | smallint | yes | `1` | canonical form `entry_hash` was computed with |
 | `created_at` | timestamp with time zone | yes | `now()` |  |
 
 Unique: `(tenant_id, seq)`
+
+**Tamper-evidence, in two layers.**
+
+1. **The `audit_events_append_only` trigger is the first line of defence.** It rejects every direct `UPDATE` and `DELETE` (`audit_events is append-only: UPDATE rejected`), so the app role — or a statement injected through it — cannot rewrite a row at all. It steps aside only for foreign-key actions (`pg_trigger_depth() > 0`), which is what lets a tenant be deleted. Altering a row therefore takes someone who can disable a trigger: a table owner.
+2. **The hash chain is the second**, for exactly that person. `entry_hash` is a SHA-256 over the row's canonical form and the previous row's hash; `verifyChain` (`GET /api/audit/chain/status`) recomputes every row and names the first `seq` that does not match.
+
+**What the hash covers** (`src/server/audit/canonical.ts`):
+
+| `hash_version` | Rows | Covered columns |
+|---|---|---|
+| 1 | written before #170 | `prev_hash`, `seq`, `tenant_id`, `actor_user_id`, `action`, `entity_type`, `entity_id`, `metadata`, `created_at` |
+| 2 | written since | all of v1, plus `summary`, `branch_id`, `actor_type`, `fingerprint`, and the version itself |
+
+`id` and `entry_hash` are outside both, legitimately. **`fingerprint` is hashed** from v2 on (decision recorded in `canonical.ts`: it is evidence of origin, and the trigger already rules out redacting it in place).
+
+History was **not re-hashed**: rows keep the version they were written with and verify under it. A chain rebuilt wholesale is indistinguishable from one forged wholesale, and rebuilding would mean disabling the trigger above. The consequence is that the four v2 columns stay uncovered on v1 rows. `verifyChain` refuses an unknown version, and a v2 row cannot be relabelled v1 to shed its coverage: its `entry_hash` was computed over the v2 bytes, which include the version. **Versions never go down along a chain**: a v1 row *after* a v2 row is a break even when it hashes correctly under v1, so a row cannot be rewritten, relabelled and re-hashed to shed the coverage. (Deploy consequence: a pre-#170 build still serving after the first v2 row is written would append exactly such a row — drain it first.)
+
+`verifyChain` also checks the **last row against `audit_chain_heads`** (same `seq`, same hash), reading both in one `REPEATABLE READ` snapshot. That is what vouches for the tail — no later row links to it — and what detects the newest rows being deleted.
+
+Text is hashed as it can be stored: v2 makes every string **well-formed Unicode** (`toWellFormed()`) before hashing *and* before inserting, because Postgres keeps U+FFFD in place of an unpaired surrogate in `text` and refuses one in `jsonb`.
+
+`branch_id` is `ON DELETE SET NULL` and foreign-key actions bypass the trigger, so hard-deleting a branch row erases attribution on its audit rows; on v2 rows `verifyChain` reports that as a break. The application only ever deactivates branches.
 
 ### `src/server/auth/schema.ts`
 

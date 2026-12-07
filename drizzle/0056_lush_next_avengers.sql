@@ -1,0 +1,12 @@
+-- #170: version the audit canonical form instead of re-hashing history.
+--
+-- Every existing row takes the DEFAULT, 1 — the nine-field form it was hashed
+-- with — and keeps verifying exactly as before. Rows written from now on state
+-- 2, which also covers summary, branch_id, actor_type and fingerprint.
+--
+-- A constant DEFAULT on ADD COLUMN is a catalog-only change: no row is
+-- rewritten or updated, so audit_events_append_only neither fires nor needs
+-- touching. This migration must never grow an UPDATE of audit_events; a
+-- re-hash would have to disable that trigger, and a chain rebuilt wholesale is
+-- indistinguishable from one forged wholesale.
+ALTER TABLE "audit_events" ADD COLUMN "hash_version" smallint DEFAULT 1 NOT NULL;

@@ -1,7 +1,7 @@
 import { sql, eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { auditEvents, auditChainHeads } from "./schema";
-import { entryHash, ZERO_HASH, type AuditActorType } from "./canonical";
+import { entryHashV2, wellFormedV2, CURRENT_HASH_VERSION, ZERO_HASH, type AuditActorType } from "./canonical";
 
 export type AuditFingerprint = {
   deviceId: string | null;
@@ -66,27 +66,38 @@ export async function recordAuditEvent(ctx: AuditContext, event: AuditEventInput
 
   const actorUserId = ctx.actorUserId ?? null;
   const metadata = event.metadata ?? {};
+  // Resolved ONCE, here: the values hashed below must be the values stored.
+  const branchId = ctx.branchId ?? null;
+  const actorType = event.actorType ?? (actorUserId ? "user" : "system");
 
-  // 4. Hash over exactly the nine spec fields (fingerprint is NOT hashed).
-  const hash = entryHash({
-    prevHash, seq, tenantId: ctx.tenantId, actorUserId,
+  // 4. Hash under the current canonical form (v2, #170): every column that
+  //    says what happened, where, by whom and from where — including summary,
+  //    branch, actor type and fingerprint, which v1 left outside.
+  //    `wellFormedV2` first: Postgres cannot store an unpaired surrogate, so the
+  //    text is made well-formed ONCE here and that same value is both hashed
+  //    and stored. Hashing the raw string would leave a row whose stored bytes
+  //    differ from the hashed ones — a chain broken by an honest write.
+  const row = wellFormedV2({
+    prevHash, seq, tenantId: ctx.tenantId, branchId, actorUserId, actorType,
     action: event.action, entityType: event.entityType, entityId: event.entityId,
-    metadata, createdAt: createdAt.toISOString(),
+    summary: event.summary, metadata, fingerprint: ctx.fingerprint,
+    createdAt: createdAt.toISOString(),
   });
+  const hash = entryHashV2(row);
 
-  // 5. Insert the row.
+  // 5. Insert the row, stating the form it was hashed with.
   await tx.insert(auditEvents).values({
     tenantId: ctx.tenantId,
-    branchId: ctx.branchId ?? null,
+    branchId,
     actorUserId,
-    actorType: event.actorType ?? (actorUserId ? "user" : "system"),
-    action: event.action,
-    entityType: event.entityType,
-    entityId: event.entityId,
-    summary: event.summary,
-    metadata,
-    fingerprint: ctx.fingerprint,
-    seq, prevHash, entryHash: hash, createdAt,
+    actorType,
+    action: row.action,
+    entityType: row.entityType,
+    entityId: row.entityId,
+    summary: row.summary,
+    metadata: row.metadata,
+    fingerprint: row.fingerprint,
+    seq, prevHash, entryHash: hash, hashVersion: CURRENT_HASH_VERSION, createdAt,
   });
 
   // 6. Advance the head (create on genesis, update thereafter).
