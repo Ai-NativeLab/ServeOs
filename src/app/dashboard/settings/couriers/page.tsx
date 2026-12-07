@@ -2,7 +2,7 @@ import { requireCouriersPermission } from "../couriers-permission";
 import { listCourierAccounts, availableCouriers, COURIER_NAMES, credentialsKeyConfigured, type CourierAccountView } from "@/server/shipping/couriers";
 import type { CourierCode } from "@/server/shipping/couriers/types";
 import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
-import { connectCourierAction, testCourierAction, disconnectCourierAction } from "./actions";
+import { connectCourierAction, testCourierAction, disconnectCourierAction, rotateCourierWebhookAction } from "./actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { ToastForm } from "@/components/dashboard/ToastForm";
@@ -79,6 +79,17 @@ function Connected({ a }: { a: CourierAccountView }) {
           <ToastForm action={testCourierAction.bind(null, a.courier)} successMessage="Connection works">
             <SubmitButton variant="outline" size="sm">Test</SubmitButton>
           </ToastForm>
+          <ConfirmActionButton
+            action={rotateCourierWebhookAction.bind(null, a.courier)}
+            label="Rotate webhook URL"
+            size="sm"
+            variant="ghost"
+            title={`Rotate ${a.name}'s webhook URL?`}
+            description={a.courier === "jnt"
+              ? "A new webhook URL and token are issued and the old ones stop working at once. Give J&T the new URL. Status updates in between come from polling."
+              : "A new webhook URL and token are issued and the old ones stop working at once. Parcels booked before now keep calling the old URL and are refused; their status keeps updating through polling."}
+            successMessage="Webhook URL rotated"
+          />
           <ConfirmActionButton
             action={disconnectCourierAction.bind(null, a.courier)}
             label="Disconnect"

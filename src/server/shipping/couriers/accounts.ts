@@ -148,6 +148,45 @@ export async function testCourierAccount(tenantId: string, courier: CourierCode,
 }
 
 /**
+ * Rotates the account's webhook endpoint (review item 10) — an owner action
+ * for when the URL or its token may have leaked. A new random endpoint key
+ * means a new URL AND a new token (the token is derived from the key). The old
+ * key stops working at once: its routing row is deleted and no account holds
+ * it any more, so a webhook to it is 404. Audited, without either key.
+ *
+ * Bosta registers the webhook URL per delivery, so parcels booked before the
+ * rotation keep calling the old URL and are refused; the polling worker keeps
+ * them in sync. J&T's push URL is set by J&T staff: the merchant gives them the
+ * new one.
+ */
+export async function rotateCourierWebhook(tenantId: string, courier: CourierCode, audit?: AuditActorInput): Promise<CourierAccountView> {
+  const account = await getCourierAccount(tenantId, courier);
+  const endpointKey = randomBytes(32).toString("base64url");
+  // Route first (no RLS, outside the tenant transaction), so the new URL works
+  // the moment the account points at it.
+  await db.insert(courierWebhookEndpoints).values({ endpointKey, tenantId, courier });
+  let row: CourierAccount;
+  try {
+    row = await withTenant(tenantId, async (tx) => {
+      const [saved] = await tx.update(courierAccounts).set({ endpointKey, updatedAt: new Date() })
+        .where(and(eq(courierAccounts.id, account.id), eq(courierAccounts.endpointKey, account.endpointKey))).returning();
+      if (!saved) throw new CourierError(`${COURIER_NAMES[courier]} changed while rotating — try again`);
+      await recordAuditEvent(auditCtx(tenantId, audit), {
+        action: "courier.webhook_rotated", entityType: "courier_account", entityId: account.id,
+        summary: `${COURIER_NAMES[courier]} webhook URL and token rotated; the old ones no longer work`,
+        metadata: { courier, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+      }, tx);
+      return saved;
+    });
+  } catch (e) {
+    await deleteWebhookRoute(endpointKey);
+    throw e;
+  }
+  await deleteWebhookRoute(account.endpointKey);
+  return view(row);
+}
+
+/**
  * Deletes the account (and its ciphertext) and its webhook route. Shipments
  * keep their history — `courier_account_id` is set null — and their sync stops.
  */

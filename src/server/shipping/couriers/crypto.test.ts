@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { randomBytes } from "node:crypto";
+import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { encryptCredentials, decryptCredentials, webhookToken, tokensEqual, credentialsKeyConfigured } from "./crypto";
 import { CourierNotConfiguredError } from "./errors";
 
@@ -45,6 +45,21 @@ describe("courier credential encryption", () => {
     process.env.COURIER_CREDENTIALS_KEY = Buffer.alloc(16).toString("base64");
     expect(credentialsKeyConfigured()).toBe(false);
     expect(() => encryptCredentials({ apiKey: "x" }, aad)).toThrow(CourierNotConfiguredError);
+  });
+
+  it("pins the GCM tag at 16 bytes: a truncated (still valid-prefix) tag is refused (review item 10)", () => {
+    const ct = encryptCredentials({ apiKey: "abc" }, aad);
+    const parts = ct.split(":");
+    expect(Buffer.from(parts[2], "base64")).toHaveLength(16);
+    parts[2] = Buffer.from(parts[2], "base64").subarray(0, 12).toString("base64");
+    expect(() => decryptCredentials(parts.join(":"), aad)).toThrow();
+  });
+
+  it("derives the webhook HMAC key with HKDF under its own label, not the encryption key itself (review item 10)", () => {
+    const master = Buffer.from(KEY, "base64");
+    const derived = Buffer.from(hkdfSync("sha256", master, Buffer.alloc(0), Buffer.from("serveos/courier-webhook-token/v1"), 32));
+    expect(webhookToken("endpoint-a")).toBe(createHmac("sha256", derived).update("endpoint-a").digest("base64url"));
+    expect(webhookToken("endpoint-a")).not.toBe(createHmac("sha256", master).update("courier-webhook|endpoint-a").digest("base64url"));
   });
 
   it("derives a stable webhook token per endpoint key, different per endpoint", () => {

@@ -8,6 +8,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { ShippingNotAvailableError } from "@/server/shipping/errors";
 import {
   connectCourier, disconnectCourier, listCourierAccounts, resolveWebhookEndpoint, testCourierAccount, getCourierAccount, providerForAccount,
+  rotateCourierWebhook,
 } from "./accounts";
 import { courierAccounts, courierWebhookEndpoints } from "./schema";
 import { RecordingTransport, json } from "./transport";
@@ -85,6 +86,33 @@ describe("courier accounts", () => {
     expect(res.message).not.toContain(SECRET);
     expect((await listCourierAccounts(tenantId))[0].lastTestOk).toBe(false);
     expect((await actions(tenantId)).at(-1)).toEqual({ action: "courier.tested", metadata: expect.objectContaining({ ok: false }) });
+  });
+
+  it("the owner can rotate the webhook endpoint: the old URL and token stop working at once, audited without the key (review item 10)", async () => {
+    const { ingestCourierWebhook } = await import("./sync");
+    const { webhookToken } = await import("./crypto");
+    const { BOSTA_WEBHOOK_HEADER } = await import("./bosta");
+    const { tenantId, ownerId } = await onlineStore("cour-rotate");
+    await connectCourier(tenantId, { courier: "fake", fields: { apiKey: "fake-key-1234" } }, audit(ownerId));
+    const old = await getCourierAccount(tenantId, "fake");
+    const body = JSON.stringify({ trackingNumber: "NOT-OURS", status: "picked_up" });
+    const post = (key: string, token: string) => ingestCourierWebhook("fake", key, new Headers({ [BOSTA_WEBHOOK_HEADER]: token }), body);
+    expect((await post(old.endpointKey, webhookToken(old.endpointKey))).status).toBe(200);
+
+    const view = await rotateCourierWebhook(tenantId, "fake", audit(ownerId));
+    const fresh = await getCourierAccount(tenantId, "fake");
+    expect(fresh.endpointKey).not.toBe(old.endpointKey);
+    expect(view.webhookUrl).toContain(fresh.endpointKey);
+    expect(await resolveWebhookEndpoint("fake", old.endpointKey)).toBeNull();
+    expect(await resolveWebhookEndpoint("fake", fresh.endpointKey)).toEqual({ tenantId });
+    expect((await post(old.endpointKey, webhookToken(old.endpointKey))).status).toBe(404);
+    expect((await post(fresh.endpointKey, webhookToken(old.endpointKey))).status).toBe(401);
+    expect((await post(fresh.endpointKey, webhookToken(fresh.endpointKey))).status).toBe(200);
+
+    const last = (await actions(tenantId)).at(-1)!;
+    expect(last.action).toBe("courier.webhook_rotated");
+    expect(JSON.stringify(last.metadata)).not.toContain(fresh.endpointKey);
+    expect(JSON.stringify(last.metadata)).not.toContain(old.endpointKey);
   });
 
   it("disconnect deletes the ciphertext and the webhook route, and is audited", async () => {

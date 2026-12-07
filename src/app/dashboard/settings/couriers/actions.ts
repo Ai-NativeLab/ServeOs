@@ -1,7 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { requireCouriersPermission } from "../couriers-permission";
-import { connectCourier, testCourierAccount, disconnectCourier } from "@/server/shipping/couriers";
+import { connectCourier, testCourierAccount, disconnectCourier, rotateCourierWebhook } from "@/server/shipping/couriers";
 import { isCourierCode } from "@/server/shipping/couriers/types";
 import { actionAudit } from "@/server/audit/action-context";
 import { domainErrorValue } from "@/app/dashboard/action-errors";
@@ -44,6 +44,18 @@ export async function disconnectCourierAction(courier: string): Promise<void | {
   if (!isCourierCode(courier)) return { error: "Unknown courier" };
   try {
     await disconnectCourier(ctx.tenantId, courier, await actionAudit(ctx));
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+  revalidatePath(PATH);
+}
+
+/** Owner only: a new webhook URL and token; the old ones stop working at once (S6 review item 10). */
+export async function rotateCourierWebhookAction(courier: string): Promise<void | { error: string }> {
+  const ctx = await requireCouriersPermission();
+  if (!isCourierCode(courier)) return { error: "Unknown courier" };
+  try {
+    await rotateCourierWebhook(ctx.tenantId, courier, await actionAudit(ctx));
   } catch (e) {
     return domainErrorValue(e);
   }
