@@ -17,7 +17,7 @@ export function PostPurchaseCard({
     <section className="card-lift mt-6 rounded-2xl border border-primary-ink/20 bg-primary/5 p-5" data-testid="post-purchase">
       <div className="eyebrow text-primary-ink">{t("postPurchase.title")}</div>
       <p className="mt-2 text-sm text-ink">{t(delivery ? "postPurchase.body" : "postPurchase.bodyPickup", { name, price })}</p>
-      {offer.couponCode && <p className="mt-1 text-xs text-muted-foreground">{t("postPurchase.coupon", { code: offer.couponCode })}</p>}
+      {offer.discounted && <p className="mt-1 text-xs text-muted-foreground">{t("postPurchase.discounted")}</p>}
       {typeof state === "object" && state.ok ? (
         <p className="mt-3 text-sm font-semibold text-ink" role="status">
           <a className="underline" href={`/order/${state.statusToken}`}>{t("postPurchase.added", { number: state.orderNumber })}</a>

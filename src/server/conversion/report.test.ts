@@ -38,7 +38,7 @@ describe("conversionUptake", () => {
     const [a, b, combo] = [await make("A", "100"), await make("B", "20"), await make("Combo", "100")];
     await setBundleComponents(t.id, combo.id, [{ productId: a.id, quantity: 1 }, { productId: b.id, quantity: 1 }], audit);
     await createPromotion(t.id, { nameEn: "Q", type: "quantity_tiers", productIds: [a.id], tiers: [{ minQuantity: 2, kind: "percent", value: "10" }] }, audit);
-    await createPromotion(t.id, { nameEn: "Stay", code: "STAY10", type: "percentage", value: "10", channels: ["web"] }, audit);
+    await createPromotion(t.id, { nameEn: "Stay", code: "STAY10", type: "percentage", value: "10", channels: ["web"], perCustomerLimit: 1 }, audit);
     await updateConversionSettings(t.id, {
       exitOffer: { enabled: true, couponCode: "STAY10", messageEn: "Wait", messageAr: "انتظر" },
       postPurchase: { enabled: true, productId: b.id },

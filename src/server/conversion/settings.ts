@@ -12,6 +12,8 @@ import { products } from "@/server/catalog/schema";
 import { promotions } from "@/server/promotions/schema";
 import { normalizeCouponCode } from "@/lib/promotion-rules";
 import { isUuid } from "@/lib/uuid";
+import { lookupCoupon } from "@/server/promotions/service";
+import { getTenantById } from "@/server/tenancy";
 import { ConversionSettingsError } from "./errors";
 
 export type ConversionSettings = {
@@ -64,7 +66,12 @@ export async function getConversionSettings(tenantId: string): Promise<Conversio
 
 const MESSAGE_MAX = 200;
 
-/** A coupon a setting names must be live and usable on the web right now. */
+/**
+ * A coupon a setting names must be live and usable on the web right now, and
+ * limited per customer: the exit and post-purchase offers hand their code to
+ * shoppers, so a code with no per-customer limit would be a standing
+ * discount for anyone who saw it once (review #237).
+ */
 async function assertWebCoupon(tx: Tx, raw: string | null): Promise<string | null> {
   if (raw === null || raw.trim() === "") return null;
   const code = normalizeCouponCode(raw);
@@ -73,7 +80,22 @@ async function assertWebCoupon(tx: Tx, raw: string | null): Promise<string | nul
     throw new ConversionSettingsError("the coupon must be an active coupon for the online store");
   }
   if (p.endsAt && p.endsAt.getTime() <= Date.now()) throw new ConversionSettingsError("the coupon has already ended");
+  if (p.perCustomerLimit === null || p.perCustomerLimit < 1) {
+    throw new ConversionSettingsError("the coupon needs a per-customer limit");
+  }
   return code;
+}
+
+/**
+ * Whether an offer's coupon may be shown now (checked on every render, not
+ * only on save): live for the web at this branch at this moment — not
+ * paused, ended, used up or deleted — and still limited per customer.
+ */
+export async function isOfferCouponLive(tenantId: string, code: string, branchId: string, now = new Date()): Promise<boolean> {
+  const tenant = await getTenantById(tenantId);
+  if (!tenant) return false;
+  const found = await lookupCoupon(tenantId, code, { channel: "web", branchId, now, timeZone: tenant.timezone });
+  return found.ok && found.rule.perCustomerLimit !== null && found.rule.perCustomerLimit >= 1;
 }
 
 export type ConversionSettingsPatch = {

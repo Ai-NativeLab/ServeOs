@@ -2,17 +2,33 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n/client";
 import { Button } from "@/components/ui/button";
-import { EXIT_OFFER_EVENT, EXIT_OFFER_SESSION_KEY, IDLE_MS, isExitIntent, mayShow, triggerFor } from "./exit-offer";
+import { CHECKOUT_SESSION_KEY, EXIT_OFFER_ENDPOINT, EXIT_OFFER_EVENT, EXIT_OFFER_SESSION_KEY, IDLE_MS, isExitIntent, mayShow, triggerFor } from "./exit-offer";
 
 /**
  * The exit or idle offer (conversion spec §5): once per session, when the
  * shopper is about to leave checkout — exit intent on a desktop, inactivity
  * on a phone. "Use code" hands the merchant's real coupon to the checkout's
  * coupon field; the discount is the coupon's, through the same engine.
+ *
+ * The code is not in the page (review #237): when the offer fires it is
+ * fetched once from a rate-limited endpoint keyed by this tab's checkout
+ * session, and the offer shows only if the server hands one back.
  */
-export function ExitOffer({ couponCode, messageEn, messageAr }: { couponCode: string; messageEn: string; messageAr: string }) {
+function checkoutSession(): string {
+  try {
+    const existing = window.sessionStorage.getItem(CHECKOUT_SESSION_KEY);
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    window.sessionStorage.setItem(CHECKOUT_SESSION_KEY, id);
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+export function ExitOffer({ slug, branchId, messageEn, messageAr }: { slug: string; branchId: string; messageEn: string; messageAr: string }) {
   const { t, text } = useI18n();
-  const [open, setOpen] = useState(false);
+  const [couponCode, setCouponCode] = useState<string | null>(null);
 
   useEffect(() => {
     let alreadyShown = false;
@@ -23,7 +39,13 @@ export function ExitOffer({ couponCode, messageEn, messageAr }: { couponCode: st
       if (done) return;
       done = true;
       try { window.sessionStorage.setItem(EXIT_OFFER_SESSION_KEY, "1"); } catch { /* ignore */ }
-      setOpen(true);
+      fetch(EXIT_OFFER_ENDPOINT, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ slug, branchId, session: checkoutSession() }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { code?: string } | null) => { if (d?.code) setCouponCode(d.code); })
+        .catch(() => {});
     };
     const trigger = triggerFor({
       coarsePointer: window.matchMedia?.("(pointer: coarse)").matches ?? false,
@@ -39,9 +61,9 @@ export function ExitOffer({ couponCode, messageEn, messageAr }: { couponCode: st
     const events = ["touchstart", "scroll", "keydown", "input"] as const;
     events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
     return () => { window.clearTimeout(timer); events.forEach((ev) => window.removeEventListener(ev, reset)); };
-  }, []);
+  }, [slug, branchId]);
 
-  if (!open) return null;
+  if (!couponCode) return null;
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="exit-offer-title" data-testid="exit-offer"
       className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4">
@@ -51,11 +73,11 @@ export function ExitOffer({ couponCode, messageEn, messageAr }: { couponCode: st
         <div className="mt-5 flex gap-2">
           <Button className="flex-1 rounded-full" onClick={() => {
             window.dispatchEvent(new CustomEvent(EXIT_OFFER_EVENT, { detail: { code: couponCode } }));
-            setOpen(false);
+            setCouponCode(null);
           }}>
             {t("exitOffer.use")}
           </Button>
-          <Button variant="outline" className="rounded-full" onClick={() => setOpen(false)}>{t("exitOffer.dismiss")}</Button>
+          <Button variant="outline" className="rounded-full" onClick={() => setCouponCode(null)}>{t("exitOffer.dismiss")}</Button>
         </div>
       </div>
     </div>

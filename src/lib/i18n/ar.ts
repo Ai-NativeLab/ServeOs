@@ -102,7 +102,7 @@ export const ar: ArabicMessages = {
   "postPurchase.title": "تضيفه إلى طلبك؟",
   "postPurchase.body": "{name} مقابل {price}، يصلك مع هذا الطلب بدون رسوم توصيل إضافية.",
   "postPurchase.bodyPickup": "{name} مقابل {price}، يكون جاهزًا مع هذا الطلب.",
-  "postPurchase.coupon": "تم تطبيق الكود {code}.",
+  "postPurchase.discounted": "يُطبَّق خصم عند إضافته.",
   "postPurchase.accept": "أضفه",
   "postPurchase.added": "تمت الإضافة كطلب رقم {number}.",
   "postPurchase.unavailable": "هذا العرض لم يعد متاحًا.",

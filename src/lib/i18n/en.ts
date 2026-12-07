@@ -91,7 +91,7 @@ export const en = {
   "postPurchase.title": "Add to your order?",
   "postPurchase.body": "{name} for {price}, delivered with this order — no extra delivery fee.",
   "postPurchase.bodyPickup": "{name} for {price}, ready with this order.",
-  "postPurchase.coupon": "Code {code} is applied.",
+  "postPurchase.discounted": "A discount is applied when you add it.",
   "postPurchase.accept": "Add it",
   "postPurchase.added": "Added as order #{number}.",
   "postPurchase.unavailable": "This offer is no longer available.",

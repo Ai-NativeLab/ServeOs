@@ -12,15 +12,17 @@ import { getOrderByToken, placeOrder, scheduleRefusal, type PlaceOrderResult } f
 import { orders } from "@/server/ordering/schema";
 import type { Order } from "@/server/ordering/schema";
 import { CouponRejectedError } from "@/server/promotions/errors";
-import { getConversionSettings } from "./settings";
+import { getConversionSettings, isOfferCouponLive } from "./settings";
 import { conversionEvents, orderLinks } from "./schema";
 import { OfferUnavailableError } from "./errors";
 
 /** How long after placing an order the offer is shown. */
 export const POST_PURCHASE_WINDOW_MS = 15 * 60_000;
 
+/** What the confirmation page renders. No coupon code (review #237): the
+ *  page only says a discount applies; the server applies the code itself. */
 export type PostPurchaseOffer = {
-  productId: string; nameEn: string; nameAr: string; imageUrl: string | null; unitPrice: number; couponCode: string | null;
+  productId: string; nameEn: string; nameAr: string; imageUrl: string | null; unitPrice: number; discounted: boolean;
 };
 
 /**
@@ -30,6 +32,11 @@ export type PostPurchaseOffer = {
  * menu, in stock and needs no choices.
  */
 export async function postPurchaseOfferFor(tenantId: string, order: Order, now = new Date()): Promise<PostPurchaseOffer | null> {
+  return (await resolveOffer(tenantId, order, now))?.offer ?? null;
+}
+
+/** The offer and, server-side only, the coupon code it applies. */
+async function resolveOffer(tenantId: string, order: Order, now: Date): Promise<{ offer: PostPurchaseOffer; couponCode: string | null } | null> {
   const settings = (await getConversionSettings(tenantId)).postPurchase;
   if (!settings.enabled || !settings.productId) return null;
   if (order.status !== "pending" || order.channel !== "web") return null;
@@ -44,7 +51,13 @@ export async function postPurchaseOfferFor(tenantId: string, order: Order, now =
   const menu = await getPublishedMenu(tenantId, order.branchId);
   const p = menu.categories.flatMap((c) => c.products).find((x) => x.id === settings.productId);
   if (!p || !p.inStock || p.variants.length > 0 || p.unitOfMeasure || p.modifierGroups.some((g) => g.required)) return null;
-  return { productId: p.id, nameEn: p.nameEn, nameAr: p.nameAr, imageUrl: p.imageUrl, unitPrice: p.effectivePrice, couponCode: settings.couponCode };
+  // The coupon is re-checked on every render: a paused, ended, used-up or
+  // unlimited coupon hides the offer rather than promising a discount.
+  if (settings.couponCode && !(await isOfferCouponLive(tenantId, settings.couponCode, order.branchId, now))) return null;
+  return {
+    offer: { productId: p.id, nameEn: p.nameEn, nameAr: p.nameAr, imageUrl: p.imageUrl, unitPrice: p.effectivePrice, discounted: settings.couponCode !== null },
+    couponCode: settings.couponCode,
+  };
 }
 
 /** Accepts the offer for the order behind `token`: places the linked order. */
@@ -53,8 +66,9 @@ export async function acceptPostPurchaseOffer(
 ): Promise<PlaceOrderResult> {
   const order = await getOrderByToken(tenantId, token);
   if (!order) throw new OfferUnavailableError("unknown order");
-  const offer = await postPurchaseOfferFor(tenantId, order, opts.now);
-  if (!offer) throw new OfferUnavailableError("no offer for this order");
+  const resolved = await resolveOffer(tenantId, order, opts.now ?? new Date());
+  if (!resolved) throw new OfferUnavailableError("no offer for this order");
+  const { offer, couponCode } = resolved;
   try {
     return await placeOrder(tenantId, {
       branchId: order.branchId, fulfillmentType: order.fulfillmentType,
@@ -65,7 +79,7 @@ export async function acceptPostPurchaseOffer(
       scheduledFor: order.scheduledFor ? order.scheduledFor.toISOString() : undefined,
       lines: [{ productId: offer.productId, quantity: 1, selectedOptionIds: [] }],
       channel: "web",
-      couponCode: offer.couponCode ?? undefined,
+      couponCode: couponCode ?? undefined,
       linkedTo: { orderId: order.id },
       now: opts.now,
       audit: { fingerprint: opts.fingerprint, actorType: "customer" },
@@ -79,7 +93,7 @@ export async function acceptPostPurchaseOffer(
           {
             action: "conversion.post_purchase_accepted", entityType: "order", entityId: placed.orderId,
             summary: `Post-purchase offer accepted: order #${placed.orderNumber} linked to #${order.orderNumber}`,
-            metadata: { firstOrderId: order.id, productId: offer.productId, couponCode: offer.couponCode },
+            metadata: { firstOrderId: order.id, productId: offer.productId, couponCode },
             actorType: "customer",
           },
           tx,

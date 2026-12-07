@@ -5,3 +5,4 @@ export { postPurchaseOfferFor, acceptPostPurchaseOffer, linkedOrderOf, orderLink
 export type { ProductRelated, ConversionEvent, OrderLink } from "./schema";
 export { lowStockCounts, recentOrderNotices, RECENT_NOTICES_MAX, type RecentOrderNotice } from "./urgency";
 export { conversionUptake, type ConversionUptake } from "./report";
+export { exitOfferForCheckout, revealExitOffer, type ExitOfferView, type ExitOfferReveal } from "./exit-offer";

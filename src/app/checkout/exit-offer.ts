@@ -7,6 +7,11 @@
 export const EXIT_OFFER_EVENT = "serveos:exit-offer-code";
 /** sessionStorage key: the offer is shown at most once per browser session. */
 export const EXIT_OFFER_SESSION_KEY = "serveos.exitOffer.shown";
+/** sessionStorage key: this tab's checkout session, the key the code endpoint
+ *  rate-limits by. A random id, nothing about the shopper. */
+export const CHECKOUT_SESSION_KEY = "serveos.checkout.session";
+/** Where the offer asks for its code once it fires. */
+export const EXIT_OFFER_ENDPOINT = "/api/storefront/exit-offer";
 /** On a touch device: this long without any interaction counts as leaving. */
 export const IDLE_MS = 45_000;
 

@@ -109,7 +109,7 @@ describe("conversion settings", () => {
     await expect(updateConversionSettings(t.id, { postPurchase: { enabled: true } }, audit)).rejects.toBeInstanceOf(ConversionSettingsError);
     await expect(updateConversionSettings(t.id, { exitOffer: { enabled: true, couponCode: "NOPE12", messageEn: "x", messageAr: "س" } }, audit)).rejects.toBeInstanceOf(ConversionSettingsError);
     await expect(updateConversionSettings(t.id, { urgency: { lowStockThreshold: 0 } }, audit)).rejects.toBeInstanceOf(ConversionSettingsError);
-    await createPromotion(t.id, { nameEn: "Stay", code: "STAY10", type: "percentage", value: "10", channels: ["web"] }, audit);
+    await createPromotion(t.id, { nameEn: "Stay", code: "STAY10", type: "percentage", value: "10", channels: ["web"], perCustomerLimit: 1 }, audit);
     const saved = await updateConversionSettings(t.id, {
       postPurchase: { enabled: true, productId: a.id },
       exitOffer: { enabled: true, couponCode: "stay10", messageEn: "Wait!", messageAr: "انتظر!" },
@@ -148,7 +148,7 @@ describe("post-purchase offer (a new order linked to the first)", () => {
 
   it("applies the configured coupon through the engine", async () => {
     const { t, first } = await withOffer("pp-coupon");
-    await createPromotion(t.id, { nameEn: "Half", code: "HALF50", type: "percentage", value: "50", channels: ["web"] }, audit);
+    await createPromotion(t.id, { nameEn: "Half", code: "HALF50", type: "percentage", value: "50", channels: ["web"], perCustomerLimit: 1 }, audit);
     await updateConversionSettings(t.id, { postPurchase: { couponCode: "HALF50" } }, audit);
     const linked = await acceptPostPurchaseOffer(t.id, first.statusToken, { fingerprint: emptyFingerprint() });
     expect(linked.total).toBe(5);
