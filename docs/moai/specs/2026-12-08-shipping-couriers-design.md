@@ -131,8 +131,9 @@ migration runner; no table rewrite).
 Milestone → order status: `awaiting_pickup`→`awaiting_pickup`;
 `picked_up | in_transit | out_for_delivery | delivery_failed`→`in_delivery`;
 `delivered`→`delivered`; `returning`→`returning`; `returned`→`returning` then
-`returned` (two history rows); `cancelled`→`cancelled` only from
-`awaiting_pickup`. A mapped move the state machine does not allow (an old event
+`returned` (two history rows); `cancelled`→`cancelled` from
+`awaiting_pickup` (through `cancelOrderWithShipment`, D10) and →`returning`
+from `in_delivery`. A mapped move the state machine does not allow (an old event
 arriving late) is stored, not applied.
 
 **Order-safety.** An event older than the shipment's `courier_status_at` updates
@@ -238,14 +239,57 @@ the progress steps. Strings in `src/lib/i18n` (en + ar, parity test).
 - **Webhook responses** after verification are always the courier's documented
   acknowledgement, including for a tracking number the tenant does not own.
 
+### D10. Review fixes (2026-12-07)
+
+- **One cancellation path.** `cancelOrderWithShipment` (`couriers/cancel.ts`)
+  is used by the staff cancel, the local cancel and a courier's own
+  cancellation: order → `cancelled`, shipment closed, stock reversed through
+  the idempotent ledger reversal (so a staff cancel followed by the courier's
+  confirming event, or a redelivery, never restocks twice), an owner
+  "refund owed" notice for a prepaid order, history and `shipment.cancelled`
+  audit. A courier "cancelled" while the order is `in_delivery` moves it to
+  `returning` (the parcel is out of the store); polling no longer treats
+  `cancelled` as terminal, so it keeps syncing until `returned`.
+- **Local cancel.** When the courier account behind an `awaiting_pickup`
+  shipment is disconnected, staff can "Cancel here only" after confirming they
+  also cancel it at the courier; refused while the courier is connected.
+- **Recoverable sends.** `sendToCourier` records a `pending` shipment (with the
+  client reference the courier stores) under the order lock before calling the
+  courier, then activates it. A definite refusal drops the row; a lost answer
+  (network, timeout, 5xx) leaves it pending and the merchant is told. The
+  worker's `reconcilePendingShipments` (rows older than 15 min) finds the
+  booking by tracking number or reference and cancels it at the courier, then
+  releases the row (`shipment.orphan_cancelled` / `shipment.booking_released`).
+- **Time budgets.** Worker route `maxDuration = 300`, courier calls started
+  only within 240 s (deadline checked before each call, the rest next tick);
+  orders page `maxDuration = 120`, bulk sends started only within 75 s, the rest
+  listed back to the merchant as "not attempted"; order page `maxDuration = 60`.
+- **Cash on delivery.** Recomputed from the locked order when the booking is
+  committed (`cod_changed` → cancelled at the courier); `markPaid` refuses
+  while a pending or active shipment is to collect cash before delivery unless
+  the merchant confirms the courier will not collect (audited). Bosta refuses a
+  prepaid order (U6) and a COD above 30,000 EGP before booking.
+- **Returned = not a sale** for the fiscal receipt sweep, manual e-invoice and
+  the customer directory's spend; a refund on a returned order never restocks.
+- **Polling.** Not before a shipment is 30 min old; a repeated status after a
+  different one (A→B→A) is a new event (dedupe key carries the courier's time);
+  J&T "no scans yet" is `notReady`, not a failure.
+- **Customer messages** follow the order: a "delivered" event on an order the
+  courier cancelled sends nothing.
+- **Webhook keys.** Owner-only "Rotate webhook URL" (new endpoint key and token,
+  old route deleted at once, audited `courier.webhook_rotated`). The token's
+  HMAC key is derived with HKDF-SHA256 from the master key under its own label
+  (`serveos/courier-webhook-token/v1`); the GCM tag is pinned to 16 bytes.
+
 ## Bosta (docs.bosta.co, OpenAPI v2.0.0)
 
 - Base `https://app.bosta.co/api/v2`; header `Authorization: <apiKey>` (no
   Bearer). — get-your-api-key
-- Create: `POST /deliveries?apiVersion=1`, `type: 10` (deliver), `cod` in EGP
+- Create: `POST /deliveries?apiVersion=1`, `type: 10` (deliver), `cod` in EGP,
+  positive for type 10 — prepaid orders refused (U6)
   (max 30,000), `dropOffAddress {city, cityId, districtName, firstLine,
   buildingNumber?, floor?, apartment?, secondLine?}`, `receiver {firstName,
-  lastName?, phone}`, `businessReference` = ServeOS order number,
+  lastName?, phone}`, `businessReference` = `ServeOS-<order number>-<shipment id>` (D10, U22),
   `webhookUrl`, `webhookCustomHeaders`. Response `data._id`,
   `data.trackingNumber`. — api.yaml `BusinessadddeliveryRequest`,
   `AddressCreateDelivery`
@@ -263,8 +307,8 @@ the progress steps. Strings in `src/lib/i18n` (en + ar, parity test).
   status via webhook
 - States (webhook page): 10, 11, 20 → `awaiting_pickup`; 21 → `picked_up`; 24,
   30 → `in_transit`; 41 → `out_for_delivery` for `SEND`, `returning` for `RTO`;
-  45 → `delivered` (`SEND`); 46 → `returned`; 47 → `delivery_failed`; 48, 49 →
-  `cancelled`; any state with type `RTO` before 46 → `returning`. Unmapped (raw):
+  45 → `delivered` (`SEND`); 46 → `returned`; 47 → `delivery_failed`; 48
+  (Terminated), 49 (Canceled) → `cancelled` (see U21); any state with type `RTO` before 46 → `returning`. Unmapped (raw):
   22, 23, 25, 40, 60, 100–105 and anything new.
 
 ## J&T Express Egypt (open.jtjms-eg.com)
@@ -310,17 +354,23 @@ documentation only.
 | U3 | Which Bosta states allow terminate | not documented | we call it only from `awaiting_pickup`; a refusal is shown to the merchant |
 | U4 | Bosta webhook retries, source IPs | not documented | idempotent store; no IP allow-list |
 | U5 | Bosta public tracking URL per shipment | only `https://bosta.co/tracking-shipments` is linked, with no parameter pattern | we link that page as-is and show the tracking number beside it; no per-shipment URL is invented |
-| U6 | Bosta `cod` for prepaid orders = 0 accepted | `cod` is required; 0 not shown in examples | we send 0 |
+| U6 | Bosta: how to ship a PREPAID order | **Contradicted, then undocumented.** api.yaml `BusinessadddeliveryRequest` has `required: [type, cod]` and its `type` text says "deliver (10): COD must be positive (Star collects money from customer)" — so `cod: 0` (what we used to send) breaks a documented rule. No other type or field for a fully prepaid parcel is documented (the "Prepaid Payments" page is a partial deposit, `escrowInfo`; a pricing flag `isZeroCodDiscountApplied` and the Shopify plugin's "treated as 0 COD" only hint) | **a prepaid order is refused for Bosta** before anything is booked (`prepaid_unsupported`, with a message to book it in Bosta's dashboard or use another courier) |
 | U7 | J&T webhook URL registration | not self-service in public docs; set by J&T staff | settings show the URL for the merchant to give J&T |
 | U8 | J&T push `digest` verification rule | docs show the same headers as requests but never say "verify base64(md5(bizContent+privateKey))" | we verify that way; a wrong digest is 401 |
 | U9 | J&T `orderType`, `serviceType`, `billCode` in addOrder response | in samples, not in the field tables | used as in the samples |
 | U10 | J&T allowed cancel states | inferred from error 145003201 "Picked up status can not be modified" | cancel only from `awaiting_pickup` |
 | U11 | J&T `scanType` English strings beyond the sample | only five appear in the Egypt sample | unknown strings stay raw |
 | U12 | J&T tracking link `https://www.jtexpress-eg.com/trajectoryQuery?waybillNo=` | read from the site's JS bundle, not a documented page | used; marked unverified in code |
-| U13 | Rate limits (both couriers) | not documented | bulk send is sequential, capped at 50; poll capped per run |
+| U13 | Rate limits (both couriers) | not documented | bulk send is sequential, capped at 50 and at a 75 s budget; poll capped per run and at a 240 s budget |
 | U14 | Bosta connection test on `GET /pickup-locations` with the raw API key | api.yaml's global security names a Bearer scheme; the how-to pages send the raw key | 401/403 read as refused credentials |
 | U15 | J&T connection test | the docs have no "ping"; a trace query for an impossible waybill exercises the signature | a documented signature error (145003031/145003030) is refused credentials |
 | U16 | J&T times (`scanTime`, `time`) are Cairo wall-clock | the docs give no zone | parsed as Africa/Cairo |
+| U17 | J&T `itemsValue` is the cash to collect | **Settled from the docs**: the addOrder field table (Egypt open platform page bundle) gives `itemsValue` as 「代收货款金额 (数值型)」 — "cash-on-delivery collection amount" (English page: "Amount of payment (numeric)"), currency `priceCurrency`; the declared value is `items[].itemValue`, insurance is `offerFee`. Error 145003112 "Not yet open COD business" fits. Not confirmed by a live call | COD stays in `itemsValue`; nothing refused |
+| U18 | Bosta `POST /deliveries/search` response shape | `DeliverySearchParams.businessReference` is documented ("Business reference to be searched for."), but the 200 response's `data` is typed as one object with no list schema, and no paging is documented | `findByReference` reads a single delivery, an array, or `data.deliveries[]`; only an exact `businessReference` match not in state 48/49 counts |
+| U19 | J&T: answers for "no such order" and "no scans yet" | `order/getOrders` (command 1, `serialNumber`) documents no not-found answer; `logistics/trace` documents none for a fresh waybill; `order/cancelOrder` documents neither not-found nor already-picked-up | an empty or non-matching list is "no booking" / "not ready" (`CourierTrackingNotReadyError`, not a failure); orderStatus 104 ("has been cancelled") is "no booking" |
+| U20 | Bosta webhook `timeStamp` unit | the field table types it `Number` with no unit; the sample payload's `1689252908261` (13 digits, 2023-07-13, matching its `deliveryPromiseDate`) is milliseconds | read as milliseconds; a value below 10^11 is read as seconds; every courier event time is clamped to [now − 2 years, now + 5 min] (a later time is read as now) |
+| U21 | Bosta 48 "Terminated" vs 49 "Canceled" | webhook page: 48 is pushed "when we fail to pick up your return order or collect your money from the end customer for 3 times"; 49 Canceled shows as "In progress" in Bosta's dashboard. Neither says whether the parcel is still at the merchant | both map to `cancelled`; before pickup the order is cancelled (stock back), after pickup it becomes `returning` and keeps syncing until 46 |
+| U22 | Bosta per-delivery `businessReference` length and uniqueness | `type: string`, no length or pattern; `uniqueBusinessReference` exists but is not searchable | `ServeOS-<order number>-<shipment uuid>` (unique per shipment) |
 
 ## Out of scope
 
