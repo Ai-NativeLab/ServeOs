@@ -10,22 +10,26 @@ ServeOS is a multi-tenant commerce and operations platform. Storefront orders, P
 
 Capabilities come from `src/server/verticals/registry.ts` (this table is generated from it):
 
-| Capability | restaurant | retail | pharmacy | timber |
-|---|---|---|---|---|
-| `modifiers` | ✅ | — | — | — |
-| `variants` | — | ✅ | ✅ | ✅ |
-| `stockTracking` | ✅ | ✅ | ✅ | ✅ |
-| `serviceCharge` | ✅ | — | — | — |
-| `dimensionalProducts` | — | — | — | ✅ |
-| `unitsOfMeasure` | — | — | — | ✅ |
-| `tradeAccounts` | — | — | — | ✅ |
-| `prescriptionUpload` | — | — | ✅ | — |
-| `pharmacistReview` | — | — | ✅ | — |
-| `taxClasses` | — | — | — | — |
-| `inventory` | ✅ | ✅ | ✅ | ✅ |
-| `recipes` | ✅ | — | — | — |
-| storefront template | `menu` | `shop` | `shop` | `shop` |
-| checkout adjustments | vat, service_charge | vat | vat | vat |
+| Capability | restaurant | retail | pharmacy | timber | online_store |
+|---|---|---|---|---|---|
+| `modifiers` | ✅ | — | — | — | — |
+| `variants` | — | ✅ | ✅ | ✅ | ✅ |
+| `stockTracking` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `serviceCharge` | ✅ | — | — | — | — |
+| `dimensionalProducts` | — | — | — | ✅ | — |
+| `unitsOfMeasure` | — | — | — | ✅ | — |
+| `tradeAccounts` | — | — | — | ✅ | — |
+| `prescriptionUpload` | — | — | ✅ | — | — |
+| `pharmacistReview` | — | — | ✅ | — | — |
+| `taxClasses` | — | — | — | — | — |
+| `inventory` | ✅ | ✅ | ✅ | ✅ | ✅ |
+| `recipes` | ✅ | — | — | — | — |
+| `shipping` | — | ✅ | ✅ | — | ✅ |
+| `landingPages` | — | — | — | — | ✅ (declared; S4) |
+| `orderProtection` | ✅ (declared; G6) | ✅ | ✅ | ✅ | ✅ |
+| `premises` | ✅ | ✅ | ✅ | ✅ | — |
+| storefront template | `menu` | `shop` | `shop` | `shop` | `store` |
+| checkout adjustments | vat, service_charge | vat | vat | vat | vat |
 
 `stockTracking` is a legacy alias of `inventory` kept for the migration window; `taxClasses` is off everywhere.
 
@@ -36,7 +40,9 @@ What that means per vertical:
 - **Pharmacy** — products can be flagged `requires_prescription`. Ordering one requires a signed-in customer with an uploaded, still-pending prescription; the order is placed with `rx_review_status = pending` and, while it is pending, can only be rejected or cancelled. A user with `rx:review` approves or rejects the prescription, which sets the order's `rx_review_status`.
 - **Timber** — dimensional products priced by `m`, `m2` or `bf` from length/width/thickness entered at order time; cut-to-size stock consumes a board and returns the offcut (3 mm kerf, offcuts under 300 mm are discarded — `src/server/inventory/service.ts`); trade accounts (approved customers with a trade discount percentage).
 
-Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enum). There is no dine-in or table service.
+- **Online store** (S1, `docs/moai/specs/2026-12-08-online-store-vertical-design.md`) — a seller with no premises. Registration creates one implicit branch (no hours, always open unless paused); the setup checklist is products → shipping zone → go live; the Branches nav and the hours/delivery-area settings are hidden. Orders ship to an address through shipping zones; web pickup and branch delivery are refused. Variants and stock as retail.
+
+Fulfillment is **pickup, delivery or shipping** (`fulfillment_type` enum). Shipping is offered when the vertical has the `shipping` capability and the tenant has an active shipping zone (`src/server/shipping`: covered governorates/areas, fee, free-shipping threshold, estimate in days); a shipped order follows the delivery status path, with `out_for_delivery` shown as "Shipped" until courier states arrive (S6). There is no dine-in or table service.
 
 ## 3. Modules
 
