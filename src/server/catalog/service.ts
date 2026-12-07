@@ -33,6 +33,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
 import { applyPrimaryImageUrl } from "./images";
 import { countLiveProducts, productHasSalesOnTx } from "./archive";
+import { ratingsForProducts } from "@/server/reviews/service";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -474,6 +475,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
       .where(inArray(productImages.productId, productIds))
       .orderBy(productImages.sortOrder, productImages.createdAt);
     const imagesByProduct = groupBy(imageRows, (i) => i.productId);
+    const ratings = await ratingsForProducts(tx, productIds);
 
     const prodsByCat = groupBy(
       prodRows.map((p) => ({
@@ -487,6 +489,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         requiresPrescription: p.requiresPrescription,
         imageUrl: p.imageUrl,
         images: (imagesByProduct[p.id] ?? []).map((i) => i.url),
+        rating: ratings.get(p.id) ?? null,
         brand: p.brand,
         variants: (variantsByProduct[p.id] ?? []).map((v) => ({
           id: v.id, nameEn: v.nameEn, nameAr: v.nameAr,

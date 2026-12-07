@@ -106,6 +106,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/catalog/archive.ts",
   "src/server/catalog/bulk.ts",
   "src/server/catalog/import-export.ts",
+  // G9 reviews: submission (customer) and moderation (staff) each emit.
+  "src/server/reviews/service.ts",
   "src/server/inventory/service.ts",
   "src/server/inventory/recipes.ts",
   "src/server/purchasing/service.ts",

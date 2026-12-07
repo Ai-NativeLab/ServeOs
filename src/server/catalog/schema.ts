@@ -169,6 +169,8 @@ export interface PublishedMenu {
       imageUrl: string | null;
       /** G9: every gallery image, primary first. Empty when the product has none. */
       images: string[];
+      /** G9: approved reviews only; null until the first one is approved. */
+      rating: { average: number; count: number } | null;
       brand: string | null;
       inStock: boolean;
       variants: Array<{ id: string; nameEn: string; nameAr: string; price: number; inStock: boolean }>;

@@ -17,6 +17,8 @@ import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
 import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
+import { ReviewForm } from "./ReviewForm";
+import { getReviewableOrder } from "@/server/reviews/service";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -63,6 +65,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
     fiscalEnabled ? getSaleFiscalStatusByToken(tenant.id, token) : null,
   ]);
   const fiscalView = orderFiscalView({ fiscalEnabled, fiscal });
+  // G9: a completed order's lines can each be reviewed once; the link this
+  // page was opened with is the proof of purchase.
+  const reviewable = order.status === "completed" ? await getReviewableOrder(tenant.id, token) : null;
   const branch = branches.find((b) => b.id === order.branchId) ?? null;
   const areas = order.fulfillmentType === "delivery" && order.deliveryAreaId
     ? await listDeliveryAreas(tenant.id, order.branchId)
@@ -240,6 +245,29 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           )}
           <p className="mt-2 text-muted-foreground">{orderPaymentLine({ t }, order)}</p>
         </section>
+
+        {reviewable && reviewable.lines.length > 0 && (
+          <section className="card-lift mt-4 rounded-2xl border border-border bg-card p-5 text-sm" aria-labelledby="review-heading">
+            <h2 id="review-heading" className="eyebrow text-muted-foreground">{t("review.formTitle")}</h2>
+            <p className="mt-1 text-xs text-muted-foreground">{t("review.formHint")}</p>
+            <ul className="mt-3 space-y-4">
+              {reviewable.lines.map((line) => (
+                <li key={line.orderItemId}>
+                  {line.review ? (
+                    <p className="text-ink">
+                      {text(line.nameEn, line.nameAr)} — {t("review.yourRating", { n: line.review.rating })} ·{" "}
+                      <span className="text-muted-foreground">
+                        {t(line.review.status === "approved" ? "review.statusApproved" : line.review.status === "hidden" ? "review.statusHidden" : "review.statusPending")}
+                      </span>
+                    </p>
+                  ) : (
+                    <ReviewForm token={token} orderItemId={line.orderItemId} name={text(line.nameEn, line.nameAr)} />
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
 
         {whatsappNumber && (
           <a

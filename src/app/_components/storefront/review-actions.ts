@@ -1,0 +1,43 @@
+"use server";
+import { revalidatePath } from "next/cache";
+import { getI18n } from "@/lib/i18n/server";
+import type { MessageKey } from "@/lib/i18n";
+import { listApprovedReviews, submitReview, type StorefrontReview } from "@/server/reviews/service";
+import { storefrontOrigin, storefrontTenantFromHost } from "./storefront-host";
+
+/** The product sheet's review list — approved reviews of a product of THIS store. */
+export async function loadProductReviewsAction(productId: string): Promise<StorefrontReview[]> {
+  const tenant = await storefrontTenantFromHost();
+  if (!tenant || typeof productId !== "string" || !/^[0-9a-f-]{36}$/i.test(productId)) return [];
+  return listApprovedReviews(tenant.id, productId);
+}
+
+const ERRORS: Record<string, MessageKey> = {
+  invalid: "review.errInvalid",
+  rate_limited: "review.errRateLimited",
+  not_found: "review.errNotFound",
+  not_completed: "review.errNotCompleted",
+  already_reviewed: "review.errAlready",
+};
+
+/**
+ * A review from the order page. The status token in the URL the buyer holds is
+ * the proof of purchase; the server checks it names a COMPLETED order that
+ * owns this line. Bound to (token, orderItemId) by the page.
+ */
+export async function submitReviewAction(
+  token: string, orderItemId: string, _prev: { ok?: boolean; error?: string } | undefined, formData: FormData,
+): Promise<{ ok?: boolean; error?: string }> {
+  const { t } = await getI18n();
+  const tenant = await storefrontTenantFromHost();
+  if (!tenant) return { error: t("review.errNotFound") };
+  const res = await submitReview(tenant.id, {
+    statusToken: token,
+    orderItemId,
+    rating: Number(formData.get("rating")),
+    body: String(formData.get("body") ?? ""),
+  }, await storefrontOrigin());
+  if (!res.ok) return { error: t(ERRORS[res.code]) };
+  revalidatePath(`/order/${token}`);
+  return { ok: true };
+}

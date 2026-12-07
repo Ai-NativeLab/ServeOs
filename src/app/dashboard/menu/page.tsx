@@ -22,6 +22,7 @@ import {
 const CATALOG_TOOLS = [
   { href: "/dashboard/menu/bulk", label: "Bulk edit" },
   { href: "/dashboard/menu/import", label: "Import / export" },
+  { href: "/dashboard/menu/reviews", label: "Reviews" },
   { href: "/dashboard/menu/archived", label: "Archived" },
 ];
 
