@@ -9,7 +9,7 @@ import { publishTenantEvent } from "@/server/realtime/publish";
 import { orders, type Order } from "@/server/ordering/schema";
 import { orderPayments } from "@/server/pos/tender-schema";
 import { paymentAttempts, paymentGatewayEvents, type PaymentAttempt, type PaymentGatewayConfig } from "./schema";
-import { loadTenantGateway, resolveGatewayTenant } from "./config";
+import { loadTenantGateway, resolveDisconnectedGatewayTenant, resolveGatewayTenant } from "./config";
 import { peekWebhookAccount } from "./registry";
 import { toMinorUnits } from "./minor-units";
 import { WebhookPayloadError, WebhookSignatureError } from "./errors";
@@ -83,8 +83,12 @@ export async function ingestGatewayWebhook(provider: GatewayProvider, raw: RawWe
 
   const tenantId = await resolveGatewayTenant(provider, claimed.merchantAccountId);
   // Unknown account: nothing to verify with, nothing to store. 200 so a
-  // misconfigured sender does not retry forever against us.
-  if (!tenantId) return { http: 200, outcome: "ignored" };
+  // misconfigured sender does not retry forever against us. An account its
+  // tenant DISCONNECTED may still be finishing a payment that was in progress.
+  if (!tenantId) {
+    const former = await resolveDisconnectedGatewayTenant(provider, claimed.merchantAccountId);
+    return former ? callbackAfterDisconnect(former, provider, raw) : { http: 200, outcome: "ignored" };
+  }
   const conn = await loadTenantGateway(tenantId);
   if (!conn) return { http: 200, outcome: "ignored" };
 
@@ -112,6 +116,70 @@ export async function ingestGatewayWebhook(provider: GatewayProvider, raw: RawWe
     await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [result.orderId] });
   }
   return result;
+}
+
+/** Evidence rows kept per order for callbacks that arrive after a disconnect. */
+const AFTER_DISCONNECT_PER_ORDER = 5;
+
+/**
+ * #49 review: a success callback for a payment that was IN PROGRESS when the
+ * tenant disconnected. The keys are gone, so nothing can verify it — but the
+ * customer may well have paid. It is stored as `unverified` (which holds the
+ * order from expiring), audited, and the owner is alerted once per order. If
+ * the owner reconnects the same account, the payments worker verifies it
+ * (signature with the new keys, then the transaction inquiry) and applies it.
+ * Anything not matching an open attempt is ignored without storing a row.
+ */
+async function callbackAfterDisconnect(tenantId: string, provider: GatewayProvider, raw: RawWebhook): Promise<WebhookResult> {
+  let obj: Record<string, unknown>;
+  try {
+    const body = JSON.parse(raw.body) as { obj?: unknown };
+    obj = typeof body.obj === "object" && body.obj !== null ? (body.obj as Record<string, unknown>) : {};
+  } catch {
+    return { http: 400, outcome: "malformed" };
+  }
+  const id = (v: unknown) => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? String(v) : typeof v === "string" && /^\d{1,20}$/.test(v) ? v : null);
+  const order = typeof obj.order === "object" && obj.order !== null ? (obj.order as Record<string, unknown>) : {};
+  const txnId = id(obj.id);
+  const gatewayOrderId = id(order.id);
+  const looksPaid = obj.success === true && obj.pending !== true && obj.is_refunded !== true && obj.is_voided !== true && obj.has_parent_transaction !== true;
+  if (!txnId || !gatewayOrderId || !looksPaid) return { http: 200, outcome: "ignored" };
+
+  const out = await withTenant(tenantId, async (tx) => {
+    const [attempt] = await tx.select().from(paymentAttempts)
+      .where(and(eq(paymentAttempts.provider, provider), eq(paymentAttempts.gatewayOrderId, gatewayOrderId), eq(paymentAttempts.status, "created"))).limit(1);
+    if (!attempt) return null;
+    const [{ n }] = await tx.select({ n: count() }).from(paymentGatewayEvents)
+      .where(and(eq(paymentGatewayEvents.orderId, attempt.orderId), eq(paymentGatewayEvents.kind, "after_disconnect")));
+    if (Number(n) >= AFTER_DISCONNECT_PER_ORDER) return null;
+    const [event] = await tx.insert(paymentGatewayEvents).values({
+      tenantId, provider, eventKey: `after_disconnect:${txnId}`, processorTxnId: txnId, gatewayOrderId, orderId: attempt.orderId,
+      kind: "after_disconnect", signatureValid: false, outcome: "unverified", rawPayload: rawPayload(raw), processedAt: new Date(),
+    }).onConflictDoNothing().returning({ id: paymentGatewayEvents.id });
+    if (!event) return { orderId: attempt.orderId };
+    if (Number(n) === 0) {
+      const [o] = await tx.select().from(orders).where(eq(orders.id, attempt.orderId)).limit(1);
+      await recordAuditEvent(
+        { tenantId, branchId: o?.branchId ?? null, actorUserId: null, fingerprint: emptyFingerprint() },
+        {
+          action: "payment.gateway_callback_after_disconnect", entityType: "order", entityId: attempt.orderId,
+          summary: `Online payment reported for order #${o?.orderNumber ?? ""} after the gateway was disconnected (unverified)`,
+          metadata: { provider, processorTxnId: txnId, gatewayOrderId, attemptId: attempt.id },
+          actorType: "system",
+        },
+        tx,
+      );
+      await notify({ tenantId }, {
+        type: "system_alert", severity: "critical",
+        title: `Online payment after disconnect — order #${o?.orderNumber ?? ""}`,
+        body: "Paymob reported a successful payment for this order after you disconnected Paymob, so ServeOS cannot verify it. The order is held, not marked paid. Check the payment in your Paymob dashboard; reconnecting the same Paymob account lets ServeOS verify and apply it automatically.",
+        entityType: "order", entityId: attempt.orderId, branchId: o?.branchId,
+        targets: [{ role: "owner" }], channels: ["in_app"],
+      }, tx);
+    }
+    return { orderId: attempt.orderId };
+  });
+  return out ? { http: 200, outcome: "unverified", orderId: out.orderId } : { http: 200, outcome: "ignored" };
 }
 
 function rawPayload(raw: RawWebhook): Record<string, unknown> {

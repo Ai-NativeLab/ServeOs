@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne, or } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
@@ -137,11 +137,19 @@ export async function connectGateway(actor: GatewayActor, input: ConnectGatewayI
   const saved = await withTenant(actor.tenantId, async (tx) => {
     // Control-plane routing: one tenant per gateway account (see the table's JSDoc).
     const [held] = await tx.select({ tenantId: paymentGatewayAccounts.tenantId }).from(paymentGatewayAccounts)
-      .where(and(eq(paymentGatewayAccounts.provider, input.provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId), ne(paymentGatewayAccounts.tenantId, actor.tenantId)))
+      .where(and(
+        eq(paymentGatewayAccounts.provider, input.provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId),
+        ne(paymentGatewayAccounts.tenantId, actor.tenantId), isNull(paymentGatewayAccounts.disconnectedAt),
+      ))
       .limit(1);
     if (held) throw new GatewayAccountInUseError();
+    // This tenant's previous routing (connected or not), and a row left by
+    // another tenant's earlier disconnect of THIS account, both give way.
     await tx.delete(paymentGatewayAccounts)
-      .where(and(eq(paymentGatewayAccounts.tenantId, actor.tenantId), eq(paymentGatewayAccounts.provider, input.provider)));
+      .where(and(eq(paymentGatewayAccounts.provider, input.provider), or(
+        eq(paymentGatewayAccounts.tenantId, actor.tenantId),
+        and(eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId), isNotNull(paymentGatewayAccounts.disconnectedAt)),
+      )));
     await tx.insert(paymentGatewayAccounts).values({ provider: input.provider, merchantAccountId, tenantId: actor.tenantId });
 
     const values = {
@@ -212,7 +220,10 @@ export async function disconnectGateway(actor: GatewayActor): Promise<void> {
   await withTenant(actor.tenantId, async (tx) => {
     const [cfg] = await tx.select().from(paymentGatewayConfigs).limit(1);
     if (!cfg) throw new GatewayNotConnectedError();
-    await tx.delete(paymentGatewayAccounts)
+    // #49 review: the routing row stays, marked disconnected, so a callback for
+    // a payment already in progress still reaches this tenant — stored and
+    // alerted, never applied (the keys are gone, so nothing can verify it).
+    await tx.update(paymentGatewayAccounts).set({ disconnectedAt: new Date() })
       .where(and(eq(paymentGatewayAccounts.tenantId, actor.tenantId), eq(paymentGatewayAccounts.provider, cfg.provider)));
     await tx.delete(paymentGatewayConfigs).where(eq(paymentGatewayConfigs.id, cfg.id));
     await recordAuditEvent(
@@ -285,10 +296,18 @@ export async function loadTenantGateway(tenantId: string): Promise<{ config: Pay
   return { config: cfg, gateway: buildGateway(connectionOf(cfg)) };
 }
 
-/** Control-plane: which tenant a gateway account belongs to. Runs outside withTenant — the tenant is what it finds. */
+/** Control-plane: which tenant a CONNECTED gateway account belongs to. Runs outside withTenant — the tenant is what it finds. */
 export async function resolveGatewayTenant(provider: GatewayProvider, merchantAccountId: string): Promise<string | null> {
   const [row] = await db.select({ tenantId: paymentGatewayAccounts.tenantId }).from(paymentGatewayAccounts)
-    .where(and(eq(paymentGatewayAccounts.provider, provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId)))
+    .where(and(eq(paymentGatewayAccounts.provider, provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId), isNull(paymentGatewayAccounts.disconnectedAt)))
+    .limit(1);
+  return row?.tenantId ?? null;
+}
+
+/** Control-plane: the tenant that DISCONNECTED this account, if any — for callbacks of payments that were in progress. */
+export async function resolveDisconnectedGatewayTenant(provider: GatewayProvider, merchantAccountId: string): Promise<string | null> {
+  const [row] = await db.select({ tenantId: paymentGatewayAccounts.tenantId }).from(paymentGatewayAccounts)
+    .where(and(eq(paymentGatewayAccounts.provider, provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId), isNotNull(paymentGatewayAccounts.disconnectedAt)))
     .limit(1);
   return row?.tenantId ?? null;
 }

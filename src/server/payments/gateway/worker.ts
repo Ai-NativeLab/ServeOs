@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent } from "@/server/audit/service";
@@ -12,6 +12,7 @@ import { sweepExpiredOnlinePayments } from "./expiry";
 import { settleUnknownRefunds } from "./refunds";
 import { decide, finisher, verifyWithGateway, type Verification } from "./webhook";
 import type { ParsedWebhook } from "./types";
+import { WebhookPayloadError, WebhookSignatureError } from "./errors";
 
 /**
  * The payments worker (#49), behind `/api/payments/worker`, every 15 minutes:
@@ -56,7 +57,9 @@ type StoredPayload = { body?: unknown; hmac?: unknown };
 /** Re-asks the gateway about each `unverified` success callback of one tenant and applies its answer. */
 export async function retryUnverifiedPayments(tenantId: string, now = new Date()): Promise<{ decided: number; pending: number }> {
   const events = await withTenant(tenantId, (tx) => tx.select().from(paymentGatewayEvents)
-    .where(and(eq(paymentGatewayEvents.outcome, "unverified"), eq(paymentGatewayEvents.signatureValid, true)))
+    // Includes callbacks stored after a disconnect (signature not checkable
+    // then): `parseWebhook` below verifies their signature with today's keys.
+    .where(eq(paymentGatewayEvents.outcome, "unverified"))
     .orderBy(asc(paymentGatewayEvents.createdAt)).limit(BATCH));
   if (events.length === 0) return { decided: 0, pending: 0 };
   // Disconnected: nothing to ask with. The events stay `unverified` (and their
@@ -66,6 +69,7 @@ export async function retryUnverifiedPayments(tenantId: string, now = new Date()
   let decided = 0;
   let pending = 0;
   for (const ev of events) {
+    let badSignature = false;
     let parsed: ParsedWebhook | null = null;
     let verification: Verification = { outcome: "unreachable" };
     if (conn) {
@@ -75,14 +79,20 @@ export async function retryUnverifiedPayments(tenantId: string, now = new Date()
         const payload = ev.rawPayload as StoredPayload;
         parsed = conn.gateway.parseWebhook({ body: JSON.stringify(payload.body), query: new URLSearchParams({ hmac: String(payload.hmac ?? "") }) });
         verification = await verifyWithGateway(conn.gateway, parsed);
-      } catch {
+      } catch (e) {
         parsed = null;
+        badSignature = e instanceof WebhookSignatureError || e instanceof WebhookPayloadError;
       }
     }
     const outcome = await withTenant(tenantId, async (tx) => {
       const [locked] = await tx.select().from(paymentGatewayEvents).where(eq(paymentGatewayEvents.id, ev.id)).for("update").limit(1);
       if (!locked || locked.outcome !== "unverified") return "skipped" as const;
       const tries = locked.verificationAttempts + 1;
+      // Does not verify with the connected account's secret: never a payment of ours.
+      if (badSignature) {
+        await tx.update(paymentGatewayEvents).set({ outcome: "ignored", processedAt: now, verificationAttempts: tries }).where(eq(paymentGatewayEvents.id, ev.id));
+        return "decided" as const;
+      }
       await tx.update(paymentGatewayEvents).set({ verificationAttempts: sql`${paymentGatewayEvents.verificationAttempts} + 1` }).where(eq(paymentGatewayEvents.id, ev.id));
       if (conn && parsed && verification.outcome !== "unreachable") {
         const r = await decide(tx, tenantId, conn.config, parsed, verification, finisher(tx, ev.id));
