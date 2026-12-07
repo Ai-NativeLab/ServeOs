@@ -25,6 +25,7 @@ import { isMethodEnabled } from "@/server/payments/offline/methods";
 import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
 import { findClaimableProof, markProofAttached } from "@/server/payments/offline/proof-upload";
 import { assertFinite } from "@/shared/errors";
+import { conversionEvents } from "@/server/conversion/schema";
 import { orders, orderItems, orderItemBundles, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
 import { canTransition } from "./state-machine";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
@@ -51,6 +52,9 @@ export type PlaceOrderLine = {
   /** P4: required when the product is dimensional (unitOfMeasure set),
    *  rejected when it isn't — never silently ignored either way. */
   dimensions?: { lengthMm?: number; widthMm?: number; thicknessMm?: number };
+  /** The line was added from a cross-sell suggestion (conversion spec §4):
+   *  recorded in `conversion_events` for the uptake report, nothing else. */
+  origin?: "cross_sell";
 };
 /** One modifier selection as the till itself recorded it — ids AND names,
  *  because a replayed line may resolve against a catalog where the id no
@@ -157,6 +161,13 @@ export type PlaceOrderInput = {
    * forever even after the page re-reads the live offers.
    */
   expectedPromotionIds?: string[];
+  /**
+   * A post-purchase order linked to a PENDING order of the same branch and
+   * fulfilment (conversion spec §4): it rides the first order's delivery, so
+   * no delivery fee is charged and the area minimum does not apply. Checked
+   * inside this transaction; only server code sets it (never a request body).
+   */
+  linkedTo?: { orderId: string };
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
@@ -613,11 +624,18 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       const [area] = await tx.select().from(deliveryAreas)
         .where(and(eq(deliveryAreas.id, input.areaId), eq(deliveryAreas.branchId, input.branchId), eq(deliveryAreas.isActive, true))).limit(1);
       if (!area) throw new AreaNotDeliverableError();
-      if (subtotal < Number(area.minOrderAmount)) throw new MinimumOrderNotMetError(money(Number(area.minOrderAmount)));
-      deliveryFee = Number(area.deliveryFee);
+      if (!input.linkedTo && subtotal < Number(area.minOrderAmount)) throw new MinimumOrderNotMetError(money(Number(area.minOrderAmount)));
+      deliveryFee = input.linkedTo ? 0 : Number(area.deliveryFee);
       deliveryAreaId = area.id;
       deliveryAreaName = area.nameEn;
       deliveryAddress = input.addressText.trim();
+    }
+
+    if (input.linkedTo) {
+      const [first] = await tx.select().from(orders).where(eq(orders.id, input.linkedTo.orderId)).limit(1);
+      if (!first || first.status !== "pending" || first.branchId !== input.branchId || first.fulfillmentType !== input.fulfillmentType) {
+        throw new OrderValidationError("the order this one is linked to is no longer open");
+      }
     }
 
     // 3b. Trade-account discount (P4, decision T5) — a flat % off the
@@ -837,6 +855,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       nameEn: b.nameEn, nameAr: b.nameAr, bundleDiscount: money(b.bundleDiscount),
     }]));
     if (bundleRows.length > 0) await tx.insert(orderItemBundles).values(bundleRows);
+    // Cross-sell uptake (conversion spec §4, §7): one row per suggested line.
+    const crossSold = input.lines.filter((l) => l.origin === "cross_sell")
+      .map((l) => ({ tenantId, kind: "cross_sell_added" as const, orderId: order.id, productId: l.productId }));
+    if (crossSold.length > 0) await tx.insert(conversionEvents).values(crossSold);
 
     // Promotion uses (spec §7-§8): claimed here — after the per-tenant
     // advisory lock above, so two shoppers racing for a code's last use are

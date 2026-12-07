@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { quantityTiersByProduct } from "./_components/storefront/quantity-tiers";
 import type { StorefrontConversion } from "./_components/storefront/conversion";
+import { crossSellMap, getConversionSettings } from "@/server/conversion";
 import { loadPromotionRules } from "@/server/promotions";
 import { liveFreeDeliveryThreshold } from "@/lib/promotions";
 import { notFound } from "next/navigation";
@@ -89,7 +90,11 @@ export default async function Home({
     const ruleCtx = activeBranch ? { now, timeZone: tenant.timezone, channel: "web" as const, branchId: activeBranch.id } : null;
     const freeDeliveryThreshold = ruleCtx ? liveFreeDeliveryThreshold(webRules, ruleCtx) : null;
     // Conversion tools (#237): live quantity-offer tiers per product.
-    const conversion: StorefrontConversion = { quantityTiers: ruleCtx ? quantityTiersByProduct(webRules, ruleCtx) : {} };
+    const conversionSettings = await getConversionSettings(tenant.id);
+    const conversion: StorefrontConversion = {
+      quantityTiers: ruleCtx ? quantityTiersByProduct(webRules, ruleCtx) : {},
+      crossSell: await crossSellMap(tenant.id, { oftenBoughtTogether: conversionSettings.crossSell.oftenBoughtTogether, now }),
+    };
     const activeAreas = areas.filter((a) => a.isActive);
 
     const openLabel = !openState

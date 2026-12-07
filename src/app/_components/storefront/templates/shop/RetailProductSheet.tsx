@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { QuantityTier } from "@/lib/promotion-rules";
 import { QuantityTierPicker } from "../../QuantityTierPicker";
 import { BundleContents } from "../../BundleContents";
+import { CrossSellStrip } from "../../CrossSellStrip";
 import { productText } from "../../bilingual";
 import { useI18n } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n";
@@ -18,7 +19,7 @@ const DIMENSION_LABEL: Record<DimensionField, MessageKey> = {
 };
 
 export function RetailProductSheet({
-  product, open, onOpenChange, onAdd, currency, tiers = [],
+  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion,
 }: {
   product: MenuProduct | null;
   open: boolean;
@@ -26,6 +27,10 @@ export function RetailProductSheet({
   onAdd: (product: MenuProduct, variantId: string | null, quantity: number, dimensions?: CartLine["dimensions"]) => void;
   /** Live quantity-offer tiers for this product (conversion spec §2). */
   tiers?: QuantityTier[];
+  /** Cross-sell (conversion spec §4): sellable suggestions, possibly none. */
+  suggestions?: MenuProduct[];
+  onAddSuggestion?: (p: MenuProduct) => void;
+  onOpenSuggestion?: (p: MenuProduct) => void;
   currency: string;
 }) {
   const { t, money, text: pick, locale } = useI18n();
@@ -166,6 +171,10 @@ export function RetailProductSheet({
           {!isDimensional && (
             <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
           )}
+          <CrossSellStrip
+            title="crossSell.goesWellWith" products={suggestions} currency={currency}
+            onAdd={(p) => onAddSuggestion?.(p)} onOpen={(p) => onOpenSuggestion?.(p)}
+          />
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

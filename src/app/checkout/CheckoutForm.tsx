@@ -312,7 +312,7 @@ export function CheckoutForm({
           expectedPromotionIds: promotionSent.current.promotionIds,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
-            dimensions: l.dimensions,
+            dimensions: l.dimensions, origin: l.origin,
           })),
         },
       });

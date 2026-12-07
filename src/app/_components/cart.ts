@@ -20,6 +20,8 @@ export type CartLine = {
   dimensions?: { lengthMm?: number; widthMm?: number; thicknessMm?: number };
   /** P3: prescription-only medicine requiring prescription upload at checkout */
   requiresPrescription?: boolean;
+  /** Added from a cross-sell suggestion (#237): reported as uptake, nothing else. */
+  origin?: "cross_sell";
 };
 
 export type Cart = { branchId: string | null; lines: CartLine[] };

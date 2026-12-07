@@ -85,6 +85,8 @@ export async function POST(req: NextRequest) {
               ? (line.selectedOptionIds as unknown[]).map(String)
               : [],
             dimensions: parseDimensions(line.dimensions),
+            // Cross-sell uptake (#237): recorded, never priced differently.
+            ...(line.origin === "cross_sell" ? { origin: "cross_sell" as const } : {}),
           };
         })
       : [],

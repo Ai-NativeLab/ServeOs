@@ -174,8 +174,9 @@ refunds exactly what was paid for the bundle. Nothing re-prices the remaining co
 
 - **Merchant-chosen:** `product_related (tenant_id, product_id, related_product_id,
   sort_order)`, up to 8 per product, FORCE RLS.
-- **Fallback — "often bought together":** when a product has no merchant-chosen related
-  products, the products that appeared most often in the same **completed** orders of the
+- **Fallback — "often bought together"** (setting `crossSell.oftenBoughtTogether`, **off by
+  default**, so a store that never set anything shows nothing new): when a product has no
+  merchant-chosen related products, the products that appeared most often in the same **completed** orders of the
   store in the last 90 days (at least 2 co-occurrences, most recent 500 such orders
   scanned), published and available only. Computed on request, cached per request; no
   table.

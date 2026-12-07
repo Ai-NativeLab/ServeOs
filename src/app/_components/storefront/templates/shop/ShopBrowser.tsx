@@ -1,5 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
+import { suggestedProducts } from "../../CrossSellStrip";
+import { cartSuggestions } from "@/lib/cross-sell";
 import { NO_CONVERSION, type StorefrontConversion } from "../../conversion";
 import type { PublishedMenu } from "@/server/catalog/schema";
 import {
@@ -95,6 +97,26 @@ export function ShopBrowser({
     setAnnouncement(quantityAnnouncement(text(p.nameEn, p.nameAr), getSimpleProductQuantity(next, p.id, branchId), t));
   }
 
+  // Cross-sell (conversion spec §4): one tap adds a product with no choices;
+  // anything else opens its sheet.
+  const allProducts = menu.categories.flatMap((c) => c.products);
+  function addSuggested(p: MenuProduct) {
+    if (needsBranchPick) {
+      setBranchPickFor(p.id);
+      return;
+    }
+    const next = addLine(branchId, {
+      productId: p.id, nameEn: p.nameEn, nameAr: p.nameAr, quantity: 1, unitPrice: p.effectivePrice,
+      selectedOptionIds: [], modifierSummaryEn: "", requiresPrescription: p.requiresPrescription, origin: "cross_sell",
+    });
+    setCart(next);
+    setAnnouncement(quantityAnnouncement(text(p.nameEn, p.nameAr), getSimpleProductQuantity(next, p.id, branchId), t));
+  }
+  function openSuggested(p: MenuProduct) {
+    setDrawerOpen(false);
+    setActiveProduct(p);
+  }
+
   const itemCount = cart.lines.reduce((s, l) => s + l.quantity, 0);
   const visible = filterCatalog(menu.categories, query);
 
@@ -148,6 +170,9 @@ export function ShopBrowser({
             onAdd={add}
             currency={currency}
             tiers={activeProduct ? conversion.quantityTiers[activeProduct.id] : undefined}
+            suggestions={activeProduct ? suggestedProducts(allProducts, conversion.crossSell[activeProduct.id] ?? [], [activeProduct.id]) : []}
+            onAddSuggestion={addSuggested}
+            onOpenSuggestion={setActiveProduct}
           />
           <BranchPickSheet
             branches={branches}
@@ -165,6 +190,9 @@ export function ShopBrowser({
             open={drawerOpen}
             onOpenChange={setDrawerOpen}
             onSetQuantity={(i, q) => setCart(setLineQuantity(i, q))}
+            suggestions={suggestedProducts(allProducts, cartSuggestions(conversion.crossSell, cart.lines.map((l) => l.productId)))}
+            onAddSuggestion={addSuggested}
+            onOpenSuggestion={openSuggested}
             onClear={() => {
               clearCart();
               setCart({ branchId: null, lines: [] });

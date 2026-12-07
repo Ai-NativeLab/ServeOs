@@ -8,9 +8,10 @@ import type { MenuProduct } from "./ProductCard";
 import type { QuantityTier } from "@/lib/promotion-rules";
 import { QuantityTierPicker } from "./QuantityTierPicker";
 import { BundleContents } from "./BundleContents";
+import { CrossSellStrip } from "./CrossSellStrip";
 
 export function ProductSheet({
-  product, open, onOpenChange, onAdd, currency, tiers = [],
+  product, open, onOpenChange, onAdd, currency, tiers = [], suggestions = [], onAddSuggestion, onOpenSuggestion,
 }: {
   product: MenuProduct | null;
   open: boolean;
@@ -19,6 +20,10 @@ export function ProductSheet({
   currency: string;
   /** Live quantity-offer tiers for this product (conversion spec §2). */
   tiers?: QuantityTier[];
+  /** Cross-sell (conversion spec §4): sellable suggestions, possibly none. */
+  suggestions?: MenuProduct[];
+  onAddSuggestion?: (p: MenuProduct) => void;
+  onOpenSuggestion?: (p: MenuProduct) => void;
 }) {
   const { t, money, text: pick, locale } = useI18n();
   const [selected, setSelected] = useState<string[]>([]);
@@ -138,6 +143,10 @@ export function ProductSheet({
 
           <BundleContents bundle={product.bundle} />
           <QuantityTierPicker tiers={tiers} unitPrice={unitPrice} quantity={quantity} onChoose={setQuantity} currency={currency} />
+          <CrossSellStrip
+            title="crossSell.goesWellWith" products={suggestions} currency={currency}
+            onAdd={(p) => onAddSuggestion?.(p)} onOpen={(p) => onOpenSuggestion?.(p)}
+          />
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

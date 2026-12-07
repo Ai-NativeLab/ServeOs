@@ -102,6 +102,11 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/catalog/variants.ts",
   // Bundles (#237): bundle.components_set / bundle.removed.
   "src/server/catalog/bundles.ts",
+  // Conversion tools (#237): conversion.settings_updated, cross_sell.related_set,
+  // conversion.post_purchase_accepted (inside placeOrder's transaction).
+  "src/server/conversion/settings.ts",
+  "src/server/conversion/cross-sell.ts",
+  "src/server/conversion/post-purchase.ts",
   "src/server/inventory/service.ts",
   "src/server/inventory/recipes.ts",
   "src/server/purchasing/service.ts",
