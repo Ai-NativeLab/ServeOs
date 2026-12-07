@@ -3,7 +3,7 @@ import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 import { users } from "@/server/auth/schema";
 import { unitOfMeasureEnum } from "@/server/catalog/uom";
-import { inventoryItems } from "@/server/inventory/schema";
+import { inventoryItems, storageLocations } from "@/server/inventory/schema";
 
 export const poStatusEnum = pgEnum("po_status", [
   "draft", "sent", "partially_received", "received", "closed", "cancelled",
@@ -37,6 +37,20 @@ export const purchaseOrders = pgTable("purchase_orders", {
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   branchId: uuid("branch_id").notNull().references(() => branches.id, { onDelete: "cascade" }),
   supplierId: uuid("supplier_id").notNull().references(() => suppliers.id),
+  /**
+   * Where this PO's stock is received INTO (#158). NULL means the branch's
+   * default Back of House — the only behaviour before this column existed, and
+   * still what a hand-drafted PO gets.
+   *
+   * The reorder sweep sets it to the location of the rule that triggered the
+   * draft. Without it every receipt landed in Back of House, so a rule watching
+   * any other shelf never saw its stock arrive and re-drafted the same purchase
+   * every 24 hours. `postReceipt` reads it; nothing else decides the location.
+   *
+   * SET NULL on delete: a PO must outlive a shelf that is removed, and falls
+   * back to Back of House exactly as if it had never named one.
+   */
+  locationId: uuid("location_id").references(() => storageLocations.id, { onDelete: "set null" }),
   poNumber: integer("po_number").notNull(),
   status: poStatusEnum("status").notNull().default("draft"),
   total: numeric("total").notNull().default("0"),

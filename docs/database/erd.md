@@ -52,6 +52,7 @@ erDiagram
     inventory_items ||--o{ product_inventory_links : "item_id"
     branches ||--o{ purchase_orders : "branch_id"
     suppliers ||--o{ purchase_orders : "supplier_id"
+    storage_locations |o--o{ purchase_orders : "location_id"
     purchase_orders ||--o{ purchase_order_lines : "po_id"
     inventory_items ||--o{ purchase_order_lines : "item_id"
     purchase_orders ||--o{ po_receipts : "purchase_order_id"
@@ -254,6 +255,7 @@ erDiagram
         uuid id PK
         uuid branch_id FK
         uuid supplier_id FK
+        uuid location_id FK "receive into; NULL = branch Back of House"
         po_status status
         numeric total
     }

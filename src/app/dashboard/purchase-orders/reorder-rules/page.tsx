@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { requirePurchasingPermission } from "../../purchasing-permission";
-import { listReorderRules } from "@/server/purchasing/reorder";
-import { listItems, listLocations } from "@/server/inventory/read";
+import { listReorderRules, listReorderLocationChoices } from "@/server/purchasing/reorder";
+import { listItems } from "@/server/inventory/read";
 import { listSuppliers } from "@/server/purchasing/suppliers";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
@@ -12,22 +12,23 @@ import { ReorderRuleHeaderActions } from "./ReorderRuleForm";
 export default async function ReorderRulesPage() {
   const ctx = await requirePurchasingPermission("purchasing:manage");
 
-  const [rules, items, locations, suppliers] = await Promise.all([
+  // The form offers the branches this user may act for, each with ITS shelves
+  // (#158). It used to list every branch's locations by name alone — two
+  // branches' "Kitchen" were indistinguishable — and then only the tenant's
+  // first branch's, which left every other branch unable to have a rule.
+  // A tenant with no branch has nothing to offer; the page still renders.
+  const [rules, items, branchChoices, suppliers] = await Promise.all([
     listReorderRules(ctx.tenantId),
     listItems(ctx.tenantId, { isActive: true, limit: 200 }),
-    listLocations(ctx.tenantId),
+    listReorderLocationChoices(ctx.tenantId, ctx.roleKeys),
     listSuppliers(ctx.tenantId),
   ]);
+  const multiBranch = branchChoices.length > 1;
 
   const itemOptions = items.map((it) => ({
     id: it.id,
     nameEn: it.nameEn,
     sku: it.sku,
-  }));
-
-  const locationOptions = locations.map((loc) => ({
-    id: loc.id,
-    name: loc.name,
   }));
 
   const supplierOptions = suppliers.map((s) => ({
@@ -51,7 +52,7 @@ export default async function ReorderRulesPage() {
         action={
           <ReorderRuleHeaderActions
             items={itemOptions}
-            locations={locationOptions}
+            branches={branchChoices}
             suppliers={supplierOptions}
           />
         }
@@ -78,7 +79,10 @@ export default async function ReorderRulesPage() {
               {rules.map((r) => (
                 <TableRow key={r.id}>
                   <TableCell className="font-medium">{r.itemNameEn ?? "—"}</TableCell>
-                  <TableCell className="text-muted-foreground">{r.locationName ?? "—"}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {r.locationName ?? "—"}
+                    {multiBranch && r.branchName ? ` · ${r.branchName}` : ""}
+                  </TableCell>
                   <TableCell className="font-mono">{r.reorderPoint}</TableCell>
                   <TableCell className="font-mono font-medium">{r.reorderQty}</TableCell>
                   <TableCell>{r.preferredSupplierName ?? "—"}</TableCell>

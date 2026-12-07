@@ -9,8 +9,12 @@ import {
   type ReorderRuleInput,
 } from "@/server/purchasing/reorder";
 
+/** `branchId` is the branch the rule is for, chosen in the form. Absent, the
+ *  rule is for the tenant's first branch (the only choice a one-branch tenant has). */
+export type ReorderRuleFormData = ReorderRuleInput & { branchId?: string };
+
 export async function upsertReorderRuleAction(
-  data: ReorderRuleInput,
+  data: ReorderRuleFormData,
 ): Promise<{ error: string } | { success: true }> {
   try {
     const ctx = await requirePurchasingPermission("purchasing:manage");
@@ -23,7 +27,9 @@ export async function upsertReorderRuleAction(
       return { error: "Reorder quantity must be greater than 0" };
     }
 
-    const actor = await resolvePurchasingActor(ctx);
+    // The chosen branch is checked against the branches this user may act for;
+    // the service then requires the location to be one of THAT branch's (#158).
+    const actor = await resolvePurchasingActor(ctx, data.branchId || undefined);
     await upsertReorderRule(actor, {
       itemId: data.itemId,
       locationId: data.locationId,

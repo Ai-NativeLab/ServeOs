@@ -6,7 +6,8 @@ import type { Permission } from "@/server/rbac/permissions";
 import { branches } from "@/server/branches/schema";
 import { tenants } from "@/server/tenancy/schema";
 import { withTenant } from "@/db/with-tenant";
-import { NoBranchError } from "@/server/purchasing/errors";
+import { NoBranchError, InvalidPoInputError } from "@/server/purchasing/errors";
+import { listActingBranches } from "@/server/purchasing/acting-branches";
 import { eq } from "drizzle-orm";
 import type { VerticalId } from "@/server/verticals/types";
 import type { PurchasingActor } from "@/server/purchasing/suppliers";
@@ -56,20 +57,41 @@ export async function resolvePurchasingContext(
 }
 
 /**
- * Builds the PurchasingActor for a dashboard request. `branchId` and `vertical`
- * are derived server-side from the tenant — never trusted from the request body:
- * the dashboard user's session carries no branch, and a client-supplied branch
- * would let a caller attribute an audit row (and the PO) to another branch.
+ * Builds the PurchasingActor for a dashboard request. `vertical` is derived
+ * server-side from the tenant, and so is `branchId` unless the caller names one.
+ *
+ * WITHOUT `branchId` the actor is the tenant's first branch, as it always was:
+ * the dashboard user's session carries no branch, and most purchasing writes
+ * (suppliers, a PO that states its own branch) only need one to attribute the
+ * audit row to.
+ *
+ * WITH `branchId` — a branch the user chose in a form (#158: a reorder rule is
+ * for ONE branch, and a multi-branch tenant must be able to say which) — it is
+ * never trusted as sent: it must be one of `listActingBranches`, the branches
+ * this user may act for. Anything else is refused, so a request still cannot
+ * attribute an audit row, a rule or a PO to a branch outside that set.
  */
-export async function resolvePurchasingActor(ctx: DashboardContext): Promise<PurchasingActor> {
-  const { branchId, vertical } = await withTenant(ctx.tenantId, async (tx) => {
-    const [branch] = await tx.select({ id: branches.id }).from(branches).orderBy(branches.sortOrder).limit(1);
+export async function resolvePurchasingActor(ctx: DashboardContext, branchId?: string): Promise<PurchasingActor> {
+  const vertical = await withTenant(ctx.tenantId, async (tx) => {
     const [t] = await tx.select({ vertical: tenants.vertical }).from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1);
-    // A tenant with no branch cannot own a PO (branch_id is a NOT NULL uuid FK)
-    // and cannot be audited against one. Failing here with a clear domain error
-    // beats `?? ""` reaching a uuid column as `invalid input syntax` -> 500.
-    if (!branch) throw new NoBranchError();
-    return { branchId: branch.id, vertical: (t?.vertical ?? "restaurant") as VerticalId };
+    return (t?.vertical ?? "restaurant") as VerticalId;
   });
-  return { tenantId: ctx.tenantId, branchId, actorUserId: ctx.user.id, vertical };
+
+  if (branchId !== undefined) {
+    const allowed = await listActingBranches(ctx.tenantId, ctx.roleKeys);
+    if (!allowed.some((b) => b.id === branchId)) {
+      throw new InvalidPoInputError("branchId is not a branch you can act for");
+    }
+    return { tenantId: ctx.tenantId, branchId, actorUserId: ctx.user.id, vertical };
+  }
+
+  const first = await withTenant(ctx.tenantId, async (tx) => {
+    const [branch] = await tx.select({ id: branches.id }).from(branches).orderBy(branches.sortOrder).limit(1);
+    return branch;
+  });
+  // A tenant with no branch cannot own a PO (branch_id is a NOT NULL uuid FK)
+  // and cannot be audited against one. Failing here with a clear domain error
+  // beats `?? ""` reaching a uuid column as `invalid input syntax` -> 500.
+  if (!first) throw new NoBranchError();
+  return { tenantId: ctx.tenantId, branchId: first.id, actorUserId: ctx.user.id, vertical };
 }

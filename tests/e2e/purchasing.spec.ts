@@ -122,4 +122,34 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
     // 11. Verify PO is closed
     await expect(page.getByTestId("po-status-badge")).toHaveText("Closed");
   });
+
+  // #158. The rule form picks a branch, then one of THAT branch's storage
+  // locations. The seeded tenant has one branch, so no branch picker is shown —
+  // this covers that the form still offers the branch's locations and saves.
+  // Runs after the lifecycle test above, whose receipt guarantees the branch
+  // has a storage location to offer.
+  test("can add a reorder rule on one of the branch's storage locations", async ({ page }) => {
+    const itemName = `Rule Item ${Date.now()}`;
+    await page.goto("/dashboard/inventory/items/new");
+    await page.locator("#nameEn").fill(itemName);
+    await page.locator('select[name="baseUom"]').selectOption("kg");
+    await page.locator('button[type="submit"]').click();
+    // Not the bare /dashboard/inventory pattern used above: that also matches
+    // the /items/new page we are still on, so it would not wait for the save.
+    await page.waitForURL((url) => url.pathname.startsWith("/dashboard/inventory") && !url.pathname.endsWith("/new"));
+
+    await page.goto("/dashboard/purchase-orders/reorder-rules");
+    await page.getByRole("button", { name: "Add rule" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator("#rule-branch")).toHaveCount(0);
+    const itemValue = await dialog.locator("#rule-item option", { hasText: itemName }).getAttribute("value");
+    await dialog.locator("#rule-item").selectOption(itemValue!);
+    await expect(dialog.locator("#rule-location option")).not.toHaveCount(0);
+    await dialog.getByRole("button", { name: "Save rule" }).click();
+
+    await expect(page.getByText("Reorder rule saved")).toBeVisible();
+    await expect(page.getByRole("cell", { name: itemName })).toBeVisible();
+  });
 });
+
