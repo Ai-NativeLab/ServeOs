@@ -6,7 +6,10 @@ import { ROLE_PERMISSIONS } from "@/server/rbac/permissions";
 import { getOrder } from "@/server/ordering/service";
 import type { RefundInput } from "@/server/pos/refund";
 import { PosRefundError } from "@/server/pos/errors";
-import { refundOrder, voidGatewayPayment, GatewayRefundError } from "@/server/payments/gateway/refunds";
+import { refundOrder, voidGatewayPayment, resolveGatewayRefundAttempt, GatewayRefundError } from "@/server/payments/gateway/refunds";
+import { requirePaymentGatewayPermission } from "../../payment-gateway-permission";
+import { headers } from "next/headers";
+import { headersFingerprint } from "@/server/audit/fingerprint";
 
 /**
  * #49: every refund goes through `refundOrder`, which sends an online-paid
@@ -47,5 +50,24 @@ export async function voidOnlinePaymentAction(input: { orderId: string; clientRe
     return refusal(e);
   } finally {
     revalidatePath(`/dashboard/orders/${input.orderId}`);
+  }
+}
+
+/**
+ * #49 review: the owner (`payments:manage`) settles a refund whose outcome at
+ * Paymob was unknown, after checking it in the Paymob dashboard. Audited in
+ * the service as `payment.gateway_refund_resolved`.
+ */
+export async function resolveGatewayRefundAction(formData: FormData): Promise<void | { error: string }> {
+  const orderId = String(formData.get("orderId") ?? "");
+  try {
+    const { tenantId, user } = await requirePaymentGatewayPermission();
+    const outcome = formData.get("outcome") === "refunded" ? "refunded" : "not_refunded";
+    await resolveGatewayRefundAttempt({ tenantId, userId: user.id, fingerprint: headersFingerprint(await headers()) }, String(formData.get("attemptId") ?? ""), outcome);
+  } catch (e) {
+    if (e instanceof GatewayRefundError || e instanceof PosRefundError) return { error: e.message };
+    throw e;
+  } finally {
+    revalidatePath(`/dashboard/orders/${orderId}`);
   }
 }

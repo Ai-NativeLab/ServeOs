@@ -9,6 +9,7 @@ import { tenants } from "@/server/tenancy/schema";
 import { paymentGatewayEvents } from "./schema";
 import { loadTenantGateway } from "./config";
 import { sweepExpiredOnlinePayments } from "./expiry";
+import { settleUnknownRefunds } from "./refunds";
 import { decide, finisher, verifyWithGateway, type Verification } from "./webhook";
 import type { ParsedWebhook } from "./types";
 
@@ -16,7 +17,9 @@ import type { ParsedWebhook } from "./types";
  * The payments worker (#49), behind `/api/payments/worker`, every 15 minutes:
  *   1. confirms success callbacks the gateway could not be asked about when
  *      they arrived (`unverified` events) — #49 review;
- *   2. expires unpaid online orders past their deadline and grace (`./expiry`).
+ *   2. settles refunds whose outcome at the gateway was unknown, through the
+ *      same inquiry (`settleUnknownRefunds`) — #49 review;
+ *   3. expires unpaid online orders past their deadline and grace (`./expiry`).
  * Confirmation runs FIRST, so a payment that is confirmed now is applied
  * before its order could be expired.
  */
@@ -27,20 +30,25 @@ export const VERIFY_ALERT_AFTER = 4;
 export const VERIFY_GIVE_UP_MS = 72 * 3600_000;
 const BATCH = 25;
 
-export type PaymentsWorkerResult = { tenants: number; verified: number; stillUnverified: number; expired: number };
+export type PaymentsWorkerResult = { tenants: number; verified: number; stillUnverified: number; refundsSettled: number; refundsPending: number; expired: number };
 
 export async function runPaymentsWorker(now = new Date()): Promise<PaymentsWorkerResult> {
   // `tenants` is the control table: readable without a tenant context.
   const all = await db.select({ id: tenants.id }).from(tenants);
   let verified = 0;
   let stillUnverified = 0;
+  let refundsSettled = 0;
+  let refundsPending = 0;
   for (const t of all) {
     const r = await retryUnverifiedPayments(t.id, now);
     verified += r.decided;
     stillUnverified += r.pending;
+    const u = await settleUnknownRefunds(t.id, now);
+    refundsSettled += u.settled;
+    refundsPending += u.pending;
   }
   const { expired } = await sweepExpiredOnlinePayments(now);
-  return { tenants: all.length, verified, stillUnverified, expired };
+  return { tenants: all.length, verified, stillUnverified, refundsSettled, refundsPending, expired };
 }
 
 type StoredPayload = { body?: unknown; hmac?: unknown };

@@ -1,11 +1,11 @@
 import { and, eq, inArray, isNotNull } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
-import { recordAuditEvent } from "@/server/audit/service";
+import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { orders } from "@/server/ordering/schema";
 import { money } from "@/server/ordering/service";
 import { orderPayments, type OrderPayment } from "@/server/pos/tender-schema";
-import { refunds } from "@/server/pos/refund-schema";
+import { refunds, refundPayments } from "@/server/pos/refund-schema";
 import {
   issueRefund, checkRefundRequest, lockRefundableOrder, checkRefundAgainstOrder,
   type RefundActor, type RefundInput, type RefundLineInput, type RefundResult,
@@ -277,7 +277,7 @@ export async function recordConfirmed(
       clientRefundId: attempt.id,
       payments: [{ method: method as "card", amount, reference }],
     }, {
-      provider: tender.gatewayProvider as string, processorTxnId: attempt.processorTxnId ?? "", method, authorizer,
+      provider: tender.gatewayProvider as string, processorTxnId: attempt.processorTxnId, method, authorizer,
       allowClosedOrder: stored?.allowClosedOrder === true,
     });
   } catch (e) {
@@ -388,4 +388,105 @@ async function settleAttempt(actor: RefundActor, attempt: GatewayRefundAttempt, 
       tx,
     );
   });
+}
+
+// ── Refunds whose outcome at the gateway is unknown (#49 review) ────────────
+
+/**
+ * How old an `unknown` attempt must be before "Paymob shows no refund" is read
+ * as "it did not happen" — a refund Paymob is still processing must not be
+ * released and then sent again.
+ */
+export const REFUND_RESOLVE_MIN_AGE_MS = 10 * 60_000;
+
+/** Gateway refunds on an order (or the whole store) that are not settled: `unknown`, or confirmed but not yet recorded. */
+export async function listUnsettledGatewayRefunds(tenantId: string, orderId?: string): Promise<GatewayRefundAttempt[]> {
+  return withTenant(tenantId, (tx) => tx.select().from(gatewayRefundAttempts)
+    .where(and(
+      inArray(gatewayRefundAttempts.status, ["unknown", "confirmed"]),
+      ...(orderId ? [eq(gatewayRefundAttempts.orderId, orderId)] : []),
+    )));
+}
+
+type Resolution = { by: "inquiry" } | { by: "owner"; userId: string; fingerprint?: AuditFingerprint };
+
+/**
+ * Settles ONE `unknown` attempt. "refunded": it becomes `confirmed` and is
+ * recorded from its stored request (no gateway call). "not_refunded": it is
+ * `released` — its reservation no longer blocks the order. Guarded on the
+ * status, so two resolvers cannot both act.
+ */
+async function settleUnknown(tenantId: string, attempt: GatewayRefundAttempt, outcome: "refunded" | "not_refunded", how: Resolution): Promise<void> {
+  const tender = await gatewayTender(tenantId, attempt.orderId);
+  const userId = how.by === "owner" ? how.userId : null;
+  const now = new Date();
+  const settled = await withTenant(tenantId, async (tx) => {
+    const [o] = await tx.select({ branchId: orders.branchId }).from(orders).where(eq(orders.id, attempt.orderId)).limit(1);
+    const [row] = await tx.update(gatewayRefundAttempts)
+      .set({ status: outcome === "refunded" ? "confirmed" : "released", resolvedByUserId: userId, resolvedAt: now, updatedAt: now })
+      .where(and(eq(gatewayRefundAttempts.id, attempt.id), eq(gatewayRefundAttempts.status, "unknown")))
+      .returning();
+    if (!row) return null;
+    await recordAuditEvent(
+      { tenantId, branchId: o?.branchId ?? null, actorUserId: userId, fingerprint: how.by === "owner" ? (how.fingerprint ?? emptyFingerprint()) : emptyFingerprint() },
+      {
+        action: how.by === "owner" ? "payment.gateway_refund_resolved" : outcome === "refunded" ? "payment.gateway_refund_confirmed" : "payment.gateway_refund_released",
+        entityType: "order", entityId: attempt.orderId,
+        summary: `Gateway ${attempt.kind} ${attempt.amount} with unknown outcome: ${outcome === "refunded" ? "refunded" : "not refunded"} (${how.by === "owner" ? "marked by the owner" : "per the gateway's transaction inquiry"})`,
+        metadata: { attemptId: attempt.id, kind: attempt.kind, amount: attempt.amount, outcome, resolvedBy: how.by },
+        ...(how.by === "owner" ? { actorType: "user" as const } : { actorType: "system" as const }),
+      },
+      tx,
+    );
+    return { row, branchId: o?.branchId };
+  });
+  if (!settled) throw new GatewayRefundError("This refund is no longer waiting to be resolved.", "pending");
+  if (outcome === "refunded") {
+    if (!tender || !settled.branchId) throw new GatewayRefundError("This order's online payment could not be found to record the refund against.", "unrecorded");
+    await recordConfirmed({ tenantId, branchId: settled.branchId, actorUserId: userId ?? attempt.requestedByUserId, permissions: [] }, settled.row, tender);
+  }
+}
+
+/** Owner only (checked at the action layer): settles an `unknown` refund after checking it in the gateway's dashboard. */
+export async function resolveGatewayRefundAttempt(
+  actor: { tenantId: string; userId: string; fingerprint?: AuditFingerprint }, attemptId: string, outcome: "refunded" | "not_refunded",
+): Promise<void> {
+  const [attempt] = await withTenant(actor.tenantId, (tx) => tx.select().from(gatewayRefundAttempts).where(eq(gatewayRefundAttempts.id, attemptId)).limit(1));
+  if (!attempt || attempt.status !== "unknown") throw new GatewayRefundError("This refund is no longer waiting to be resolved.", "pending");
+  await settleUnknown(actor.tenantId, attempt, outcome, { by: "owner", userId: actor.userId, fingerprint: actor.fingerprint });
+}
+
+/**
+ * The payments worker's pass over one store's `unknown` refunds: asks the
+ * gateway about the ORIGINAL payment and compares what it reports refunded
+ * with what is recorded here. Refunded by this attempt's amount → recorded;
+ * nothing beyond what is recorded, and old enough → released; anything else
+ * (no answer, a different amount) → left for the next run or the owner.
+ */
+export async function settleUnknownRefunds(tenantId: string, now = new Date()): Promise<{ settled: number; pending: number }> {
+  const unknown = await withTenant(tenantId, (tx) => tx.select().from(gatewayRefundAttempts).where(eq(gatewayRefundAttempts.status, "unknown")).limit(25));
+  if (unknown.length === 0) return { settled: 0, pending: 0 };
+  const conn = await loadTenantGateway(tenantId);
+  let settled = 0;
+  let pending = 0;
+  for (const attempt of unknown) {
+    const tender = conn ? await gatewayTender(tenantId, attempt.orderId) : null;
+    if (!conn || !tender || conn.config.provider !== tender.gatewayProvider) { pending++; continue; }
+    const r = await conn.gateway.inquireTransaction({ processorTxnId: tender.processorTxnId as string });
+    if (r.outcome !== "found") { pending++; continue; }
+    const recorded = await withTenant(tenantId, (tx) => tx.select({ amount: refundPayments.amount }).from(refundPayments)
+      .innerJoin(refunds, eq(refunds.id, refundPayments.refundId)).where(eq(refunds.orderId, attempt.orderId)));
+    const recordedMinor = recorded.reduce((n, x) => n + toMinorUnits(x.amount), 0);
+    const happened = attempt.kind === "void" ? r.txn.isVoided : r.txn.refundedAmountMinor >= recordedMinor + attempt.amountMinor;
+    const didNot = attempt.kind === "void" ? !r.txn.isVoided : r.txn.refundedAmountMinor <= recordedMinor;
+    const oldEnough = now.getTime() - attempt.createdAt.getTime() >= REFUND_RESOLVE_MIN_AGE_MS;
+    try {
+      if (happened) { await settleUnknown(tenantId, attempt, "refunded", { by: "inquiry" }); settled++; continue; }
+      if (didNot && oldEnough) { await settleUnknown(tenantId, attempt, "not_refunded", { by: "inquiry" }); settled++; continue; }
+    } catch (e) {
+      console.error(`[payments] could not settle unknown refund ${attempt.id}`, e instanceof Error ? e.name : "error");
+    }
+    pending++;
+  }
+  return { settled, pending };
 }

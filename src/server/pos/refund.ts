@@ -64,8 +64,8 @@ export type RefundInput = {
  */
 export type GatewayRefundRecord = {
   provider: string;
-  /** The gateway's own transaction id for the refund. */
-  processorTxnId: string;
+  /** The gateway's own transaction id for the refund — null when it was confirmed by inquiry or by the owner, not by the refund call's answer. */
+  processorTxnId: string | null;
   method: "card" | "wallet";
   /**
    * Who authorized it, already resolved by the gateway path BEFORE the money
