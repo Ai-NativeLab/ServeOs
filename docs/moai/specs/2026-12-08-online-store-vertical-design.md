@@ -177,7 +177,9 @@ offered beside pickup and delivery. Restaurants and timber never see it.
 
 **State machine.** No new states (courier states come with S6). The only change:
 `ready → out_for_delivery` is allowed for `shipping` as it is for `delivery`. For a
-shipped order the shopper sees `out_for_delivery` labelled "Shipped" / "تم الشحن".
+shipped order `out_for_delivery` reads "Shipped" / "تم الشحن" everywhere it is shown:
+the shopper's order page, the storefront's recent-order strip, the customer's account
+order list, the dashboard status badge and the POS queue.
 Pickup and delivery paths are unchanged.
 
 **Alignment with structured areas.** A structured governorate/area list is being
@@ -251,7 +253,10 @@ The demo band and screenshot matrix stay on the four trades that have demo tenan
   isolation as a non-superuser.
 - `placeOrder`: shipped order with fee, free-shipping threshold, area outside zone,
   inactive zone, capability off, missing address, scheduled shipping refused,
-  pickup refused for an online store on the web; existing ordering tests unchanged.
+  pickup and delivery refused for an online store on every channel; existing ordering
+  tests unchanged. WhatsApp bot hands an online store's checkout to the storefront;
+  branch create/delete refused without premises; POS queue wording and transitions;
+  concurrent zone saves; Arabic area spellings; storefront never closed by hours.
 - `computeShippingFee` unit tests; state machine for `shipping`.
 - Dictionary parity; storefront template renders in both languages.
 - Playwright: register an online store, publish a product, add a zone, place a
