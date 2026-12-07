@@ -139,8 +139,8 @@ function redact(text: string, secret: string): string {
 async function failure(res: Response, secret: string): Promise<RelaySendError> {
   const text = await res.text().catch(() => "");
   // 429 and 5xx are worth retrying; any other 4xx is a request the vendor will
-  // refuse again (bad token, bad pixel) — still retried by the budget, but the
-  // status is recorded so the owner can see why.
+  // refuse again (bad token, bad pixel, malformed event): the relay stops at
+  // once, records the status and alerts the owner (see ./relay recordAttempt).
   return new RelaySendError(`HTTP ${res.status}: ${redact(text, secret)}`, res.status === 429 || res.status >= 500);
 }
 

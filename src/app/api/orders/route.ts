@@ -11,6 +11,7 @@ import { paymentMethodEnum } from "@/server/ordering/schema";
 import { sanitizeAttribution } from "@/lib/tracking/attribution";
 import { CONSENT_COOKIE, hasAdConsent, parseConsent } from "@/lib/tracking/consent";
 import { relayContextFromRequest } from "@/server/tracking/attribution";
+import { VISITOR_COOKIE, parseVisitorId } from "@/lib/tracking/visitor";
 import { scheduleRelayDrain } from "@/server/tracking/schedule";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
@@ -113,6 +114,8 @@ export async function POST(req: NextRequest) {
             host: req.headers.get("host"),
           })
           : null,
+        // First-party and never relayed, so kept with or without consent (D16).
+        visitorId: parseVisitorId(jar.get(VISITOR_COOKIE)?.value),
       };
     })(),
     // Storefront placement — the actor stays a `customer`; capture the request

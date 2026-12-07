@@ -23,6 +23,15 @@ describe("order attribution", () => {
     });
   });
 
+  it("keeps the first-party visitor id with or without advertising consent", async () => {
+    const vid = "6abc82ca-4a3a-4391-98ba-0317a8471234";
+    const { tenant, branch, pizza } = await seedTrackingStore("attr-visitor");
+    const without = await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: false, visitorId: vid } });
+    const withC = await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: null, adConsent: true, relay, visitorId: "not-a-uuid" } });
+    expect(await getOrderAttribution(tenant.id, without.orderId)).toMatchObject({ visitorId: vid, adConsent: false });
+    expect((await getOrderAttribution(tenant.id, withC.orderId))?.visitorId).toBeNull();
+  });
+
   it("keeps the relay context only with advertising consent", async () => {
     const { tenant, branch, pizza } = await seedTrackingStore("attr-noconsent");
     const res = await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: false, relay } });

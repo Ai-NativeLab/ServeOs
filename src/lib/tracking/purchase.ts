@@ -34,3 +34,25 @@ export function browserSendsPurchase(order: { channel: string; status: string },
   if (order.status === "cancelled" || order.status === "rejected") return false;
   return trigger === "placed" || order.status === "completed";
 }
+
+const REPORTED_PREFIX = "serveos-purchase-tracked:";
+type ReportStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void };
+
+/**
+ * Whether the confirmation page should report this purchase now, marking it
+ * reported when it should. Only after advertising consent: an order viewed
+ * before the shopper accepts is NOT marked, so accepting later (on this page
+ * or a reload) still reports it. Once per order per browser after that; when
+ * storage is refused the shared event id deduplicates at the vendor instead.
+ */
+export function claimPurchaseReport(storage: ReportStorage | null, orderId: string, consent: "granted" | "denied" | null): boolean {
+  if (consent !== "granted") return false;
+  const key = REPORTED_PREFIX + orderId;
+  try {
+    if (storage?.getItem(key)) return false;
+    storage?.setItem(key, "1");
+  } catch {
+    // Storage refused (private mode).
+  }
+  return true;
+}

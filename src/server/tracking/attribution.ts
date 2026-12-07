@@ -1,6 +1,7 @@
 import { asc, eq, inArray, sql } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
-import { deriveSource, sanitizeAttribution, type Attribution } from "@/lib/tracking/attribution";
+import { deriveSource, normalizeSourceFilter, sanitizeAttribution, type Attribution } from "@/lib/tracking/attribution";
+import { parseVisitorId } from "@/lib/tracking/visitor";
 import { orderAttribution } from "./schema";
 
 /**
@@ -20,6 +21,8 @@ export type OrderAttributionInput = {
   data: Attribution | null;
   adConsent: boolean;
   relay?: RelayContext | null;
+  /** The first-party visitor id cookie; kept regardless of consent (D16). */
+  visitorId?: string | null;
 };
 
 const bound = (v: string | null | undefined, max: number) => (typeof v === "string" && v !== "" ? v.slice(0, max) : null);
@@ -48,6 +51,7 @@ export async function recordOrderAttribution(tx: Tx, tenantId: string, orderId: 
     landingPath: a?.landingPath ?? null,
     firstSeenAt: a?.firstSeenAt ? new Date(a.firstSeenAt) : null,
     adConsent: input.adConsent,
+    visitorId: parseVisitorId(input.visitorId),
     clientIp: bound(relay?.clientIp, 64),
     userAgent: bound(relay?.userAgent, 500),
     fbp: bound(relay?.fbp, 200),
@@ -60,7 +64,7 @@ export async function recordOrderAttribution(tx: Tx, tenantId: string, orderId: 
 export type OrderAttributionView = Pick<
   Attribution,
   "utmSource" | "utmMedium" | "utmCampaign" | "utmTerm" | "utmContent" | "fbclid" | "ttclid" | "gclid" | "referrer" | "landingPath"
-> & { source: string; firstSeenAt: Date | null; adConsent: boolean };
+> & { source: string; firstSeenAt: Date | null; adConsent: boolean; visitorId: string | null };
 
 export async function getOrderAttribution(tenantId: string, orderId: string): Promise<OrderAttributionView | null> {
   const [row] = await withTenant(tenantId, (tx) =>
@@ -70,6 +74,7 @@ export async function getOrderAttribution(tenantId: string, orderId: string): Pr
     source: row.source, utmSource: row.utmSource, utmMedium: row.utmMedium, utmCampaign: row.utmCampaign,
     utmTerm: row.utmTerm, utmContent: row.utmContent, fbclid: row.fbclid, ttclid: row.ttclid, gclid: row.gclid,
     referrer: row.referrer, landingPath: row.landingPath, firstSeenAt: row.firstSeenAt, adConsent: row.adConsent,
+    visitorId: row.visitorId,
   };
 }
 
@@ -104,10 +109,11 @@ export function relayContextFromRequest(input: {
   };
 }
 
-/** A source as the orders filter accepts it; anything else is "no filter". */
+/** A source as the orders filter accepts it (every value `deriveSource` can
+ *  produce); anything else is "no filter". The value only ever reaches SQL as
+ *  a bound parameter. */
 export function parseSourceFilter(raw: string | null | undefined): string | null {
-  const s = (raw ?? "").trim().toLowerCase();
-  return /^[a-z0-9._-]{1,50}$/.test(s) ? s : null;
+  return normalizeSourceFilter(raw);
 }
 
 /** The source of each listed order that has one (web orders). */

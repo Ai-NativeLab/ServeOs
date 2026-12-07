@@ -124,6 +124,8 @@ export const AUDITED_SERVICE_FILES = [
   // The relay: enqueue runs on the order's transaction (allowlisted below);
   // the drain emits tracking.purchase_relayed / tracking.relay_failed.
   "src/server/tracking/relay.ts",
+  // The scheduled retention purge emits one tracking.data_purged summary per store.
+  "src/server/tracking/retention.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };

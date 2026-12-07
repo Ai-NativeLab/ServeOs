@@ -13,9 +13,14 @@ import { sanitizePublicTrackingConfig, type PublicTrackingConfig } from "./ids";
  * Sources (read 2026-12-07): Meta Pixel base code
  * (developers.facebook.com/docs/meta-pixel/get-started), TikTok pixel base code
  * (`ttq.load`, `events.js?sdkid=…&lib=ttq`), Snap Pixel `pixel_javascript`
- * (developers.snap.com/api/marketing-api/Ads-API/snap-pixel), the Google tag
- * install snippet (developers.google.com/tag-platform/gtagjs/install) and the
- * Tag Manager container snippet.
+ * (developers.snap.com/api/marketing-api/Ads-API/snap-pixel) and the Google tag
+ * snippet for platforms that install a customer's tag
+ * (developers.google.com/tag-platform/devguides/gtag-integration):
+ * `gtag/js?id=<tag id>`, `gtag('js', new Date())`, `gtag('config', <tag id>)`.
+ * TikTok's consent methods (holdConsent / revokeConsent / grantConsent) are in
+ * the method list per business-api.tiktok.com/portal/docs/pixel-cookie-consent-mode/v1.3.
+ *
+ * No Google Tag Manager container: see `./ids` and the G1 spec, D15.
  */
 
 export const VENDOR_ORIGINS = {
@@ -31,12 +36,14 @@ export function vendorScripts(raw: PublicTrackingConfig): { id: string; src: str
   if (c.metaPixelId) out.push({ id: "tracking-meta", src: "https://connect.facebook.net/en_US/fbevents.js" });
   if (c.tiktokPixelId) out.push({ id: "tracking-tiktok", src: `https://analytics.tiktok.com/i18n/pixel/events.js?sdkid=${c.tiktokPixelId}&lib=ttq` });
   if (c.snapPixelId) out.push({ id: "tracking-snap", src: "https://sc-static.net/scevent.min.js" });
-  if (c.ga4MeasurementId) out.push({ id: "tracking-ga4", src: `https://www.googletagmanager.com/gtm.js?id=${c.ga4MeasurementId}` });
-  if (c.gtmContainerId) out.push({ id: "tracking-gtm", src: `https://www.googletagmanager.com/gtm.js?id=${c.gtmContainerId}` });
+  if (c.ga4MeasurementId) out.push({ id: "tracking-ga4", src: `https://www.googletagmanager.com/gtag/js?id=${c.ga4MeasurementId}` });
   return out;
 }
 
-const TIKTOK_METHODS = ["page", "track", "identify", "instances", "debug", "on", "off", "once", "ready", "alias", "group", "enableCookie", "disableCookie"];
+const TIKTOK_METHODS = [
+  "page", "track", "identify", "instances", "debug", "on", "off", "once", "ready", "alias", "group",
+  "enableCookie", "disableCookie", "holdConsent", "revokeConsent", "grantConsent",
+];
 
 export function installVendorStubs(win: Window, raw: PublicTrackingConfig): void {
   const w = win as any;
@@ -86,7 +93,7 @@ export function installVendorStubs(win: Window, raw: PublicTrackingConfig): void
     a("init", c.snapPixelId, {});
   }
 
-  if ((c.ga4MeasurementId || c.gtmContainerId) && !w.gtag) {
+  if (c.ga4MeasurementId && !w.gtag) {
     w.dataLayer = w.dataLayer || [];
     // gtag must push the `arguments` object itself, not an array copy.
     w.gtag = function () {
@@ -94,6 +101,9 @@ export function installVendorStubs(win: Window, raw: PublicTrackingConfig): void
       w.dataLayer.push(arguments);
     };
     w.gtag("js", new Date());
-    if (c.gtmContainerId) w.dataLayer.push({ "gtm.start": Date.now(), event: "gtm.js" });
+    // The storefront is a single-page app: the dispatcher sends one `page_view`
+    // per navigation (with page_location), so the config's automatic one is off
+    // (developers.google.com/analytics/devguides/collection/ga4/views).
+    w.gtag("config", c.ga4MeasurementId, { send_page_view: false });
   }
 }

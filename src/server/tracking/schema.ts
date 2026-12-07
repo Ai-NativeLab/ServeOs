@@ -27,7 +27,6 @@ export const trackingSettings = pgTable("tracking_settings", {
   tiktokEventsTokenCipher: text("tiktok_events_token_cipher"),
   snapPixelId: text("snap_pixel_id"),
   ga4MeasurementId: text("ga4_measurement_id"),
-  gtmContainerId: text("gtm_container_id"),
   purchaseTrigger: trackingPurchaseTriggerEnum("purchase_trigger").notNull().default("placed"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -66,6 +65,9 @@ export const orderAttribution = pgTable("order_attribution", {
   landingPath: text("landing_path"),
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true }),
   adConsent: boolean("ad_consent").notNull().default(false),
+  /** The first-party visitor id (`@/lib/tracking/visitor`): kept with or
+   *  without consent, never sent to a vendor. */
+  visitorId: uuid("visitor_id"),
   clientIp: text("client_ip"),
   userAgent: text("user_agent"),
   fbp: text("fbp"),
@@ -80,7 +82,11 @@ export const orderAttribution = pgTable("order_attribution", {
 export type OrderAttributionRow = typeof orderAttribution.$inferSelect;
 
 export const trackingRelayProviderEnum = pgEnum("tracking_relay_provider", ["meta", "tiktok"]);
-export const trackingOutboxStatusEnum = pgEnum("tracking_outbox_status", ["queued", "sent", "failed", "skipped"]);
+/** `failed` = will be retried; `abandoned` = stopped for good (an error the
+ *  vendor will repeat, or the retry budget spent); `skipped` = the owner
+ *  switched the vendor off. Sent, abandoned and skipped rows are purged after
+ *  the retention period (`./retention`). */
+export const trackingOutboxStatusEnum = pgEnum("tracking_outbox_status", ["queued", "sent", "failed", "skipped", "abandoned"]);
 
 /**
  * Server-side purchase events awaiting delivery to Meta / TikTok (G1, D8).

@@ -34,7 +34,6 @@ export type TrackingSettingsView = {
   hasTiktokEventsToken: boolean;
   snapPixelId: string | null;
   ga4MeasurementId: string | null;
-  gtmContainerId: string | null;
   purchaseTrigger: TrackingPurchaseTrigger;
   /** False when the deployment has no `TRACKING_SECRET_KEY`: the form says so. */
   canStoreTokens: boolean;
@@ -51,7 +50,6 @@ export type TrackingSettingsInput = {
   removeTiktokEventsToken?: boolean;
   snapPixelId?: string | null;
   ga4MeasurementId?: string | null;
-  gtmContainerId?: string | null;
   purchaseTrigger?: TrackingPurchaseTrigger;
 };
 
@@ -74,7 +72,6 @@ export async function getTrackingSettingsView(tenantId: string): Promise<Trackin
     hasTiktokEventsToken: !!row?.tiktokEventsTokenCipher,
     snapPixelId: row?.snapPixelId ?? null,
     ga4MeasurementId: row?.ga4MeasurementId ?? null,
-    gtmContainerId: row?.gtmContainerId ?? null,
     purchaseTrigger: row?.purchaseTrigger ?? "placed",
     canStoreTokens: hasSecretKey(),
   };
@@ -88,7 +85,6 @@ export async function getStorefrontTrackingConfig(tenantId: string): Promise<Pub
     tiktokPixelId: row?.tiktokPixelId ?? null,
     snapPixelId: row?.snapPixelId ?? null,
     ga4MeasurementId: row?.ga4MeasurementId ?? null,
-    gtmContainerId: row?.gtmContainerId ?? null,
   });
 }
 
@@ -134,7 +130,6 @@ const ID_FIELDS: { key: keyof TrackingSettingsInput & keyof TrackingSettingsRow;
   { key: "tiktokPixelId", vendor: "tiktok", label: "a TikTok pixel code is 15–30 capital letters and digits" },
   { key: "snapPixelId", vendor: "snap", label: "a Snap pixel id looks like 6abc82ca-4a3a-4391-98ba-0317a8471234" },
   { key: "ga4MeasurementId", vendor: "ga4", label: "a GA4 measurement id looks like G-XXXXXXX" },
-  { key: "gtmContainerId", vendor: "gtm", label: "a Tag Manager container id looks like GTM-XXXXXXX" },
 ];
 
 const blankToNull = (v: string | null | undefined) => {
@@ -174,7 +169,6 @@ export async function updateTrackingSettings(tenantId: string, input: TrackingSe
       tiktokPixelId: ids.tiktokPixelId ?? null,
       snapPixelId: ids.snapPixelId ?? null,
       ga4MeasurementId: ids.ga4MeasurementId ?? null,
-      gtmContainerId: ids.gtmContainerId ?? null,
       metaTestEventCode: testCode,
       purchaseTrigger: trigger,
       metaCapiTokenCipher: input.removeMetaCapiToken
@@ -186,7 +180,7 @@ export async function updateTrackingSettings(tenantId: string, input: TrackingSe
     };
 
     const changed: string[] = [];
-    for (const k of ["metaPixelId", "tiktokPixelId", "snapPixelId", "ga4MeasurementId", "gtmContainerId", "metaTestEventCode", "purchaseTrigger"] as const) {
+    for (const k of ["metaPixelId", "tiktokPixelId", "snapPixelId", "ga4MeasurementId", "metaTestEventCode", "purchaseTrigger"] as const) {
       if ((before?.[k] ?? (k === "purchaseTrigger" ? "placed" : null)) !== next[k]) changed.push(k);
     }
     if (metaToken !== null || (input.removeMetaCapiToken && before?.metaCapiTokenCipher)) changed.push("metaCapiToken");

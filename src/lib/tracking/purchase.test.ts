@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { purchaseFromOrder, browserSendsPurchase } from "./purchase";
+import { purchaseFromOrder, browserSendsPurchase, claimPurchaseReport } from "./purchase";
 
 describe("purchaseFromOrder", () => {
   it("values the purchase at the order total and prices each line per unit", () => {
@@ -25,5 +25,34 @@ describe("browserSendsPurchase", () => {
   });
   it("never reports a cancelled or rejected order", () => {
     expect(browserSendsPurchase({ channel: "web", status: "cancelled" }, "placed")).toBe(false);
+  });
+});
+
+describe("claimPurchaseReport", () => {
+  const storage = () => {
+    const m = new Map<string, string>();
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), m };
+  };
+
+  it("does not report, and does not mark the order as reported, before consent", () => {
+    const s = storage();
+    expect(claimPurchaseReport(s, "o1", null)).toBe(false);
+    expect(claimPurchaseReport(s, "o1", "denied")).toBe(false);
+    expect(s.m.size).toBe(0);
+    // Accepting later on the same page still reports it.
+    expect(claimPurchaseReport(s, "o1", "granted")).toBe(true);
+  });
+
+  it("reports once per order per browser after consent", () => {
+    const s = storage();
+    expect(claimPurchaseReport(s, "o1", "granted")).toBe(true);
+    expect(claimPurchaseReport(s, "o1", "granted")).toBe(false);
+    expect(claimPurchaseReport(s, "o2", "granted")).toBe(true);
+  });
+
+  it("still reports when storage is refused (the shared event id deduplicates)", () => {
+    const refusing = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+    expect(claimPurchaseReport(refusing, "o1", "granted")).toBe(true);
+    expect(claimPurchaseReport(null, "o1", "granted")).toBe(true);
   });
 });

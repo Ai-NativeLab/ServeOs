@@ -70,7 +70,9 @@ export default async function TrackingSettingsPage() {
           <h2 className="font-semibold">Snapchat and Google</h2>
           <Field id="snapPixelId" label="Snap pixel id" defaultValue={s.snapPixelId} placeholder="6abc82ca-4a3a-4391-98ba-0317a8471234" />
           <Field id="ga4MeasurementId" label="GA4 measurement id" defaultValue={s.ga4MeasurementId} placeholder="G-XXXXXXXXXX" />
-          <Field id="gtmContainerId" label="Google Tag Manager container id" defaultValue={s.gtmContainerId} placeholder="GTM-XXXXXXX" />
+          <p className="text-xs text-muted-foreground">
+            Google Tag Manager containers are not supported: a container can run any script on your store.
+          </p>
         </Card>
         <Card className="grid gap-2 p-5">
           <h2 className="font-semibold">When is an order a purchase?</h2>

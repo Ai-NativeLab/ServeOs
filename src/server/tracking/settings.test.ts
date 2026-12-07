@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { randomBytes } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
@@ -41,15 +41,21 @@ describe("tracking settings", () => {
     await expect(withTenant(b, (tx) => tx.insert(trackingSettings).values({ tenantId: a }))).rejects.toThrow();
   });
 
+  it("stores no Google Tag Manager container id at all (D15)", async () => {
+    const { rows } = await db.execute<{ column_name: string }>(sql`
+      SELECT column_name FROM information_schema.columns WHERE table_name = 'tracking_settings'`);
+    expect(rows.map((r) => r.column_name)).not.toContain("gtm_container_id");
+  });
+
   it("returns an empty view before anything is saved", async () => {
     const a = await seed("trk-empty");
     expect(await getTrackingSettingsView(a)).toEqual({
       metaPixelId: null, hasMetaCapiToken: false, metaTestEventCode: null,
       tiktokPixelId: null, hasTiktokEventsToken: false, snapPixelId: null,
-      ga4MeasurementId: null, gtmContainerId: null, purchaseTrigger: "placed", canStoreTokens: true,
+      ga4MeasurementId: null, purchaseTrigger: "placed", canStoreTokens: true,
     });
     expect(await getStorefrontTrackingConfig(a)).toEqual({
-      metaPixelId: null, tiktokPixelId: null, snapPixelId: null, ga4MeasurementId: null, gtmContainerId: null,
+      metaPixelId: null, tiktokPixelId: null, snapPixelId: null, ga4MeasurementId: null,
     });
   });
 
@@ -59,7 +65,7 @@ describe("tracking settings", () => {
       metaPixelId: " 123456789012345 ", metaCapiToken: "EAAB-meta-secret", metaTestEventCode: "TEST123",
       tiktokPixelId: "CABCDEFGHIJ1234567890", tiktokEventsToken: "tt-secret",
       snapPixelId: "6abc82ca-4a3a-4391-98ba-0317a8471234", ga4MeasurementId: "G-ABCD1234",
-      gtmContainerId: "GTM-AB12CD3", purchaseTrigger: "completed",
+      purchaseTrigger: "completed",
     }, audit);
 
     const view = await getTrackingSettingsView(a);
@@ -91,10 +97,10 @@ describe("tracking settings", () => {
 
   it("refuses invalid ids with a field path, and saves nothing", async () => {
     const a = await seed("trk-bad");
-    const err = await updateTrackingSettings(a, { metaPixelId: "12'); alert(1)//", gtmContainerId: "G-1234" }, audit)
+    const err = await updateTrackingSettings(a, { metaPixelId: "12'); alert(1)//", ga4MeasurementId: "GTM-AB12CD3" }, audit)
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(TrackingSettingsInputError);
-    expect((err as TrackingSettingsInputError).issues.map((i) => i.path).sort()).toEqual(["gtmContainerId", "metaPixelId"]);
+    expect((err as TrackingSettingsInputError).issues.map((i) => i.path).sort()).toEqual(["ga4MeasurementId", "metaPixelId"]);
     expect(await withTenant(a, (tx) => tx.select().from(trackingSettings))).toHaveLength(0);
   });
 

@@ -427,4 +427,5 @@ export const ar: ArabicMessages = {
   "consent.accept": "موافق",
   "consent.decline": "رفض",
   "consent.label": "إشعار ملفات تعريف الارتباط",
+  "consent.choices": "خيارات ملفات تعريف الارتباط",
 };

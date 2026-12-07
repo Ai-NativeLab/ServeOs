@@ -11,7 +11,7 @@
 export type TrackedItem = { id: string; name: string; price: number; quantity: number };
 
 export type StorefrontEvent =
-  | { name: "page_view"; url?: string }
+  | { name: "page_view"; url?: string; title?: string }
   | { name: "view_content"; items: TrackedItem[]; value: number }
   | { name: "add_to_cart"; items: TrackedItem[]; value: number }
   | { name: "initiate_checkout"; items: TrackedItem[]; value: number }

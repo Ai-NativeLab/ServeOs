@@ -178,4 +178,26 @@ describe("/api/orders attribution and consent (G1)", () => {
     });
     cookieJar.clear();
   });
+
+  it("after a withdrawal (consent cookie `denied`), relays nothing even with vendor cookies still present", async () => {
+    cookieJar.clear();
+    cookieJar.set("serveos_consent", "denied");
+    cookieJar.set("_fbp", "fb.1.1700000000000.42");
+    scheduleMock.mockClear();
+    await POST(withHeaders({}));
+    expect(scheduleMock).not.toHaveBeenCalled();
+    expect(sent().attribution).toMatchObject({ adConsent: false, relay: null });
+    cookieJar.clear();
+  });
+
+  it("passes the first-party visitor id from its cookie, with or without consent", async () => {
+    cookieJar.clear();
+    cookieJar.set("serveos_vid", "6abc82ca-4a3a-4391-98ba-0317a8471234");
+    await POST(withHeaders({ visitorId: "11111111-2222-4333-8444-555555555555" }));
+    expect(sent().attribution).toMatchObject({ adConsent: false, visitorId: "6abc82ca-4a3a-4391-98ba-0317a8471234" });
+    cookieJar.set("serveos_vid", "forged; x");
+    await POST(withHeaders({}));
+    expect(sent().attribution).toMatchObject({ visitorId: null });
+    cookieJar.clear();
+  });
 });

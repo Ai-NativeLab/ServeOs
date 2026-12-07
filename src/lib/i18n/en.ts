@@ -396,4 +396,5 @@ export const en = {
   "consent.accept": "Accept",
   "consent.decline": "Decline",
   "consent.label": "Cookie notice",
+  "consent.choices": "Cookie choices",
 } as const;

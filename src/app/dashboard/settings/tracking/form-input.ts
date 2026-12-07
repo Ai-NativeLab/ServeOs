@@ -13,7 +13,6 @@ export function trackingFormInput(formData: FormData): TrackingSettingsInput {
     removeTiktokEventsToken: formData.get("removeTiktokEventsToken") === "on",
     snapPixelId: s("snapPixelId"),
     ga4MeasurementId: s("ga4MeasurementId"),
-    gtmContainerId: s("gtmContainerId"),
     purchaseTrigger: formData.get("purchaseTrigger") === "completed" ? "completed" : "placed",
   };
 }

@@ -7,17 +7,21 @@ import type { PublicTrackingConfig } from "./ids";
  *
  * Names: Meta standard events; TikTok's (purchase is `CompletePayment`, as
  * TikTok's own GTM templates map it — the server relay uses the same name);
- * Snap's upper-case events; GA4's recommended ecommerce events. Every call for
- * one event carries the same id: Meta `eventID`, TikTok `event_id`, Snap
- * `client_dedup_id`, Google `event_id`.
+ * Snap's upper-case events; GA4's recommended ecommerce events. Every vendor
+ * that deduplicates gets the same id: Meta `eventID`, TikTok `event_id`, Snap
+ * `client_dedup_id`. GA4 has no event-id deduplication, so its calls carry
+ * exactly the documented parameters: `page_view` with `page_location` (a full
+ * URL) and `page_title` (developers.google.com/analytics/devguides/collection/ga4/views),
+ * and the ecommerce events with `currency`, `value`, `items` (`item_id`,
+ * `item_name`, `price`, `quantity`) plus `transaction_id` on `purchase`
+ * (developers.google.com/analytics/devguides/collection/ga4/ecommerce?client_type=gtag).
  */
 export type VendorCall =
   | ["fbq", ...unknown[]]
   | ["ttq.track", ...unknown[]]
   | ["ttq.page"]
   | ["snaptr", ...unknown[]]
-  | ["gtag", ...unknown[]]
-  | ["dataLayer", Record<string, unknown>];
+  | ["gtag", ...unknown[]];
 
 const NAMES = {
   view_content: { meta: "ViewContent", tiktok: "ViewContent", snap: "VIEW_CONTENT", google: "view_item" },
@@ -36,6 +40,12 @@ export function vendorCalls(event: IdentifiedEvent, config: PublicTrackingConfig
     if (config.metaPixelId) calls.push(["fbq", "track", "PageView", {}, { eventID: id }]);
     if (config.tiktokPixelId) calls.push(["ttq.page"]);
     if (config.snapPixelId) calls.push(["snaptr", "track", "PAGE_VIEW", { client_dedup_id: id }]);
+    if (config.ga4MeasurementId) {
+      calls.push(["gtag", "event", "page_view", {
+        ...(isFullUrl(event.url) ? { page_location: event.url } : {}),
+        ...(event.title ? { page_title: event.title } : {}),
+      }]);
+    }
     return calls;
   }
 
@@ -73,19 +83,15 @@ export function vendorCalls(event: IdentifiedEvent, config: PublicTrackingConfig
   }
   const googleItems = items.map((i) => ({ item_id: i.id, item_name: i.name, price: i.price, quantity: i.quantity }));
   if (config.ga4MeasurementId) {
-    calls.push(["gtag", "event", names.google, {
-      currency, value, items: googleItems, event_id: id, ...(orderId ? { transaction_id: orderId } : {}),
-    }]);
-  }
-  if (config.gtmContainerId) {
-    // Tag Manager's ecommerce convention: clear the previous ecommerce object first.
-    calls.push(["dataLayer", { ecommerce: null }]);
-    calls.push(["dataLayer", {
-      event: names.google, event_id: id,
-      ecommerce: { currency, value, items: googleItems, ...(orderId ? { transaction_id: orderId } : {}) },
-    }]);
+    calls.push(["gtag", "event", names.google, orderId
+      ? { transaction_id: orderId, value, currency, items: googleItems }
+      : { currency, value, items: googleItems }]);
   }
   return calls;
+}
+
+function isFullUrl(url: string | undefined): url is string {
+  return typeof url === "string" && /^https?:\/\//.test(url);
 }
 
 type VendorWindow = Window & {
@@ -93,7 +99,6 @@ type VendorWindow = Window & {
   ttq?: { track?: (...args: unknown[]) => void; page?: () => void };
   snaptr?: (...args: unknown[]) => void;
   gtag?: (...args: unknown[]) => void;
-  dataLayer?: unknown[];
 };
 
 /** Executes the calls against the loaded (or still-queueing) vendor globals. */
@@ -107,7 +112,6 @@ export function runVendorCalls(calls: VendorCall[]): void {
       else if (target === "ttq.page") w.ttq?.page?.();
       else if (target === "snaptr") w.snaptr?.(...args);
       else if (target === "gtag") w.gtag?.(...args);
-      else if (target === "dataLayer") (w.dataLayer ??= []).push(args[0]);
     } catch {
       // A vendor's runtime error must never break the storefront.
     }

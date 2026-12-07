@@ -6,11 +6,12 @@ import { withTenant } from "@/db/with-tenant";
 import { placeOrder, transitionStatus } from "@/server/ordering/service";
 import { users } from "@/server/auth/schema";
 import { auditEvents } from "@/server/audit/schema";
+import { notifications } from "@/server/notifications/schema";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { trackingEventOutbox } from "./schema";
 import { SECRET_KEY_ENV } from "./secret-box";
 import { updateTrackingSettings } from "./settings";
-import { enqueuePurchaseRelay, drainTrackingOutbox, RELAY_MAX_ATTEMPTS } from "./relay";
+import { enqueuePurchaseRelay, drainTrackingOutbox, RELAY_MAX_ATTEMPTS, relayBackoffMs } from "./relay";
 import { FakeRelayProvider, RelaySendError, type MetaCredentials, type TiktokCredentials, type RelayProviders } from "./providers";
 import { seedTrackingStore, webOrder } from "./test-helpers";
 
@@ -89,6 +90,17 @@ describe("server-side purchase relay", () => {
     expect(relayed).toHaveLength(2);
   });
 
+  it("never shares the first-party visitor id with a vendor", async () => {
+    const vid = "6abc82ca-4a3a-4391-98ba-0317a8471234";
+    const { tenant, branch, pizza } = await seedTrackingStore("relay-visitor");
+    await configure(tenant.id);
+    await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: true, relay, visitorId: vid } });
+    const { meta, tiktok, providers } = fakes();
+    await drainTrackingOutbox(providers, { tenantId: tenant.id });
+    expect(JSON.stringify(await outbox(tenant.id))).not.toContain(vid);
+    expect(JSON.stringify([meta.sent, tiktok.sent])).not.toContain(vid);
+  });
+
   it("relays nothing without advertising consent", async () => {
     const { tenant, branch, pizza } = await seedTrackingStore("relay-noconsent");
     await configure(tenant.id);
@@ -144,9 +156,62 @@ describe("server-side purchase relay", () => {
     expect(await drainTrackingOutbox(providers, { tenantId: tenant.id })).toEqual({ sent: 0, failed: 0, skipped: 0 });
     rows = await outbox(tenant.id);
     expect(rows.every((r) => r.attempts === RELAY_MAX_ATTEMPTS && r.lastError === "HTTP 500: upstream")).toBe(true);
+    expect(rows.every((r) => r.status === "abandoned")).toBe(true);
     const gaveUp = await withTenant(tenant.id, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.action, "tracking.relay_failed")));
     expect(gaveUp).toHaveLength(2);
     expect(JSON.stringify(gaveUp)).not.toContain("secret");
+  });
+
+  it("backs off exponentially from minutes, so a short outage costs minutes, not a day", () => {
+    expect(relayBackoffMs(1)).toBe(2 * 60_000);
+    expect(relayBackoffMs(2)).toBe(4 * 60_000);
+    expect(relayBackoffMs(3)).toBe(8 * 60_000);
+    // The whole budget spans a few hours: long enough for an outage, short of Meta's 7-day window.
+    let total = 0;
+    for (let n = 1; n < RELAY_MAX_ATTEMPTS; n++) total += relayBackoffMs(n);
+    expect(total).toBeGreaterThan(2 * 3600_000);
+    expect(total).toBeLessThan(24 * 3600_000);
+  });
+
+  it("stops at once on an error the vendor will repeat, records it, and alerts the owner once per cause per day", async () => {
+    const { tenant, branch, pizza } = await seedTrackingStore("relay-fatal");
+    await configure(tenant.id);
+    const first = await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: true, relay } });
+    const { meta, tiktok, providers } = fakes();
+    meta.failWith = new RelaySendError("HTTP 400: Invalid OAuth access token", false);
+
+    expect(await drainTrackingOutbox(providers, { tenantId: tenant.id })).toEqual({ sent: 1, failed: 1, skipped: 0 });
+    const [metaRow] = (await outbox(tenant.id)).filter((r) => r.provider === "meta");
+    expect(metaRow).toMatchObject({ status: "abandoned", attempts: 1, lastError: "HTTP 400: Invalid OAuth access token" });
+
+    // Never claimed again, however late.
+    await withTenant(tenant.id, (tx) => tx.update(trackingEventOutbox).set({ nextAttemptAt: new Date(0) }));
+    expect(await drainTrackingOutbox(providers, { tenantId: tenant.id })).toEqual({ sent: 0, failed: 0, skipped: 0 });
+    expect(tiktok.sent).toHaveLength(1);
+
+    const failedAudit = await withTenant(tenant.id, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.action, "tracking.relay_failed")));
+    expect(failedAudit.map((a) => a.entityId)).toEqual([first.orderId]);
+
+    // A second order failing for the same cause the same day: recorded, no second alert.
+    await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: true, relay } });
+    await drainTrackingOutbox(providers, { tenantId: tenant.id });
+    // A different cause does alert.
+    tiktok.failWith = new RelaySendError("code 40001: bad pixel", false);
+    await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: true, relay } });
+    await drainTrackingOutbox(providers, { tenantId: tenant.id });
+
+    const alerts = await withTenant(tenant.id, (tx) => tx.select().from(notifications).where(eq(notifications.entityType, "tracking_relay")));
+    expect(alerts.map((a) => [a.entityId, a.targetRole, a.type]).sort()).toEqual([
+      ["meta:HTTP 400", "owner", "system_alert"],
+      ["tiktok:code 40001", "owner", "system_alert"],
+    ]);
+    expect(JSON.stringify(alerts)).not.toContain("EAAB-meta-secret");
+
+    // A day later the same cause alerts again.
+    await withTenant(tenant.id, (tx) => tx.update(notifications).set({ createdAt: new Date(Date.now() - 25 * 3600_000) }));
+    await placeOrder(tenant.id, { ...webOrder(branch.id, pizza.id), attribution: { data: campaign, adConsent: true, relay } });
+    await drainTrackingOutbox(providers, { tenantId: tenant.id });
+    expect(await withTenant(tenant.id, (tx) => tx.select().from(notifications).where(eq(notifications.entityType, "tracking_relay")))).toHaveLength(4);
   });
 
   it("records a missing deployment key without sending, and skips a vendor the owner switched off", async () => {

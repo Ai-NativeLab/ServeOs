@@ -84,21 +84,36 @@ export function sanitizeAttribution(raw: unknown): Attribution | null {
   return carriesSomething ? out : null;
 }
 
-/** One word for the orders list and its filter. */
+export const SOURCE_MAX = 50;
+
+/**
+ * One label for the orders list and its filter: lower-cased, at most
+ * SOURCE_MAX characters, never blank. It may hold any text a campaign put in
+ * `utm_source` (spaces, Arabic, punctuation); `parseSourceFilter` accepts all of it.
+ */
 export function deriveSource(a: Attribution | null): string {
   if (!a) return "direct";
-  if (a.utmSource) return a.utmSource.toLowerCase().slice(0, 50);
+  if (a.utmSource) return a.utmSource.toLowerCase().slice(0, SOURCE_MAX).trim();
   if (a.fbclid) return "facebook";
   if (a.ttclid) return "tiktok";
   if (a.gclid) return "google";
   if (a.referrer) {
     try {
-      return new URL(a.referrer).hostname.replace(/^www\./, "").slice(0, 50);
+      return new URL(a.referrer).hostname.replace(/^www\./, "").slice(0, SOURCE_MAX);
     } catch {
       return "referral";
     }
   }
   return "direct";
+}
+
+/** A source as the orders filter accepts it — anything `deriveSource` can
+ *  produce, normalised the same way; anything else is "no filter". */
+export function normalizeSourceFilter(raw: string | null | undefined): string | null {
+  // `search`, not `test`: CONTROL is global, and `test` would keep its lastIndex.
+  if (typeof raw !== "string" || raw.search(CONTROL) >= 0) return null;
+  const s = raw.toLowerCase().trim();
+  return s.length >= 1 && s.length <= SOURCE_MAX ? s : null;
 }
 
 /** Browser side: the session's attribution, captured on its first page. */

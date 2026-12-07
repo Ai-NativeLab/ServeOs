@@ -152,4 +152,60 @@ test("after acceptance a purchase reaches the pixel once, with the order's event
 
   const [attr] = await withTenant(tenantId, (tx) => tx.select().from(orderAttribution).where(eq(orderAttribution.orderId, order.id)));
   expect(attr).toMatchObject({ source: "facebook", utmCampaign: "e2e-eid", fbclid: "IwAR_e2e", adConsent: true });
+  // The first-party visitor id (D16) is kept with the attribution.
+  expect(attr.visitorId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+});
+
+test("the footer link withdraws consent: vendor cookies go and the next page loads no pixel", async ({ page, context }) => {
+  const metaRequests = watchMeta(page);
+  await fakeMeta(page);
+  await page.goto(`${STORE}/`);
+  await page.getByTestId("consent-notice").getByRole("button", { name: "Accept" }).click();
+  await expect.poll(() => metaRequests.length).toBeGreaterThan(0);
+  // What Meta's script would have set on the store's host.
+  await page.evaluate(() => { document.cookie = "_fbp=fb.1.1700000000000.42; path=/"; });
+
+  await page.getByTestId("consent-choices").click();
+  await page.getByTestId("consent-notice").getByRole("button", { name: "Decline" }).click();
+  await page.waitForLoadState("load");
+  await expect(page.getByTestId("consent-notice")).toHaveCount(0);
+  await expect(page.getByTestId("consent-choices")).toBeVisible();
+
+  const cookies = await context.cookies(STORE);
+  expect(cookies.find((c) => c.name === "_fbp")).toBeUndefined();
+  expect(cookies.find((c) => c.name === "serveos_consent")?.value).toBe("denied");
+  expect(await page.evaluate(() => typeof (window as unknown as { fbq?: unknown }).fbq)).toBe("undefined");
+
+  const before = metaRequests.length;
+  await page.reload();
+  await page.getByRole("button", { name: "Add Koshary to cart" }).click();
+  expect(metaRequests.length).toBe(before);
+});
+
+test("GA4 loads through gtag.js, is configured with its measurement id, and gets a page view", async ({ page }) => {
+  const GA_SLUG = "track-ga4-e2e";
+  let tenant = await getTenantBySlug(GA_SLUG);
+  if (!tenant) {
+    await seedDefaultPlans();
+    [tenant] = await db.insert(tenants).values({ slug: GA_SLUG, name: "GA Kitchen", country: "EG", status: "active", vertical: "restaurant", defaultLocale: "en" }).returning();
+    await startTrial(tenant.id, "pro");
+  }
+  await withTenant(tenant.id, async (tx) => {
+    await tx.delete(trackingSettings).where(eq(trackingSettings.tenantId, tenant!.id));
+    await tx.insert(trackingSettings).values({ tenantId: tenant!.id, ga4MeasurementId: "G-E2ETEST1" });
+  });
+  const google: string[] = [];
+  await page.route("https://www.googletagmanager.com/**", (route) => {
+    google.push(route.request().url());
+    return route.fulfill({ status: 200, contentType: "application/javascript", body: "" });
+  });
+  await page.goto(`http://${GA_SLUG}.serveos.localhost:3000/`);
+  await page.getByTestId("consent-notice").getByRole("button", { name: "Accept" }).click();
+  await expect.poll(() => google).toEqual(["https://www.googletagmanager.com/gtag/js?id=G-E2ETEST1"]);
+  const layer = await page.evaluate(() =>
+    ((window as unknown as { dataLayer: ArrayLike<unknown>[] }).dataLayer).map((a) => Array.from(a)));
+  expect(layer).toContainEqual(["config", "G-E2ETEST1", { send_page_view: false }]);
+  expect(layer.find((e) => e[0] === "event" && e[1] === "page_view")?.[2]).toMatchObject({
+    page_location: `http://${GA_SLUG}.serveos.localhost:3000/`,
+  });
 });

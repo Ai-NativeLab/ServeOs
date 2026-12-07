@@ -13,10 +13,23 @@ import { hashIdentity } from "./hash";
 import { loadRelayCredentials, type RelayCredentials } from "./settings";
 import { SecretKeyMissingError } from "./secret-box";
 import { RELAY_EVENT_NAMES, RelaySendError, type PurchaseRelayPayload, type RelayProviders } from "./providers";
+import { alertRelayFailureOnce, relayFailureCause } from "./alerts";
 
-export const RELAY_MAX_ATTEMPTS = 5;
+/**
+ * Retry budget. The drain runs every five minutes (`/api/tracking/worker`,
+ * driven by .github/workflows/tracking-worker.yml), right after a web order
+ * (`after()`), and daily as a backstop. A retryable failure waits
+ * `relayBackoffMs(attempts)` — 2, 4, 8 … 128 minutes — so the eight attempts
+ * span about four hours: a short vendor outage delays a purchase by minutes.
+ */
+export const RELAY_MAX_ATTEMPTS = 8;
 const BACKOFF_BASE_MS = 60 * 1000;
 const STALL_RECLAIM_MS = 5 * 60 * 1000;
+
+/** The wait after the `attempts`-th failed attempt. */
+export function relayBackoffMs(attempts: number): number {
+  return 2 ** attempts * BACKOFF_BASE_MS;
+}
 
 /**
  * Queues the server-side purchase for each configured vendor, ON THE CALLER'S
@@ -116,16 +129,21 @@ export async function drainTrackingOutbox(providers: RelayProviders, opts: { ten
     if (claimed.length === 0) continue;
 
     let creds: RelayCredentials | null = null;
-    let credsError: string | null = null;
+    let credsError: { message: string; retryable: boolean } | null = null;
     try {
       creds = await loadRelayCredentials(tenantId);
     } catch (e) {
-      credsError = e instanceof SecretKeyMissingError ? "secret_key_missing" : "credentials_unreadable";
+      // A missing deployment key is the operator's to fix and worth retrying;
+      // a token that no longer decrypts (key rotated) needs the owner to
+      // re-enter it, so retrying cannot help.
+      credsError = e instanceof SecretKeyMissingError
+        ? { message: "secret_key_missing", retryable: true }
+        : { message: "credentials_unreadable", retryable: false };
     }
 
     for (const row of claimed) {
       if (credsError) {
-        await recordAttempt(tenantId, row, credsError);
+        await recordAttempt(tenantId, row, credsError.message, credsError.retryable);
         result.failed++;
         continue;
       }
@@ -145,7 +163,9 @@ export async function drainTrackingOutbox(providers: RelayProviders, opts: { ten
         await markSent(tenantId, row);
         result.sent++;
       } catch (e) {
-        await recordAttempt(tenantId, row, e instanceof RelaySendError ? e.message : "unexpected_error");
+        // Only a RelaySendError says whether the vendor would refuse again; an
+        // unexpected error is retried within the budget.
+        await recordAttempt(tenantId, row, e instanceof RelaySendError ? e.message : "unexpected_error", e instanceof RelaySendError ? e.retryable : true);
         result.failed++;
       }
     }
@@ -171,24 +191,43 @@ async function markSent(tenantId: string, row: TrackingEventOutboxRow): Promise<
   });
 }
 
-/** A failed attempt: back off, and after the last one record the give-up. */
-async function recordAttempt(tenantId: string, row: TrackingEventOutboxRow, error: string): Promise<void> {
+/**
+ * A failed attempt. Retryable: back off and try again until the budget is
+ * spent. Not retryable (a bad token, a malformed event, a pixel the vendor
+ * refuses): stop now. Either way the row that stops is `abandoned`, the
+ * give-up is audited, and the owner is alerted once per cause per day.
+ */
+async function recordAttempt(tenantId: string, row: TrackingEventOutboxRow, error: string, retryable: boolean): Promise<void> {
   const attempts = row.attempts + 1;
+  const stop = !retryable || attempts >= RELAY_MAX_ATTEMPTS;
+  const lastError = error.slice(0, 300);
+  const vendor = row.provider === "meta" ? "Meta" : "TikTok";
   await withTenant(tenantId, async (tx) => {
     await tx.update(trackingEventOutbox)
-      .set({ status: "failed", attempts, lastError: error.slice(0, 300), nextAttemptAt: new Date(Date.now() + 2 ** attempts * BACKOFF_BASE_MS) })
+      .set({
+        status: stop ? "abandoned" : "failed",
+        attempts,
+        lastError,
+        nextAttemptAt: new Date(Date.now() + relayBackoffMs(attempts)),
+      })
       .where(eq(trackingEventOutbox.id, row.id));
-    if (attempts >= RELAY_MAX_ATTEMPTS) {
-      await recordAuditEvent(
-        { tenantId, actorUserId: null, fingerprint: emptyFingerprint() },
-        {
-          action: "tracking.relay_failed", entityType: "order", entityId: row.orderId,
-          summary: `Purchase could not be sent to ${row.provider === "meta" ? "Meta" : "TikTok"} after ${attempts} attempts`,
-          metadata: { provider: row.provider, eventId: row.eventId, lastError: error.slice(0, 300) },
-          actorType: "system",
-        },
-        tx,
-      );
-    }
+    if (!stop) return;
+    await recordAuditEvent(
+      { tenantId, actorUserId: null, fingerprint: emptyFingerprint() },
+      {
+        action: "tracking.relay_failed", entityType: "order", entityId: row.orderId,
+        summary: retryable
+          ? `Purchase could not be sent to ${vendor} after ${attempts} attempts`
+          : `Purchase not sent to ${vendor}: the vendor refused it`,
+        metadata: { provider: row.provider, eventId: row.eventId, lastError, retryable },
+        actorType: "system",
+      },
+      tx,
+    );
+    await alertRelayFailureOnce(tx, tenantId, {
+      cause: relayFailureCause(row.provider, retryable ? "retries_exhausted" : lastError),
+      vendor,
+      lastError,
+    });
   });
 }

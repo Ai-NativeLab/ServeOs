@@ -6,7 +6,7 @@
  *
  * Client-safe (no server imports): the storefront re-checks what it was given.
  */
-export type TrackingVendor = "meta" | "tiktok" | "snap" | "ga4" | "gtm";
+export type TrackingVendor = "meta" | "tiktok" | "snap" | "ga4";
 
 const PATTERNS: Record<TrackingVendor, RegExp> = {
   // Meta pixel ids are numeric (15–16 digits today); a little headroom either way.
@@ -16,7 +16,6 @@ const PATTERNS: Record<TrackingVendor, RegExp> = {
   // Snap pixel ids are UUIDs (8-4-4-4-12 hex).
   snap: /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
   ga4: /^G-[A-Z0-9]{4,16}$/,
-  gtm: /^GTM-[A-Z0-9]{4,12}$/,
 };
 
 export function validTrackingId(vendor: TrackingVendor, value: string | null | undefined): boolean {
@@ -29,7 +28,6 @@ export type PublicTrackingConfig = {
   tiktokPixelId: string | null;
   snapPixelId: string | null;
   ga4MeasurementId: string | null;
-  gtmContainerId: string | null;
 };
 
 export function sanitizePublicTrackingConfig(raw: PublicTrackingConfig): PublicTrackingConfig {
@@ -39,10 +37,17 @@ export function sanitizePublicTrackingConfig(raw: PublicTrackingConfig): PublicT
     tiktokPixelId: keep("tiktok", raw.tiktokPixelId),
     snapPixelId: keep("snap", raw.snapPixelId),
     ga4MeasurementId: keep("ga4", raw.ga4MeasurementId),
-    gtmContainerId: keep("gtm", raw.gtmContainerId),
   };
 }
 
 export function hasAnyTag(config: PublicTrackingConfig): boolean {
-  return Object.values(config).some((v) => v !== null);
+  return [config.metaPixelId, config.tiktokPixelId, config.snapPixelId, config.ga4MeasurementId].some((v) => v !== null);
 }
+
+/*
+ * NO GOOGLE TAG MANAGER CONTAINER (removed 2026-12-07, see the G1 spec, D15).
+ * A container runs whatever script its owner adds, after consent, on a store
+ * host that is same-site with the merchant dashboard and has no content
+ * security policy — arbitrary merchant script on the platform's own domain.
+ * GA4 (a measurement id, not a container) stays.
+ */

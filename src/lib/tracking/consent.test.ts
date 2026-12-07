@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { CONSENT_COOKIE, parseConsent, consentFromCookieHeader, consentCookieString, hasAdConsent } from "./consent";
+import { CONSENT_COOKIE, parseConsent, consentFromCookieHeader, consentCookieString, hasAdConsent, vendorCookieNames, withdrawalCookieWrites } from "./consent";
 
 describe("advertising consent", () => {
   it("knows only the two recorded choices; anything else is undecided", () => {
@@ -30,5 +30,29 @@ describe("advertising consent", () => {
     expect(s).toContain("SameSite=Lax");
     expect(s).toContain("Secure");
     expect(consentCookieString("granted", false)).not.toContain("Secure");
+  });
+});
+
+describe("withdrawing consent", () => {
+  const header = "_fbp=fb.1.1.2; _fbc=fb.1.1.x; _ttp=abc; ttcsid=1; ttcsid_CABC=2; _tt_enable_cookie=1; _scid=s; _sctr=1; _ga=GA1.1.1; _ga_ABCD1234=GS1; serveos_consent=granted; serveos-locale=ar; serveos_vid=v; customer=c";
+
+  it("finds the vendor cookies the storefront's tags set, and only those", () => {
+    expect(vendorCookieNames(header).sort()).toEqual(
+      ["_fbc", "_fbp", "_ga", "_ga_ABCD1234", "_scid", "_sctr", "_tt_enable_cookie", "_ttp", "ttcsid", "ttcsid_CABC"].sort(),
+    );
+  });
+
+  it("expires each one on the host and on every parent domain a tag may have used", () => {
+    const writes = withdrawalCookieWrites("_fbp=1; serveos_consent=granted", "shop.serveos.tech", true);
+    expect(writes[0]).toBe(consentCookieString("denied", true));
+    expect(writes.slice(1)).toEqual([
+      "_fbp=; Path=/; Max-Age=0",
+      "_fbp=; Path=/; Max-Age=0; Domain=shop.serveos.tech",
+      "_fbp=; Path=/; Max-Age=0; Domain=serveos.tech",
+    ]);
+  });
+
+  it("records the decline even when no vendor cookie exists", () => {
+    expect(withdrawalCookieWrites("serveos_consent=granted", "s.serveos.localhost", false)).toEqual([consentCookieString("denied", false)]);
   });
 });
