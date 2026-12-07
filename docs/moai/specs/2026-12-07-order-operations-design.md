@@ -235,6 +235,14 @@ change of its own.
   refusal with its reason.
 - The UI offers the union of legal next statuses of the selected orders;
   cancel/reject ask for confirmation.
+- **A POS sale is never part of a bulk change** (#227 review). It sits in
+  `pending` forever, so "select all → cancel" would cancel and restock till
+  sales with no void and no tender reversal. The list does not offer POS rows
+  for selection, and `bulkTransitionStatus` refuses them
+  (`pos_sale_not_reversible_here`) whatever the target. The single-order path
+  refuses a dashboard cancel or reject of a POS sale too: `transitionStatus`
+  allows it only when the caller is the till's own API (`origin: "pos"`). A
+  till sale is reversed through the POS refund and void flows only.
 
 ## 7. Staff notes and assignment
 
