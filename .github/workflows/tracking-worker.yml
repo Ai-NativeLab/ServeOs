@@ -1,0 +1,60 @@
+# Drives the server-side purchase relay's retry drain (GET /api/tracking/worker)
+# every five minutes (G1, issue #223).
+#
+# WHY A GITHUB SCHEDULE. The relay backs off 2, 4, 8 … minutes after a vendor
+# error (src/server/tracking/relay.ts), so a short Meta or TikTok outage should
+# delay a purchase event by minutes. Vercel Hobby rejects sub-daily crons (see
+# fiscal-worker.yml), so vercel.json keeps only the daily backstop inside
+# /api/notifications/worker and this workflow provides the real cadence.
+#
+# Configuration (repo settings, both REQUIRED). Unlike fiscal-worker.yml this
+# workflow FAILS when either is missing, so a deployment whose relay retries
+# are not running shows up red instead of silently waiting for the daily tick:
+#   - variable TRACKING_WORKER_URL: the production route, e.g.
+#     https://<prod host>/api/tracking/worker
+#   - secret   CRON_SECRET: the same value as the production Vercel env var;
+#     the route only accepts `Authorization: Bearer ${CRON_SECRET}`.
+#
+# GitHub may delay or drop scheduled runs under load. That is fine: the drain
+# claims rows with FOR UPDATE SKIP LOCKED and a stall deadline, so a late or
+# overlapping run sends nothing twice.
+name: tracking-worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tracking-worker
+  cancel-in-progress: false
+
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the tracking worker
+        env:
+          TRACKING_WORKER_URL: ${{ vars.TRACKING_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TRACKING_WORKER_URL:-}" ]; then
+            echo "::error::repo variable TRACKING_WORKER_URL is not set; the purchase relay is not being retried"
+            exit 1
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::error::repo secret CRON_SECRET is not set; the tracking worker cannot authenticate"
+            exit 1
+          fi
+          # The header goes through a file descriptor so the secret never
+          # appears in the process list or the log (GitHub also masks it).
+          # No --retry: the next run (5 min) is the retry.
+          curl --silent --show-error --fail-with-body --max-time 110 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$TRACKING_WORKER_URL"
+          echo

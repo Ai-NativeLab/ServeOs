@@ -1,0 +1,1 @@
+ALTER TYPE "public"."tracking_outbox_status" ADD VALUE 'abandoned';

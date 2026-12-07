@@ -390,4 +390,11 @@ export const en = {
   "email.otp.body": "Enter this code on your account page to confirm your phone number:",
   "email.otp.expiry": "The code expires in {duration}. Never share it with anyone.",
   "otp.whatsappMessage": "{store}: your verification code is {code}. It expires in {duration}. Never share it with anyone.",
+
+  // ── advertising consent (G1) ───────────────────────────────────────────────
+  "consent.message": "We use cookies from advertising and analytics partners to measure our ads. Nothing is shared unless you accept.",
+  "consent.accept": "Accept",
+  "consent.decline": "Decline",
+  "consent.label": "Cookie notice",
+  "consent.choices": "Cookie choices",
 } as const;

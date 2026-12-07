@@ -17,6 +17,9 @@ import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
 import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
+import { PurchaseTracker } from "./PurchaseTracker";
+import { configuredRelays } from "@/server/tracking";
+import { browserSendsPurchase, purchaseFromOrder } from "@/lib/tracking/purchase";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -63,6 +66,10 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
     fiscalEnabled ? getSaleFiscalStatusByToken(tenant.id, token) : null,
   ]);
   const fiscalView = orderFiscalView({ fiscalEnabled, fiscal });
+  // G1: the browser purchase. Whether it is sent at all (consent, tags) is the
+  // tracking root's decision; this only decides whether this order IS one yet.
+  const { purchaseTrigger } = await configuredRelays(tenant.id);
+  const purchase = browserSendsPurchase(order, purchaseTrigger) ? purchaseFromOrder(order) : null;
   const branch = branches.find((b) => b.id === order.branchId) ?? null;
   const areas = order.fulfillmentType === "delivery" && order.deliveryAreaId
     ? await listDeliveryAreas(tenant.id, order.branchId)
@@ -107,6 +114,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           </div>
         )}
 
+        {purchase && <PurchaseTracker purchase={purchase} />}
         <StatusPoller
           token={token}
           slug={slug}

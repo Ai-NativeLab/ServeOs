@@ -1,0 +1,1 @@
+ALTER TABLE "tracking_settings" DROP COLUMN "gtm_container_id";

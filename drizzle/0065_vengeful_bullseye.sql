@@ -1,0 +1,1 @@
+ALTER TABLE "order_attribution" ADD COLUMN "visitor_id" uuid;

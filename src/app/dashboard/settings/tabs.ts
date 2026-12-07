@@ -11,6 +11,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { label: "Payments", href: "/dashboard/settings/payment-methods", permission: "fulfillment:manage" },
   { label: "Staff", href: "/dashboard/settings/staff", permission: "staff:invite" },
   { label: "Billing", href: "/dashboard/settings/billing", permission: "billing:manage" },
+  { label: "Tracking", href: "/dashboard/settings/tracking", permission: "tracking:manage" },
   { label: "POS devices", href: "/dashboard/settings/pos-devices", permission: "tenant:manage" },
 ];
 

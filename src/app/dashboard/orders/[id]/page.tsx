@@ -22,6 +22,8 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { getOrderAttribution } from "@/server/tracking/attribution";
+import { AttributionCard } from "./AttributionCard";
 
 const STATUS_LABEL: Record<string, string> = {
   confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
@@ -39,6 +41,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
   const tenant = await getTenantById(tenantId);
+  const attribution = await getOrderAttribution(tenantId, id);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
   // order is never stuck.
@@ -186,6 +189,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           />
         ))}
       </div>
+
+      {attribution && <AttributionCard attribution={attribution} timezone={tenant?.timezone ?? "Africa/Cairo"} />}
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">
         {sale.tenders.length > 0 && (

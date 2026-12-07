@@ -5,6 +5,9 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
+import { drainTrackingOutbox } from "@/server/tracking/relay";
+import { activeRelayProviders } from "@/server/tracking/providers";
+import { purgeTrackingData } from "@/server/tracking/retention";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -48,5 +51,23 @@ export async function GET(req: NextRequest) {
     console.error("customer security data purge failed", error);
     customerSecurity = { error: "purge_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity });
+  // G1: the relay's real retry cadence is /api/tracking/worker every five
+  // minutes; this daily drain is the backstop if that schedule stops.
+  let tracking: Awaited<ReturnType<typeof drainTrackingOutbox>> | { error: string };
+  try {
+    tracking = await drainTrackingOutbox(activeRelayProviders());
+  } catch (error) {
+    console.error("tracking relay drain failed", { error: error instanceof Error ? error.name : "unknown" });
+    tracking = { error: "drain_failed" };
+  }
+  // G1 retention, same guard: shoppers' IP and browser cleared after 90 days,
+  // finished relay payloads deleted after 30 (src/server/tracking/retention.ts).
+  let trackingRetention: Awaited<ReturnType<typeof purgeTrackingData>> | { error: string };
+  try {
+    trackingRetention = await purgeTrackingData();
+  } catch (error) {
+    console.error("tracking data purge failed", { error: error instanceof Error ? error.name : "unknown" });
+    trackingRetention = { error: "purge_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, tracking, trackingRetention });
 }

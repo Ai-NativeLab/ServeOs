@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_components/cart";
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
@@ -13,6 +13,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
+import { emitStorefrontEvent, itemsValue } from "@/lib/tracking/events";
+import { readAttribution } from "@/lib/tracking/attribution";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -136,6 +138,15 @@ export function CheckoutForm({
     return () => window.removeEventListener("serveos-cart-changed", sync);
   }, [initialCart]);
 
+  // G1: reaching checkout with a basket is `initiate_checkout` — once per visit.
+  const checkoutTracked = useRef(false);
+  useEffect(() => {
+    if (checkoutTracked.current || cart.lines.length === 0) return;
+    checkoutTracked.current = true;
+    const items = cart.lines.map((l) => ({ id: l.productId, name: l.nameEn, price: l.unitPrice, quantity: l.quantity }));
+    emitStorefrontEvent({ name: "initiate_checkout", items, value: itemsValue(items) });
+  }, [cart.lines]);
+
   useEffect(() => {
     fetch(`/api/delivery-areas?slug=${encodeURIComponent(slug)}&branch=${branchId}`)
       .then((r) => r.json())
@@ -232,6 +243,8 @@ export function CheckoutForm({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
           })),
+          // G1: the session's first-visit attribution; the server re-sanitises it.
+          attribution: readAttribution() ?? undefined,
         },
       });
       if (outcome.kind === "upload_failed") {

@@ -116,6 +116,16 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
+  // Tracking (G1, #223): the owner's settings write emits `tracking.settings_updated`.
+  "src/server/tracking/settings.ts",
+  // The order's attribution row is written on placeOrder's transaction only,
+  // beside `order.placed` — allowlisted below.
+  "src/server/tracking/attribution.ts",
+  // The relay: enqueue runs on the order's transaction (allowlisted below);
+  // the drain emits tracking.purchase_relayed / tracking.relay_failed.
+  "src/server/tracking/relay.ts",
+  // The scheduled retention purge emits one tracking.data_purged summary per store.
+  "src/server/tracking/retention.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -249,6 +259,10 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // G1: a fact about the order, written on placeOrder's own transaction.
+  "attribution.recordOrderAttribution": "order.placed emitted by placeOrder on the same transaction",
+  "relay.drainTrackingOutbox": "claim-lease bookkeeping, and skipping a vendor whose token the owner removed (that removal is audited as tracking.settings_updated); every send and give-up emits in markSent / recordAttempt",
+  "relay.enqueuePurchaseRelay": "queued on the caller's transaction beside order.placed / order.status_changed; the send itself emits tracking.purchase_relayed",
   // Conversation rows are the bot's internal cursor, not a domain mutation.
   // The domain event — the order — is audited inside the same turn:
   // runPlaceOrder emits whatsapp.order_placed on the caller's tx.

@@ -23,6 +23,7 @@ import { categoryHeading } from "./storefront/bilingual";
 import { FeaturedCard } from "./storefront/FeaturedCard";
 import { isNewProduct } from "@/lib/product-badges";
 import { useI18n } from "@/lib/i18n/client";
+import { useViewContent } from "./storefront/use-view-content";
 
 export function StorefrontMenu({
   menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, popularIds,
@@ -40,6 +41,7 @@ export function StorefrontMenu({
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(null);
+  useViewContent(activeProduct);
   const [branchPickFor, setBranchPickFor] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const needsBranchPick = branchId === null && branches.length > 1;

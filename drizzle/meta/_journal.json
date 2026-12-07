@@ -428,6 +428,48 @@
       "when": 1796598464518,
       "tag": "0060_stale_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796604039578,
+      "tag": "0061_ambiguous_the_order",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796604477285,
+      "tag": "0062_previous_mother_askani",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796604654936,
+      "tag": "0063_modern_hellfire_club",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796657261182,
+      "tag": "0064_material_stone_men",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796657443795,
+      "tag": "0065_vengeful_bullseye",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796657569729,
+      "tag": "0066_hesitant_chat",
+      "breakpoints": true
     }
   ]
 }

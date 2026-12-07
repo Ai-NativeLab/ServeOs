@@ -122,3 +122,13 @@ describe("fiscal:manage (Spec 11)", () => {
     expect(PERMISSIONS).toContain("fiscal:manage");
   });
 });
+
+describe("tracking:manage", () => {
+  it("is held by the owner only — the tokens can redirect purchase data to another ad account", () => {
+    expect(PERMISSIONS).toContain("tracking:manage");
+    expect(ROLE_PERMISSIONS.owner).toContain("tracking:manage");
+    for (const role of ["manager", "staff", "pharmacist", "super_admin"] as const) {
+      expect(ROLE_PERMISSIONS[role]).not.toContain("tracking:manage");
+    }
+  });
+});

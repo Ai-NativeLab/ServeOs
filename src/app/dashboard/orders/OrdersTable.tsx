@@ -75,8 +75,10 @@ function ScheduledChip({ iso, timezone }: { iso: string | null; timezone: string
  *  RELAXED_POLL_MS, and only while the channel is actually joined. */
 const POLL_MS = 8000;
 
-export function OrdersTable({ initial, timezone, realtime }: {
+export function OrdersTable({ initial, source = null, timezone, realtime }: {
   initial: OrderRow[];
+  /** G1: the source filter in force, carried into every refresh. */
+  source?: string | null;
   timezone: string;
   realtime: TenantRealtimeConfig | null;
 }) {
@@ -89,10 +91,11 @@ export function OrdersTable({ initial, timezone, realtime }: {
   // authenticates the session and applies the tenant's RLS.
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch("/api/dashboard/orders", { cache: "no-store" });
+      const qs = source ? `?source=${encodeURIComponent(source)}` : "";
+      const res = await fetch(`/api/dashboard/orders${qs}`, { cache: "no-store" });
       if (res.ok) setRows(await res.json());
     } catch { /* keep polling */ }
-  }, []);
+  }, [source]);
 
   const live = useTenantEvents(realtime, ORDER_EVENTS, refresh);
 
@@ -136,7 +139,10 @@ export function OrdersTable({ initial, timezone, realtime }: {
                     <StatusBadge status={r.status} />
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-sm text-ink truncate">{r.customerName}</span>
+                    <span className="text-sm text-ink truncate">
+                      {r.customerName}
+                      {r.source && <span className="ml-1.5 text-xs text-muted-foreground">· {r.source}</span>}
+                    </span>
                     <span className="font-mono text-sm">{Number(r.total).toFixed(2)}</span>
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -166,6 +172,7 @@ export function OrdersTable({ initial, timezone, realtime }: {
                   <TableHead className="eyebrow">#</TableHead>
                   <TableHead className="eyebrow">Customer</TableHead>
                   <TableHead className="eyebrow">Type</TableHead>
+                  <TableHead className="eyebrow">Source</TableHead>
                   <TableHead className="eyebrow text-right">Total</TableHead>
                   <TableHead className="eyebrow">Payment</TableHead>
                   <TableHead className="eyebrow">Status</TableHead>
@@ -196,6 +203,7 @@ export function OrdersTable({ initial, timezone, realtime }: {
                         <ScheduledChip iso={r.scheduledFor} timezone={timezone} />
                       </div>
                     </TableCell>
+                    <TableCell className="text-sm text-muted-foreground" data-testid="order-source">{r.source ?? "—"}</TableCell>
                     <TableCell className="font-mono text-sm text-right">{Number(r.total).toFixed(2)}</TableCell>
                     <TableCell><PaymentBadge status={r.paymentStatus} /></TableCell>
                     <TableCell><StatusBadge status={r.status} /></TableCell>

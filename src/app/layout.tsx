@@ -5,6 +5,11 @@ import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
 import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
 import { LocaleProvider } from "@/lib/i18n/client";
 import { ServiceWorkerRegister } from "./sw-register";
+import { isTenantServable } from "@/server/tenancy";
+import { getStorefrontTrackingConfig } from "@/server/tracking";
+import { hasAnyTag } from "@/lib/tracking/ids";
+import { TrackingRoot } from "./_components/storefront/TrackingRoot";
+import { AttributionCapture } from "./_components/storefront/AttributionCapture";
 import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
 import "./globals.css";
 
@@ -37,6 +42,10 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const tenant = isStorefront && slug ? await getRequestTenantBySlug(slug) : null;
   const brand = tenant ? resolveStorefrontAccent(tenant.primaryColor, "") : null;
   const bodyStyle = brand?.source === "merchant" ? brandStyle(brand) : undefined;
+  // Advertising and analytics tags: storefront surface only, a live store only,
+  // and only the vendors this store configured (G1). Consent is enforced
+  // inside TrackingRoot; a store with no tags renders nothing at all.
+  const tracking = tenant && isTenantServable(tenant) ? await getStorefrontTrackingConfig(tenant.id) : null;
   return (
     <html
       lang={locale}
@@ -46,7 +55,11 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       <head>{isStorefront && <link rel="manifest" href="/manifest.webmanifest" />}</head>
       <body data-surface={surface ?? undefined} style={bodyStyle as React.CSSProperties | undefined}>
         {isStorefront && <ServiceWorkerRegister />}
-        <LocaleProvider locale={locale}>{children}</LocaleProvider>
+        {isStorefront && <AttributionCapture />}
+        <LocaleProvider locale={locale}>
+          {children}
+          {tracking && hasAnyTag(tracking) && <TrackingRoot config={tracking} currency={tenant!.currency} />}
+        </LocaleProvider>
       </body>
     </html>
   );

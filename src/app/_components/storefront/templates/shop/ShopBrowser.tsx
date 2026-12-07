@@ -24,6 +24,7 @@ import { CartAnnouncer, quantityAnnouncement } from "@/app/_components/storefron
 import { RetailProductSheet } from "./RetailProductSheet";
 import { filterCatalog } from "./shop-search";
 import { useI18n } from "@/lib/i18n/client";
+import { useViewContent } from "@/app/_components/storefront/use-view-content";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
@@ -41,6 +42,7 @@ export function ShopBrowser({
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [activeProduct, setActiveProduct] = useState<MenuProduct | null>(null);
+  useViewContent(activeProduct);
   const [branchPickFor, setBranchPickFor] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [query, setQuery] = useState("");

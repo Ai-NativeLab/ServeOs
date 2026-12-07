@@ -33,6 +33,9 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
+import { recordOrderAttribution, type OrderAttributionInput } from "@/server/tracking/attribution";
+import { enqueuePurchaseRelay } from "@/server/tracking/relay";
+import { orderAttribution } from "@/server/tracking/schema";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -146,6 +149,11 @@ export type PlaceOrderInput = {
    * the resulting `pos.replay.price_drift` audit event for diagnosis only.
    */
   replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  /**
+   * G1: where a WEB order came from, plus the consent-gated relay context.
+   * Ignored for every other channel — POS and WhatsApp orders never get a row.
+   */
+  attribution?: OrderAttributionInput;
   /** Runs inside the SAME transaction after the order is written. POS uses this
    *  to make tenders + receipt atomic with the order. Throwing rolls everything back. */
   onPlaced?: (tx: Parameters<Parameters<typeof withTenant>[1]>[0], placed: PlaceOrderResult) => Promise<void>;
@@ -630,6 +638,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
     }).returning();
 
+    if (channel === "web" && input.attribution) {
+      await recordOrderAttribution(tx, tenantId, order.id, input.attribution);
+    }
+
     // Bind the receipt to this order, and record that in the audit trail. This
     // is the ONLY audit row a receipt produces — the anonymous upload itself
     // writes none (see payments/offline/proof-upload.ts).
@@ -689,6 +701,13 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
           cutLengthMm: line.dimensions?.lengthMm ?? null,
         });
       }
+    }
+
+    // G1: the server-side purchase (trigger `placed`), queued on this tx so it
+    // exists exactly when the order does. A no-op without consent, tokens, or
+    // for any channel but web.
+    if (channel === "web" && input.attribution) {
+      await enqueuePurchaseRelay(tx, tenantId, order.id, "placed");
     }
 
     await recordAuditEvent(
@@ -908,13 +927,22 @@ export async function getOrder(tenantId: string, orderId: string): Promise<Order
   });
 }
 
-export type ListOrdersOpts = { branchId?: string; status?: OrderStatus; limit?: number };
+export type ListOrdersOpts = {
+  branchId?: string;
+  status?: OrderStatus;
+  limit?: number;
+  /** G1: only web orders attributed to this source (see `order_attribution`). */
+  source?: string;
+};
 
 export async function listOrders(tenantId: string, opts: ListOrdersOpts): Promise<Order[]> {
   return withTenant(tenantId, (tx) => {
     const conds = [];
     if (opts.branchId) conds.push(eq(orders.branchId, opts.branchId));
     if (opts.status) conds.push(eq(orders.status, opts.status));
+    if (opts.source) {
+      conds.push(inArray(orders.id, tx.select({ id: orderAttribution.orderId }).from(orderAttribution).where(eq(orderAttribution.source, opts.source))));
+    }
     const base = tx.select().from(orders);
     const q = conds.length > 0 ? base.where(and(...conds)) : base;
     return q.orderBy(desc(orders.placedAt)).limit(opts.limit ?? 100);
@@ -931,6 +959,8 @@ export async function listAwaitingPaymentOrders(tenantId: string): Promise<Order
 /** The compact order shape the dashboard list (SSR + polling endpoint) renders. */
 export type OrderRow = Pick<Order, "id" | "orderNumber" | "customerName" | "fulfillmentType" | "total" | "status" | "paymentStatus"> & {
   scheduledFor: string | null;
+  /** G1: where a web order came from; null for POS/WhatsApp and older orders. */
+  source?: string | null;
 };
 
 export function toOrderRow(o: Order): OrderRow {
@@ -992,6 +1022,9 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     // chat — enqueued here so the row commits with the transition, sent later
     // by the scheduled worker (Phase 3, D7).
     await enqueueStatusUpdate(tx, updated, to);
+    // G1: a store that counts a purchase on completion queues it now (web
+    // orders with consent only — see enqueuePurchaseRelay).
+    if (to === "completed" && updated.channel === "web") await enqueuePurchaseRelay(tx, tenantId, orderId, "completed");
     await tx.insert(orderStatusEvents).values({ tenantId, orderId, fromStatus: order.status, toStatus: to, changedByUserId: userId, reason: reason ?? null });
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },
