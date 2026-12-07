@@ -219,7 +219,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   const paymentMethod = input.paymentMethod ?? "cash";
   let paymentStatus: "unpaid" | "pending_verification" = "unpaid";
   let paymentReference: string | null = null;
-  if (paymentMethod !== "cash") {
+  if (paymentMethod === "card" || paymentMethod === "wallet") {
+    // Online gateway methods are wired in by the checkout task of #49.
+    throw new PaymentMethodNotEnabledError(paymentMethod);
+  } else if (paymentMethod !== "cash") {
     if (!(await isMethodEnabled(tenantId, paymentMethod))) throw new PaymentMethodNotEnabledError(paymentMethod);
     if (!input.paymentReference?.trim()) throw new InvalidProofError();
     paymentStatus = "pending_verification";

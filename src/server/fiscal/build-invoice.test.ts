@@ -81,6 +81,7 @@ const order: Order = {
   statusToken: "tok",
   scheduledFor: null,
   cancelReason: null,
+  paymentDueAt: null,
   placedAt: PLACED_AT,
   updatedAt: PLACED_AT,
 };

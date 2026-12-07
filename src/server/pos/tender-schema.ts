@@ -6,7 +6,8 @@ import { users } from "@/server/auth/schema";
 import { orders, orderItems } from "@/server/ordering/schema";
 import { posDevices } from "./schema";
 
-export const posTenderMethodEnum = pgEnum("pos_tender_method", ["cash", "card", "other"]);
+/** `wallet` is written only by an online gateway payment (#49); the till offers cash/card/other. */
+export const posTenderMethodEnum = pgEnum("pos_tender_method", ["cash", "card", "other", "wallet"]);
 export const posAdjustmentTypeEnum = pgEnum("pos_adjustment_type", [
   "line_discount", "order_discount", "line_void", "order_void",
 ]);
@@ -26,13 +27,24 @@ export const orderPayments = pgTable("order_payments", {
   tenderedAmount: numeric("tendered_amount"),
   changeAmount: numeric("change_amount"),
   reference: text("reference"),
-  takenByUserId: uuid("taken_by_user_id").notNull().references(() => users.id),
+  /** The cashier. Null only for an online gateway payment, which has none (#49). */
+  takenByUserId: uuid("taken_by_user_id").references(() => users.id),
   shiftId: uuid("shift_id"),
   clientPaymentId: text("client_payment_id").notNull(),
+  /** Gateway provenance (#49). All null for a till tender. */
+  gatewayProvider: text("gateway_provider"),
+  /** The gateway's transaction id — the key settlement matching joins on. */
+  processorTxnId: text("processor_txn_id"),
+  /** Gateway rows only: `captured` | `voided`. Null = a till tender, settled by definition. */
+  status: text("status"),
+  /** Non-sensitive facts for settlement: gateway order id, integration id, source type, last 4, is_live, raw commission. */
+  processorMeta: jsonb("processor_meta").$type<Record<string, unknown>>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("order_payments_order_client").on(t.orderId, t.clientPaymentId),
   index("order_payments_order").on(t.orderId),
+  // One gateway transaction can never become two tenders.
+  uniqueIndex("order_payments_processor_txn").on(t.gatewayProvider, t.processorTxnId).where(sql`processor_txn_id IS NOT NULL`),
 ]);
 
 /** Append-only audit trail: every discount and void, who did it, who approved it. */

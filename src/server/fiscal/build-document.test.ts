@@ -81,6 +81,7 @@ const order: Order = {
   statusToken: "tok",
   scheduledFor: null,
   cancelReason: null,
+  paymentDueAt: null,
   placedAt: PLACED_AT,
   updatedAt: PLACED_AT,
 };
@@ -167,6 +168,10 @@ const payment = (over: Partial<OrderPayment> & Pick<OrderPayment, "id" | "method
   takenByUserId: "4a4a4a4a-4a4a-4a4a-8a4a-4a4a4a4a4a4a",
   shiftId: null,
   clientPaymentId: `cp-${over.id}`,
+  gatewayProvider: null,
+  processorTxnId: null,
+  status: null,
+  processorMeta: null,
   createdAt: PLACED_AT,
   ...over,
 });

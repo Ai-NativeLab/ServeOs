@@ -1,4 +1,5 @@
-import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, integer, numeric, jsonb, pgEnum, index } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 
@@ -11,7 +12,9 @@ export const paymentStatusEnum = pgEnum("payment_status", ["unpaid", "pending_ve
 /** P3: pharmacist review is a SEPARATE axis from order_status (decision R2) —
  *  it gates pending -> confirmed without adding a status every vertical sees. */
 export const rxReviewStatusEnum = pgEnum("rx_review_status", ["not_required", "pending", "approved", "rejected"]);
-export const paymentMethodEnum = pgEnum("payment_method", ["cash", "instapay", "vodafone_cash", "mobile_wallet", "bank"]);
+/** `card` and `wallet` (issue #49) are paid online through the tenant's own
+ *  gateway account (`@/server/payments/gateway`); the rest are cash or offline. */
+export const paymentMethodEnum = pgEnum("payment_method", ["cash", "instapay", "vodafone_cash", "mobile_wallet", "bank", "card", "wallet"]);
 export type OrderPaymentMethod = (typeof paymentMethodEnum.enumValues)[number];
 
 export type OrderStatus = (typeof orderStatusEnum.enumValues)[number];
@@ -103,9 +106,18 @@ export const orders = pgTable("orders", {
   statusToken: text("status_token").notNull().unique(),
   scheduledFor: timestamp("scheduled_for", { withTimezone: true }),
   cancelReason: text("cancel_reason"),
+  /**
+   * Card/wallet orders only (#49): when an order nobody has paid for expires,
+   * is cancelled (`payment_expired`) and gives its stock back. Null for every
+   * other order, so nothing about them changes.
+   */
+  paymentDueAt: timestamp("payment_due_at", { withTimezone: true }),
   placedAt: timestamp("placed_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  // The expiry sweep's scan: only card/wallet orders ever have a due time.
+  index("orders_payment_due").on(t.paymentDueAt).where(sql`payment_due_at IS NOT NULL`),
+]);
 
 export type SelectedModifier = {
   groupNameEn: string; groupNameAr: string; optionNameEn: string; optionNameAr: string; priceDelta: string;
