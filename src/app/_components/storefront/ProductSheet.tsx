@@ -2,6 +2,10 @@
 import { useEffect, useState } from "react";
 import { productText } from "./bilingual";
 import { useI18n } from "@/lib/i18n/client";
+import { ProductGallery } from "@/app/_components/storefront/ProductGallery";
+import { galleryImages } from "@/app/_components/storefront/gallery-images";
+import { ProductReviews, RatingSummary } from "@/app/_components/storefront/ProductReviews";
+import { BackInStockForm } from "@/app/_components/storefront/BackInStockForm";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import type { MenuProduct } from "./ProductCard";
@@ -55,23 +59,12 @@ export function ProductSheet({
             24px gutter and the icon eats 16px of it, so without this the X's
             bottom-left corner sits ON the photo — overlapping it by 8px in
             both directions. */}
-        {product.imageUrl && (
-          <div className="relative mt-4 mb-4 aspect-[16/10] w-full flex-none">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={product.imageUrl}
-              alt={text.name}
-              loading="lazy"
-              width={800}
-              height={500}
-              className="sf-img h-full w-full"
-            />
-          </div>
-        )}
+        <ProductGallery images={galleryImages(product)} alt={text.name} />
 
         <div className="min-h-0 flex-1 overflow-y-auto">
           <SheetHeader>
             <SheetTitle className="text-xl sm:text-2xl">{text.name}</SheetTitle>
+            <RatingSummary rating={product.rating ?? null} />
             {/* The Arabic name comes along too. The grid card already shows both
                 names, so a detail sheet that drops to English-only — and then
                 carries an Arabic description under it — reads like a bug. */}
@@ -130,6 +123,8 @@ export function ProductSheet({
               </div>
             );
           })}
+          {!product.inStock && <BackInStockForm key={product.id} productId={product.id} />}
+          <ProductReviews productId={product.id} rating={product.rating ?? null} />
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

@@ -26,7 +26,11 @@ import { customerRateEvents } from "./schema";
  * keyed by its target.
  */
 
-export type RateKind = "registration" | "email_verification" | "password_reset" | "phone_code" | "login_failed";
+export type RateKind =
+  | "registration" | "email_verification" | "password_reset" | "phone_code" | "login_failed"
+  // G9 (#230): storefront reviews (target = the order's status token) and
+  // back-in-stock requests (target = the email address).
+  | "review" | "back_in_stock";
 
 export type RateRule = {
   by: "target" | "ip" | "customer";

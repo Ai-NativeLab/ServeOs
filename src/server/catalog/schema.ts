@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, boolean, integer, numeric, uniqueIndex, bigint } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, boolean, integer, numeric, uniqueIndex, index, bigint } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 import { unitOfMeasureEnum, type UnitOfMeasure } from "./uom";
@@ -40,7 +40,31 @@ export const products = pgTable("products", {
   isPublished: boolean("is_published").notNull().default(false),
   sortOrder: integer("sort_order").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  /**
+   * G9: set = archived. Hidden from every shopper and till surface (menu,
+   * POS catalog, WhatsApp, placeOrder) while the row — and so every order
+   * line, stock movement and tax code pointing at it — stays. Archiving also
+   * unpublishes; restoring clears this and leaves the product a draft.
+   */
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
 });
+
+/**
+ * G9: a product's gallery. Position 0 is the primary image, and
+ * `products.image_url` is kept as a mirror of it (rewritten in the same
+ * transaction by every image mutation, see ./images.ts) so every reader that
+ * predates the gallery — cards, POS, WhatsApp — keeps working untouched.
+ */
+export const productImages = pgTable("product_images", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  productId: uuid("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+  url: text("url").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [index("product_images_product_order").on(t.productId, t.sortOrder)]);
+
+export type ProductImage = typeof productImages.$inferSelect;
 
 export const productVariants = pgTable("product_variants", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -143,6 +167,10 @@ export interface PublishedMenu {
       /** P3: prescription-only — the storefront badges it and gates checkout. */
       requiresPrescription: boolean;
       imageUrl: string | null;
+      /** G9: every gallery image, primary first. Empty when the product has none. */
+      images: string[];
+      /** G9: approved reviews only; null until the first one is approved. */
+      rating: { average: number; count: number } | null;
       brand: string | null;
       inStock: boolean;
       variants: Array<{ id: string; nameEn: string; nameAr: string; price: number; inStock: boolean }>;

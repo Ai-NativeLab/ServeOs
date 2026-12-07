@@ -4,7 +4,8 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { auditEvents, auditChainHeads } from "./schema";
-import { recordAuditEvent, type AuditContext } from "./service";
+import { recordAuditEvent, recordAuditEvents, type AuditContext } from "./service";
+import { verifyChain } from "./verifier";
 import { ZERO_HASH, entryHash } from "./canonical";
 
 let n = 0;
@@ -38,6 +39,25 @@ async function expectAppendOnlyRejection(run: () => Promise<unknown>) {
   }
   expect(chain).toMatch(/append-only/);
 }
+
+describe("recordAuditEvents (batch append)", () => {
+  it("appends many rows in one statement, chained after earlier rows, and the chain verifies", async () => {
+    const tenantId = await seedTenant();
+    await withTenant(tenantId, async (tx) => {
+      await recordAuditEvent(ctxFor(tenantId), ev("first"), tx);
+      await recordAuditEvents(ctxFor(tenantId), Array.from({ length: 250 }, (_, i) => ev(`b${i}`)), tx);
+      await recordAuditEvent(ctxFor(tenantId), ev("last"), tx);
+      await recordAuditEvents(ctxFor(tenantId), [], tx);
+    });
+    const rows = await withTenant(tenantId, (tx) => tx.select().from(auditEvents).orderBy(asc(auditEvents.seq)));
+    expect(rows.map((r) => r.seq)).toEqual(Array.from({ length: 252 }, (_, i) => i + 1));
+    expect(rows[1].entityId).toBe("b0");
+    expect(rows[251].entityId).toBe("last");
+    const [head] = await withTenant(tenantId, (tx) => tx.select().from(auditChainHeads));
+    expect(head.seq).toBe(252);
+    expect((await verifyChain(tenantId)).ok).toBe(true);
+  });
+});
 
 describe("recordAuditEvent", () => {
   it("genesis: first event is seq 1 with prevHash = 64 zeros and advances the head", async () => {

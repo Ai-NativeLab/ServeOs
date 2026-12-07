@@ -767,7 +767,9 @@ async function seedOneTenant(cfg: TenantSeedConfig, adminId: string) {
           sortOrder: pi,
           trackStock: p.trackStock ?? false,
           stockQuantity: p.trackStock ? (p.stockQuantity ?? 0) : null,
-        });
+          // The seed's committed photos are site paths (/marketing/demo/…),
+          // which only the seed may store — never a merchant request.
+        }, undefined, { allowSiteImagePaths: true });
         await updateProduct(tenantId, prod.id, { isPublished: true });
 
         // requiresPrescription and unitOfMeasure are not exposed by

@@ -5,6 +5,7 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
+import { processBackInStockAllTenants, purgeClosedBackInStockRequests } from "@/server/stock-alerts/service";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -26,6 +27,17 @@ export async function GET(req: NextRequest) {
   // One scheduled tick, two outboxes: transactional email and WhatsApp
   // order-status messages share the drain discipline (claim / attempt / back
   // off / alert) and the cron slot.
+  // G9: queue back-in-stock emails for products that came back through a path
+  // with no hook of its own (refund/cancel restocks, inventory) BEFORE the
+  // drain, so they leave on this same tick. Guarded: a sweep failure must not
+  // stop the mail that is already queued.
+  let backInStock: { notified: number } | { error: string };
+  try {
+    backInStock = await processBackInStockAllTenants();
+  } catch (error) {
+    console.error("back-in-stock sweep failed", error);
+    backInStock = { error: "sweep_failed" };
+  }
   const email = await drainOutbox(activeEmailProvider());
   const whatsapp = await drainWhatsappStatus(new CloudApiProvider());
   // Housekeeping on the same daily tick (the plan allows no further crons):
@@ -48,5 +60,14 @@ export async function GET(req: NextRequest) {
     console.error("customer security data purge failed", error);
     customerSecurity = { error: "purge_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity });
+  // Same tick, same guard: back-in-stock requests closed 30+ days ago (each
+  // holds a shopper's email address) are deleted.
+  let backInStockPurge: { requests: number } | { error: string };
+  try {
+    backInStockPurge = await purgeClosedBackInStockRequests();
+  } catch (error) {
+    console.error("back-in-stock purge failed", error);
+    backInStockPurge = { error: "purge_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, backInStock, backInStockPurge });
 }

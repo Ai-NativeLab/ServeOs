@@ -313,7 +313,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
      *  below decides whether that's fatal (a live order) or a fallback to
      *  the till's own snapshot (replay). */
     const resolveLiveLine = async (line: PlaceOrderLine) => {
-      const [product] = await tx.select().from(products).where(and(eq(products.id, line.productId), eq(products.isPublished, true))).limit(1);
+      const [product] = await tx.select().from(products).where(and(eq(products.id, line.productId), eq(products.isPublished, true), isNull(products.archivedAt))).limit(1);
       if (!product) throw new OrderValidationError("product unavailable");
       // #167 early refusal (policy: `refuseOutOfStock`, above). Variant lines
       // are judged by the variant's own stock check below.

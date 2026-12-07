@@ -13,6 +13,8 @@ const sampleProduct: MenuProduct = {
   unitOfMeasure: null,
   requiresPrescription: false,
   imageUrl: "https://example.com/shawarma.jpg",
+  images: ["https://example.com/shawarma.jpg"],
+  rating: null,
   brand: null,
   variants: [],
   inStock: true,

@@ -1,4 +1,4 @@
-import { and, count, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { checkQuota } from "@/server/entitlements/service";
 import { getTenantById } from "@/server/tenancy";
@@ -10,6 +10,7 @@ import {
   modifierOptions,
   branchProductAvailability,
   productVariants,
+  productImages,
   type Category,
   type NewCategory,
   type Product,
@@ -24,10 +25,16 @@ import {
   CategoryNotEmptyError,
   ProductNotFoundError,
   InvalidModifierRulesError,
+  ProductArchivedError,
+  ProductHasHistoryError,
 } from "./errors";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { applyPrimaryImageUrl } from "./images";
+import { countLiveProducts, productHasSalesOnTx } from "./archive";
+import { ratingsForProducts } from "@/server/reviews/service";
+import { isProductInStock } from "./stock-rule";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -93,10 +100,16 @@ export async function updateCategory(tenantId: string, categoryId: string, input
 }
 
 export async function deleteCategory(tenantId: string, categoryId: string, audit?: AuditActorInput): Promise<void> {
-  const [{ value }] = await withTenant(tenantId, (tx) =>
-    tx.select({ value: count() }).from(products).where(eq(products.categoryId, categoryId)),
+  // Archived products count: they still belong here (restore returns them to
+  // this category, and products.category_id is ON DELETE RESTRICT). The error
+  // says which kind is left, because archived ones are not on the menu page.
+  const [counts] = await withTenant(tenantId, (tx) =>
+    tx.select({
+      live: sql<number>`count(*) FILTER (WHERE ${products.archivedAt} IS NULL)::int`,
+      archived: sql<number>`count(*) FILTER (WHERE ${products.archivedAt} IS NOT NULL)::int`,
+    }).from(products).where(eq(products.categoryId, categoryId)),
   );
-  if (Number(value) > 0) throw new CategoryNotEmptyError();
+  if (Number(counts.live) + Number(counts.archived) > 0) throw new CategoryNotEmptyError(Number(counts.live), Number(counts.archived));
   await withTenant(tenantId, async (tx) => {
     await tx.delete(categories).where(and(eq(categories.id, categoryId), eq(categories.tenantId, tenantId)));
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -112,12 +125,13 @@ export async function deleteCategory(tenantId: string, categoryId: string, audit
 export type CreateProductInput = Pick<NewProduct, "nameEn" | "nameAr" | "descriptionEn" | "descriptionAr" | "basePrice" | "imageUrl" | "sortOrder" | "categoryId" | "isFeatured" | "brand" | "sku" | "trackStock" | "stockQuantity">;
 export type UpdateProductInput = Partial<CreateProductInput & { isPublished: boolean }>;
 
+/** The active catalog — archived products are listed by listArchivedProducts (./archive). */
 export async function listProducts(tenantId: string, categoryId?: string): Promise<Product[]> {
   return withTenant(tenantId, (tx) => {
     const q = tx.select().from(products);
     return categoryId
-      ? q.where(and(eq(products.tenantId, tenantId), eq(products.categoryId, categoryId))).orderBy(products.sortOrder)
-      : q.where(eq(products.tenantId, tenantId)).orderBy(products.sortOrder);
+      ? q.where(and(eq(products.tenantId, tenantId), eq(products.categoryId, categoryId), isNull(products.archivedAt))).orderBy(products.sortOrder)
+      : q.where(and(eq(products.tenantId, tenantId), isNull(products.archivedAt))).orderBy(products.sortOrder);
   });
 }
 
@@ -158,15 +172,31 @@ export async function getProduct(tenantId: string, productId: string): Promise<P
   };
 }
 
-export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput): Promise<Product> {
-  // Explicitly this tenant's products — see the note in createBranch on why a
-  // quota count must not lean on RLS alone.
-  const [{ value }] = await withTenant(tenantId, (tx) =>
-    tx.select({ value: count() }).from(products).where(eq(products.tenantId, tenantId)),
-  );
-  await checkQuota(tenantId, "products", Number(value));
+/**
+ * THE entitlement check for adding live products. Every path that adds one —
+ * createProduct, the spreadsheet import's creates (`adding` = how many) and
+ * restoreProduct — calls this and nothing else, so a plan rule added here
+ * covers all three at once. Explicitly this tenant's products — see the note
+ * in createBranch on why a quota count must not lean on RLS alone. G9:
+ * archived products do not count (archive replaced delete, and delete freed
+ * the slot).
+ */
+export async function assertCanAddProducts(tenantId: string, adding = 1): Promise<void> {
+  const live = await withTenant(tenantId, (tx) => countLiveProducts(tx, tenantId));
+  await checkQuota(tenantId, "products", live + adding - 1);
+}
+
+/** `allowSiteImagePaths`: the demo seed's own `/marketing/demo/…` photos. Never set from a merchant request. */
+export type CreateProductOptions = { allowSiteImagePaths?: boolean };
+
+export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput, opts: CreateProductOptions = {}): Promise<Product> {
+  await assertCanAddProducts(tenantId);
   return withTenant(tenantId, async (tx) => {
-    const [row] = await tx.insert(products).values({ ...input, tenantId }).returning();
+    const { imageUrl, ...fields } = input;
+    const [inserted] = await tx.insert(products).values({ ...fields, tenantId }).returning();
+    // G9: the single-image field lands as the gallery's primary (and mirrors back).
+    if (imageUrl) await applyPrimaryImageUrl(tx, tenantId, inserted.id, imageUrl, { allowSitePaths: opts.allowSiteImagePaths });
+    const row = imageUrl ? { ...inserted, imageUrl: (await tx.select({ u: products.imageUrl }).from(products).where(eq(products.id, inserted.id)))[0].u } : inserted;
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.created", entityType: "product", entityId: row.id,
       summary: `Product "${row.nameEn}" created`,
@@ -180,11 +210,23 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
 export async function updateProduct(tenantId: string, productId: string, input: UpdateProductInput, audit?: AuditActorInput): Promise<Product> {
   return withTenant(tenantId, async (tx) => {
     const [before] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
-    const [row] = await tx.update(products)
-      .set(input)
-      .where(and(eq(products.id, productId), eq(products.tenantId, tenantId)))
-      .returning();
-    if (!row) throw new ProductNotFoundError();
+    if (before?.archivedAt && input.isPublished === true) throw new ProductArchivedError();
+    const { imageUrl, ...fields } = input;
+    // An image-only update has no column to set; select the row instead.
+    const [updated] = Object.keys(fields).length > 0
+      ? await tx.update(products)
+        .set(fields)
+        .where(and(eq(products.id, productId), eq(products.tenantId, tenantId)))
+        .returning()
+      : await tx.select().from(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).limit(1);
+    if (!updated) throw new ProductNotFoundError();
+    // G9: `imageUrl` keeps its single-image meaning through the gallery —
+    // a URL becomes the primary, null removes the primary, absent = untouched.
+    let row = updated;
+    if (imageUrl !== undefined) {
+      await applyPrimaryImageUrl(tx, tenantId, productId, imageUrl);
+      [row] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
+    }
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.updated", entityType: "product", entityId: row.id,
       summary: `Product "${row.nameEn}" updated`, metadata: auditMeta(audit), actorType: audit?.actorType,
@@ -203,8 +245,14 @@ export async function updateProduct(tenantId: string, productId: string, input: 
   });
 }
 
+/**
+ * Permanent delete — G9: only for a product that was NEVER sold. Anything with
+ * an order line (any channel) is archived instead, so its history, stock and
+ * fiscal tax codes survive. Throws ProductHasHistoryError otherwise.
+ */
 export async function deleteProduct(tenantId: string, productId: string, audit?: AuditActorInput): Promise<void> {
   await withTenant(tenantId, async (tx) => {
+    if (await productHasSalesOnTx(tx, productId)) throw new ProductHasHistoryError();
     const [row] = await tx.delete(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).returning({ id: products.id });
     if (!row) throw new ProductNotFoundError();
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -372,6 +420,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
           isPublished: products.isPublished,
           sortOrder: products.sortOrder,
           createdAt: products.createdAt,
+          archivedAt: products.archivedAt,
           bpaAvailable: branchProductAvailability.isAvailable,
           bpaPriceOverride: branchProductAvailability.priceOverride,
         })
@@ -386,6 +435,7 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         .where(
           and(
             eq(products.isPublished, true),
+            isNull(products.archivedAt),
             or(isNull(branchProductAvailability.id), eq(branchProductAvailability.isAvailable, true)),
           ),
         )
@@ -411,9 +461,10 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         isPublished: r.isPublished,
         sortOrder: r.sortOrder,
         createdAt: r.createdAt,
+        archivedAt: r.archivedAt,
       }));
     } else {
-      prodRows = await tx.select().from(products).where(eq(products.isPublished, true)).orderBy(products.sortOrder);
+      prodRows = await tx.select().from(products).where(and(eq(products.isPublished, true), isNull(products.archivedAt))).orderBy(products.sortOrder);
     }
 
     const productIds = prodRows.map((p) => p.id);
@@ -440,6 +491,12 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
       : [];
     const variantsByProduct = groupBy(variantRows, (v) => v.productId);
 
+    const imageRows = await tx.select({ productId: productImages.productId, url: productImages.url }).from(productImages)
+      .where(inArray(productImages.productId, productIds))
+      .orderBy(productImages.sortOrder, productImages.createdAt);
+    const imagesByProduct = groupBy(imageRows, (i) => i.productId);
+    const ratings = await ratingsForProducts(tx, productIds);
+
     const prodsByCat = groupBy(
       prodRows.map((p) => ({
         id: p.id,
@@ -451,17 +508,15 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         unitOfMeasure: p.unitOfMeasure,
         requiresPrescription: p.requiresPrescription,
         imageUrl: p.imageUrl,
+        images: (imagesByProduct[p.id] ?? []).map((i) => i.url),
+        rating: ratings.get(p.id) ?? null,
         brand: p.brand,
         variants: (variantsByProduct[p.id] ?? []).map((v) => ({
           id: v.id, nameEn: v.nameEn, nameAr: v.nameAr,
           price: Number(v.price),
           inStock: v.stockQuantity === null || v.stockQuantity > 0,
         })),
-        inStock: (variantsByProduct[p.id] ?? []).length > 0
-          ? (variantsByProduct[p.id] ?? []).some((v) => v.stockQuantity === null || v.stockQuantity > 0)
-          : p.trackStock
-            ? (p.stockQuantity ?? 0) > 0
-            : true,
+        inStock: isProductInStock(p, variantsByProduct[p.id] ?? []),
         isFeatured: p.isFeatured,
         createdAt: p.createdAt.toISOString(),
         modifierGroups: groupsByProduct[p.id] ?? [],

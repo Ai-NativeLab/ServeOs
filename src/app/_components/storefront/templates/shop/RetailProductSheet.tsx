@@ -2,6 +2,10 @@
 import { useState } from "react";
 import { productText } from "../../bilingual";
 import { useI18n } from "@/lib/i18n/client";
+import { ProductGallery } from "@/app/_components/storefront/ProductGallery";
+import { galleryImages } from "@/app/_components/storefront/gallery-images";
+import { ProductReviews, RatingSummary } from "@/app/_components/storefront/ProductReviews";
+import { BackInStockForm } from "@/app/_components/storefront/BackInStockForm";
 import type { MessageKey } from "@/lib/i18n";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
@@ -76,16 +80,12 @@ export function RetailProductSheet({
       <SheetContent className="flex flex-col gap-0" closeLabel={t("common.close")}>
         {/* mt-4 clears the sheet's absolutely-positioned close button — see the
             fuller note in ProductSheet. */}
-        {product.imageUrl && (
-          <div className="relative mt-4 mb-4 aspect-[16/10] w-full flex-none">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={product.imageUrl} alt={text.name} loading="lazy" width={800} height={500} className="sf-img h-full w-full" />
-          </div>
-        )}
+        <ProductGallery images={galleryImages(product)} alt={text.name} />
         <div className="min-h-0 flex-1 overflow-y-auto">
           <SheetHeader>
             {product.brand && <span className="eyebrow text-muted-foreground">{product.brand}</span>}
             <SheetTitle className="text-xl sm:text-2xl">{text.name}</SheetTitle>
+            <RatingSummary rating={product.rating ?? null} />
             {text.secondaryName && (
               <span dir="rtl" className="block text-sm text-muted-foreground">{text.secondaryName}</span>
             )}
@@ -156,6 +156,8 @@ export function RetailProductSheet({
               </div>
             </div>
           )}
+          {!product.inStock && <BackInStockForm key={product.id} productId={product.id} />}
+          <ProductReviews productId={product.id} rating={product.rating ?? null} />
         </div>
 
         <div className="-mx-6 -mb-6 mt-5 flex flex-none items-center gap-3 border-t border-border bg-card px-6 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">

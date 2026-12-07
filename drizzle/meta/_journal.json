@@ -428,6 +428,41 @@
       "when": 1796598464518,
       "tag": "0060_stale_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1796657037064,
+      "tag": "0061_swift_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1796657363691,
+      "tag": "0062_dark_rogue",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1796658175184,
+      "tag": "0063_spotty_slyde",
+      "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1796658665526,
+      "tag": "0064_high_eddie_brock",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796664459079,
+      "tag": "0065_curly_infant_terrible",
+      "breakpoints": true
     }
   ]
 }

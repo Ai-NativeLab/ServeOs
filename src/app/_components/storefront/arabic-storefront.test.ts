@@ -52,7 +52,7 @@ function render(locale: Locale, el: React.ReactElement): string {
 
 const product = (over: Partial<PublishedMenu["categories"][number]["products"][number]> = {}) => ({
   id: "p-1", nameEn: "Margherita", nameAr: "مارجريتا", descriptionEn: "Tomato and basil.", descriptionAr: "طماطم وريحان.",
-  effectivePrice: 145, unitOfMeasure: null, requiresPrescription: false, imageUrl: null, brand: null, inStock: true,
+  effectivePrice: 145, unitOfMeasure: null, requiresPrescription: false, imageUrl: null, images: [], rating: null, brand: null, inStock: true,
   variants: [], isFeatured: false, createdAt: new Date("2020-01-01").toISOString(), modifierGroups: [], ...over,
 });
 

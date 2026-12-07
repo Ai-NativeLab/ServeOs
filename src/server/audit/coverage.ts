@@ -100,6 +100,17 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/fiscal/read-model.ts",
   "src/server/catalog/service.ts",
   "src/server/catalog/variants.ts",
+  // G9 (#230): product gallery. Every exported writer emits; the two
+  // tx-level primitives are allowlisted below.
+  "src/server/catalog/images.ts",
+  "src/server/catalog/archive.ts",
+  "src/server/catalog/bulk.ts",
+  "src/server/catalog/import-export.ts",
+  // G9 reviews: submission (customer) and moderation (staff) each emit.
+  "src/server/reviews/service.ts",
+  // G9 back-in-stock: request (customer), sweep (system) and unsubscribe
+  // (customer) each emit.
+  "src/server/stock-alerts/service.ts",
   "src/server/inventory/service.ts",
   "src/server/inventory/recipes.ts",
   "src/server/purchasing/service.ts",
@@ -280,6 +291,9 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // itself (registered / link sent / code sent / login failed). Emitting a
   // second event per row would double the trail for no new fact.
   "rate-limits.recordRateEvent": "limit counter written on the caller's transaction, beside that caller's own audit event",
+  "bulk.setAvailabilityKeepingOverride": "runs only inside applyBulkEdit's loop, on its transaction, beside that product's catalog.product.bulk_updated event",
+  "images.writeOrder": "position/mirror bookkeeping that only runs on the transaction of an images.ts writer or createProduct/updateProduct, each of which emits its own event",
+  "images.applyPrimaryImageUrl": "the single-image field of createProduct/updateProduct; runs on their transaction beside catalog.product.created / catalog.product.updated",
   "tokens.issueCustomerToken": "customer.password_reset_requested / customer.email_verification_sent emitted by the issuing caller on the same transaction",
   "tokens.consumeCustomerToken": "customer.password_reset / customer.email_verified emitted by the consuming caller on the same transaction",
   "tokens.retireCustomerTokens": "bookkeeping beside an issue or a reset, both of which emit on the same transaction",
@@ -303,6 +317,11 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // immutable record (the table is append-only, enforced by trigger).
   "service.receiveStock": "caller owns the event: po.received (Spec 9) or the backfill's opening balance",
   "service.reverseOrderDeductions": "order.status_changed emitted by the cancel/refund that triggers it",
+  // G9 review: the item + link insert shared by adoption on first sale (inside
+  // placeOrder, whose event records the sale) and ensureFinishedGoodLink (the
+  // spreadsheet import, whose catalog.stock.set / catalog.import.applied events
+  // record the stock change). Plumbing on the caller's transaction.
+  "service.insertFinishedGoodLink": "runs on the caller's transaction: placeOrder's sale event or the import's catalog.stock.set",
   // Provisions a branch's default storage location on first use so a sale is
   // never blocked on missing setup. Configuration of a location, not a stock
   // movement — nothing about on-hand changes.

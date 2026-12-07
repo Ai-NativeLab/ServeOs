@@ -30,13 +30,17 @@ const BACKOFF_BASE_MS = 30 * 1000;
  */
 export async function drainOutbox(
   provider: EmailProvider,
-  opts: { limitPerTenant?: number } = {},
+  opts: { limitPerTenant?: number; tenantIds?: string[] } = {},
 ): Promise<{ sent: number; failed: number }> {
   const limit = opts.limitPerTenant ?? 20;
   let sent = 0;
   let failed = 0;
 
-  const allTenants = await db.select({ id: tenants.id }).from(tenants);
+  // G9: a merchant action that just queued mail (back-in-stock) drains only
+  // its own store, straight away, instead of waiting for the daily tick.
+  const allTenants = opts.tenantIds
+    ? opts.tenantIds.map((id) => ({ id }))
+    : await db.select({ id: tenants.id }).from(tenants);
   for (const t of allTenants) {
     // Claim: flip eligible rows to `sending` and stamp the stall deadline, in
     // one statement, skipping rows another worker holds.
@@ -123,6 +127,9 @@ export async function drainOutbox(
   return { sent, failed };
 }
 
+/** Templates whose payload carries a document rendered (and escaped) by its producer. */
+const PRERENDERED_TEMPLATES = new Set(["po_sent", "back_in_stock"]);
+
 /** v1 rendering: a clean transactional shell around the payload. Spec 9 hands
  *  in fully-rendered PO documents via the payload when it arrives. */
 function renderTemplate(template: string, subject: string, payload: Record<string, unknown>): string {
@@ -130,7 +137,11 @@ function renderTemplate(template: string, subject: string, payload: Record<strin
   // renderPurchaseOrderHtml escaped every interpolation at build time. Scoped to
   // the po_sent template so a future caller cannot turn the outbox into an
   // arbitrary-HTML emailer by setting a `html` payload key by accident.
-  if (template === "po_sent" && typeof payload.html === "string") return payload.html;
+  //
+  // G9: back_in_stock is the second such template — rendered by
+  // stock-alerts/service.ts through the email layout, which escapes every
+  // interpolation (merchant store and product names included).
+  if (PRERENDERED_TEMPLATES.has(template) && typeof payload.html === "string") return payload.html;
   const rows = Object.entries(payload)
     .map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#6E6459;">${escapeHtml(k)}</td><td style="padding:4px 0;color:#1A0F0A;">${escapeHtml(String(v))}</td></tr>`)
     .join("");

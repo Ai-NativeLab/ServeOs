@@ -6,14 +6,15 @@ import { listVariants } from "@/server/catalog";
 import { getTenantById } from "@/server/tenancy";
 import { getCapabilities, selectStorefrontTemplate, type VerticalId } from "@/server/verticals";
 import {
-  updateProductAction, deleteProductAction, upsertModifierGroupAction,
+  updateProductAction, archiveProductAction, upsertModifierGroupAction,
   deleteModifierGroupAction, upsertModifierOptionAction, deleteModifierOptionAction,
 } from "../actions";
 import { VariantsEditor } from "./VariantsEditor";
+import { ProductImagesManager } from "./ProductImagesManager";
+import { listProductImages, MAX_PRODUCT_IMAGES } from "@/server/catalog/images";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { ToastForm } from "@/components/dashboard/ToastForm";
-import { ImageInput } from "@/components/dashboard/ImageInput";
 import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -26,6 +27,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
   const tenant = await getTenantById(ctx.tenantId);
   const caps = getCapabilities(selectStorefrontTemplate(tenant?.vertical as VerticalId));
   const variants = caps.variants ? await listVariants(ctx.tenantId, id) : [];
+  const images = await listProductImages(ctx.tenantId, id);
 
   return (
     <>
@@ -83,10 +85,6 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
               </div>
             </>
           )}
-          <div className="grid gap-1.5">
-            <Label>Product image</Label>
-            <ImageInput name="imageUrl" type="product" defaultValue={product.imageUrl} aspect="square" />
-          </div>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" name="isPublished" value="true" defaultChecked={product.isPublished} className="size-4 accent-(--color-primary)" />
             Published — visible on your storefront
@@ -97,6 +95,11 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           </label>
           <div><SubmitButton>Save changes</SubmitButton></div>
         </form>
+      </Card>
+
+      <Card className="p-5 max-w-2xl mb-6">
+        <h2 className="eyebrow text-primary mb-3">Images</h2>
+        <ProductImagesManager productId={id} images={images.map((i) => ({ id: i.id, url: i.url }))} max={MAX_PRODUCT_IMAGES} />
       </Card>
 
       {caps.modifiers && (
@@ -162,12 +165,18 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
 
       {caps.variants && <VariantsEditor productId={id} variants={variants} />}
 
-      <ConfirmActionButton
-        action={deleteProductAction.bind(null, id)}
-        label="Delete product"
-        title={`Delete "${product.nameEn}"?`}
-        description="The product and its modifiers will be removed from your menu. This can't be undone."
-      />
+      {product.archivedAt ? (
+        <p className="text-sm text-muted-foreground">
+          This product is archived. <Link href="/dashboard/menu/archived" className="underline">Restore it from the archive</Link> to sell it again.
+        </p>
+      ) : (
+        <ConfirmActionButton
+          action={archiveProductAction.bind(null, id)}
+          label="Archive product"
+          title={`Archive "${product.nameEn}"?`}
+          description="It disappears from your storefront, POS and WhatsApp menu. Past orders, reports, stock and tax records keep it. You can restore it from the archive."
+        />
+      )}
     </>
   );
 }

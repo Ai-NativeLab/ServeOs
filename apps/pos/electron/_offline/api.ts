@@ -1,6 +1,7 @@
 import type { AuthUser } from "./store";
 import type { CatalogSnapshot, PosApiClient, SyncEvent, SyncResult } from "./sync";
 import type { TenantRealtimeConfig } from "./realtime";
+import { absolutizeMenuImages } from "./menu-images";
 
 /**
  * The engine treats `isNetwork` as "try again later, nobody needs to be told"
@@ -71,7 +72,10 @@ export function createApiClient(baseUrl: string, tokens: TokenSource): PosApi {
     },
 
     async getCatalog(): Promise<CatalogSnapshot> {
-      return (await request("/api/pos/v1/catalog")) as CatalogSnapshot;
+      const snapshot = (await request("/api/pos/v1/catalog")) as CatalogSnapshot;
+      // Image paths are resolved here, once, so the cached snapshot the till
+      // renders offline only ever holds absolute http(s) URLs.
+      return { ...snapshot, menu: absolutizeMenuImages(snapshot.menu, base) };
     },
 
     async getAuthRoster(): Promise<{ users: AuthUser[]; syncedAt: string }> {
