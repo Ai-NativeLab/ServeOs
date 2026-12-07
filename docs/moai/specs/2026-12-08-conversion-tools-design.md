@@ -223,21 +223,23 @@ Settings (`tenant_settings.data.conversion.urgency`), all off by default:
 
 ## 7. Dashboard
 
-Under `/dashboard/promotions` (permission `promotions:manage`, owner and manager), every
-mutation audited:
+Permission `promotions:manage` (owner and manager) on every page and action, and every
+mutation audited by its service:
 
-- quantity offers: the existing promotion form gains the `quantity_tiers` type and a tier
-  editor (`promotion.created|updated` as today);
-- bundles: `/dashboard/promotions/bundles` — choose a product as the bundle, set its
-  components (`bundle.components_set`, `bundle.removed`);
-- cross-sell: `/dashboard/promotions/cross-sell` — related products per product and the
-  post-purchase offer (`cross_sell.related_set`, `conversion.settings_updated`);
-- exit offer and urgency: `/dashboard/promotions/conversion` (`conversion.settings_updated`);
-- **uptake report** per tool over a period: quantity offers (orders, discount — from
-  `order_promotions`), bundles (bundles sold, bundle discount — `order_item_bundles`),
-  cross-sell adds and post-purchase orders (`conversion_events`, `order_links`), exit
-  offer coupon uses (`order_promotions` by the configured code). Recently-ordered and the
-  badges are not measured (they record nothing; there is no view tracking).
+- **Quantity offers** are promotions: the existing promotion form gains the type
+  "Quantity offer (tiers)" and a tier editor (`promotion.created|updated` as today).
+- **`/dashboard/promotions/conversion`** (linked from Promotions) — one page with a section
+  per tool: bundles (choose a product as the bundle and up to 6 component rows;
+  `bundle.components_set`, `bundle.removed`), cross-sell (related products per product,
+  the often-bought-together switch; `cross_sell.related_set`), the post-purchase offer, the
+  exit offer and honest urgency (`conversion.settings_updated` with before/after).
+- **Uptake report** at the top of that page, last 7/30/90 days: quantity offers (orders,
+  discount — `order_promotions`), bundles (bundles sold, orders, bundle discount —
+  `order_item_bundles`), cross-sell adds and orders (`conversion_events`), post-purchase
+  orders and revenue (`conversion_events` + the linked orders), exit offer coupon uses
+  (`order_promotions` by the configured code). Cancelled and rejected orders are left out.
+  The low-stock badge, countdown and recently-ordered popup record no views, so they are
+  not measured (no view tracking — out of scope).
 
 ## 8. Existing behaviour
 
