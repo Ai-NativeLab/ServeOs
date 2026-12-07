@@ -524,6 +524,14 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       const bundlePrice = Number(avail?.priceOverride ?? product.basePrice);
       const parts = [];
       for (const c of def.components) {
+        // A component that gained variants since the bundle was saved cannot
+        // be sold as "the" component (a required group is refused by
+        // resolveLiveLine itself): the bundle is unavailable (review #237).
+        if (!c.variantId) {
+          const [variant] = await tx.select({ id: productVariants.id }).from(productVariants)
+            .where(and(eq(productVariants.productId, c.productId), eq(productVariants.isActive, true))).limit(1);
+          if (variant) throw new OrderValidationError("a bundle component now needs a choice");
+        }
         parts.push({
           live: await resolveLiveLine({ productId: c.productId, variantId: c.variantId ?? undefined, quantity: c.quantity * line.quantity, selectedOptionIds: [] }),
           perBundle: c.quantity,

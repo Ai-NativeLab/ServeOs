@@ -28,7 +28,7 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
-import { loadBundleDefinitionsTx } from "./bundles";
+import { loadBundleDefinitionsTx, componentNeedsChoice } from "./bundles";
 import { effectiveBundlePrice } from "@/lib/bundles";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -457,6 +457,11 @@ export async function getPublishedMenu(tenantId: string, branchId?: string): Pro
         const row = rowById.get(c.productId);
         const variant = c.variantId ? variantById.get(c.variantId) : undefined;
         if (!row || (c.variantId && !variant)) { available = false; return []; }
+        if (componentNeedsChoice({
+          variantId: c.variantId,
+          activeVariants: (variantsByProduct[c.productId] ?? []).length,
+          requiredGroups: (groupsByProduct[c.productId] ?? []).filter((g) => g.required).length,
+        })) available = false;
         parts.push({ unitPrice: Number(variant ? variant.price : row.basePrice), quantity: c.quantity });
         const inStock = variant
           ? variant.stockQuantity === null || variant.stockQuantity >= c.quantity

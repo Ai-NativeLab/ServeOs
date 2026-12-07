@@ -6,7 +6,10 @@ import { auditEvents } from "@/server/audit/schema";
 import { orderItemBundles } from "@/server/ordering/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
-import { createBranch } from "@/server/branches/service";
+import { createBranch, updateBranchOrdering } from "@/server/branches/service";
+import { placeOrder } from "@/server/ordering/service";
+import { OrderValidationError } from "@/server/ordering/errors";
+import { eq } from "drizzle-orm";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { createCategory, createProduct, updateProduct, upsertModifierGroup, getPublishedMenu, setBranchAvailability } from "./service";
 import { setBundleComponents, removeBundle, listBundles } from "./bundles";
@@ -97,6 +100,28 @@ describe("setBundleComponents", () => {
     const box = await make("Box", "60");
     await updateProduct(t.id, box.id, { trackStock: true, stockQuantity: 5 });
     await expect(set(box.id, [{ productId: burger.id, quantity: 1 }, { productId: fries.id, quantity: 1 }])).rejects.toBeInstanceOf(BundleValidationError);
+  });
+
+  it("a component that later needs a choice the bundle cannot carry makes the bundle unavailable — menu and checkout", async () => {
+    const { t, branch, burger, fries, cola, combo } = await setup("bun-choice");
+    await updateBranchOrdering(t.id, branch.id, { acceptingOrders: true, openingHours: [] });
+    await setBundleComponents(t.id, combo.id, [{ productId: burger.id, quantity: 1 }, { productId: fries.id, quantity: 1 }, { productId: cola.id, quantity: 1 }], audit);
+    const find = async () => (await getPublishedMenu(t.id, branch.id)).categories.flatMap((c) => c.products).find((p) => p.id === combo.id)!;
+    const buy = () => placeOrder(t.id, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "Mona", customerPhone: "01012345678",
+      lines: [{ productId: combo.id, quantity: 1, selectedOptionIds: [] }],
+    });
+    expect((await find()).inStock).toBe(true);
+    // Fries gain sizes (variants): a bundle line cannot say which.
+    await withTenant(t.id, (tx) => tx.insert(productVariants).values({ tenantId: t.id, productId: fries.id, nameEn: "Large", nameAr: "كبير", price: "40" }));
+    expect((await find()).inStock).toBe(false);
+    await expect(buy()).rejects.toBeInstanceOf(OrderValidationError);
+    await withTenant(t.id, (tx) => tx.delete(productVariants).where(eq(productVariants.productId, fries.id)));
+    expect((await find()).inStock).toBe(true);
+    // Cola gains a required choice.
+    await upsertModifierGroup(t.id, cola.id, { nameEn: "Ice", nameAr: "ثلج", required: true, minSelections: 1, maxSelections: 1 });
+    expect((await find()).inStock).toBe(false);
+    await expect(buy()).rejects.toBeInstanceOf(OrderValidationError);
   });
 
   it("removeBundle turns it back into a plain product, audited", async () => {

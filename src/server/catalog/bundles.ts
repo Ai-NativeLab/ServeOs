@@ -20,6 +20,16 @@ export const MIN_BUNDLE_COMPONENTS = 2;
 export const MAX_BUNDLE_COMPONENTS = 10;
 const MAX_COMPONENT_QUANTITY = 99;
 
+/**
+ * Whether a bundle component needs a choice a bundle line cannot carry (a
+ * bundle line has no options): a required modifier group, or variants when
+ * the bundle names none. Checked when the bundle is saved AND every time it
+ * is shown or sold, since a component can gain either later (review #237).
+ */
+export function componentNeedsChoice(c: { variantId: string | null | undefined; activeVariants: number; requiredGroups: number }): boolean {
+  return c.requiredGroups > 0 || (c.activeVariants > 0 && !c.variantId);
+}
+
 function auditCtx(tenantId: string, audit?: AuditActorInput) {
   return { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
 }
@@ -57,15 +67,19 @@ async function assertSellableBundle(tx: Tx, bundleProductId: string, components:
   if (nested.length > 0) throw new BundleValidationError("a bundle cannot contain another bundle");
   const required = await tx.select({ productId: modifierGroups.productId }).from(modifierGroups)
     .where(and(inArray(modifierGroups.productId, ids), eq(modifierGroups.required, true)));
-  if (required.length > 0) throw new BundleValidationError("a component with a required choice cannot be in a bundle");
   const variants = await tx.select().from(productVariants)
     .where(and(inArray(productVariants.productId, ids), eq(productVariants.isActive, true)));
   for (const c of components) {
     const product = rows.find((r) => r.id === c.productId)!;
     if (product.unitOfMeasure) throw new BundleValidationError("a product sold by measure cannot be a component");
     const own = variants.filter((v) => v.productId === c.productId);
-    if (own.length > 0 && !own.some((v) => v.id === c.variantId)) throw new BundleValidationError(`choose a variant of ${product.nameEn}`);
     if (own.length === 0 && c.variantId) throw new BundleValidationError("unknown component variant");
+    if (c.variantId && !own.some((v) => v.id === c.variantId)) throw new BundleValidationError(`choose a variant of ${product.nameEn}`);
+    if (componentNeedsChoice({ variantId: c.variantId, activeVariants: own.length, requiredGroups: required.filter((g) => g.productId === c.productId).length })) {
+      throw new BundleValidationError(own.length > 0 && !c.variantId
+        ? `choose a variant of ${product.nameEn}`
+        : "a component with a required choice cannot be in a bundle");
+    }
   }
 }
 
