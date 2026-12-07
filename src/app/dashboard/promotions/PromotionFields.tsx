@@ -157,6 +157,10 @@ export function PromotionFields({
           </select>
         </div>
       </div>
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" name="cashierMayApply" defaultChecked={p?.cashierMayApply ?? false} />
+        Cashiers may apply this code at the till without a manager (coupons only)
+      </label>
     </div>
   );
 }

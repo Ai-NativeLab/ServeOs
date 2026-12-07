@@ -11,6 +11,7 @@ import {
 } from "@/lib/promotion-rules";
 import { couponRejectionFor } from "@/lib/promotions";
 import { promotions, orderPromotions, orderItemPromotions, type NewPromotion, type Promotion } from "./schema";
+import { couponCodeHash } from "./coupon-hash";
 import { DuplicateCouponCodeError, PromotionNotFoundError, PromotionValidationError, type CouponRejection } from "./errors";
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
@@ -38,6 +39,8 @@ export type PromotionInput = {
   usageLimit?: number | null;
   perCustomerLimit?: number | null;
   status?: "active" | "paused";
+  /** Coupons only: a cashier may apply it at the till without a manager. */
+  cashierMayApply?: boolean;
 };
 
 function auditCtx(tenantId: string, audit?: AuditActorInput) {
@@ -146,6 +149,8 @@ export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotio
     usageLimit: positiveIntOrNull(input.usageLimit, "usage limit"),
     perCustomerLimit,
     status: input.status === "paused" ? "paused" : "active",
+    // Meaningless for an automatic offer (nobody applies it), so never stored on one.
+    cashierMayApply: code !== null && input.cashierMayApply === true,
   };
 }
 
@@ -306,6 +311,7 @@ function toRule(p: Promotion, productsByCategory: Map<string, string[]>): Promot
     schedule: p.schedule && p.schedule.length > 0 ? p.schedule : null,
     status: p.status,
     usageLimit: p.usageLimit, usageCount: p.usageCount, perCustomerLimit: p.perCustomerLimit,
+    cashierMayApply: p.cashierMayApply,
   };
 }
 
@@ -337,6 +343,30 @@ export async function loadPromotionRulesTx(tx: Tx, filter: RuleFilter = {}): Pro
 
 export async function loadPromotionRules(tenantId: string, filter: RuleFilter = {}): Promise<PromotionRule[]> {
   return withTenant(tenantId, (tx) => loadPromotionRulesTx(tx, filter));
+}
+
+/** A POS coupon as the till caches it: everything but the code, which is
+ *  replaced by its hash (review #3). */
+export type TillCoupon = Omit<PromotionRule, "code"> & { codeHash: string };
+
+/**
+ * The promotions sent to a till with its catalog (spec §9): the automatic
+ * offers and the coupons live for the POS at this branch, with use counts as
+ * of now. Coupons travel by hash — the till matches what the cashier types —
+ * so a till's cache is not a list of codes. Both lists are already narrowed to
+ * the branch, so `branchIds` is dropped (the till evaluates without its own
+ * branch id).
+ */
+export async function tillPromotions(tenantId: string, branchId: string): Promise<{ promotions: PromotionRule[]; coupons: TillCoupon[] }> {
+  const rules = await loadPromotionRules(tenantId, { channel: "pos", branchId, includeCoupons: true });
+  return {
+    promotions: rules.filter((r) => r.code === null).map((r) => ({ ...r, branchIds: null })),
+    coupons: rules.flatMap((r) => {
+      if (r.code === null) return [];
+      const { code, ...rest } = r;
+      return [{ ...rest, branchIds: null, codeHash: couponCodeHash(tenantId, code) }];
+    }),
+  };
 }
 
 export type CouponLookup = { ok: true; rule: PromotionRule } | { ok: false; reason: CouponRejection };

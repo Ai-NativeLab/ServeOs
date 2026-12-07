@@ -290,6 +290,10 @@ type SaleRecordedPayload = {
    */
   appliedPromotions?: unknown;
   couponCode?: string;
+  /** The claim an online till took for the coupon before the sale (review
+   *  #1). Absent when the till was offline. Not a UUID ⇒ ignored, never a
+   *  refusal: the sale then replays as an offline one (accepted, audited). */
+  couponClaimId?: unknown;
 };
 
 function asSaleRecordedPayload(payload: Record<string, unknown>): SaleRecordedPayload {
@@ -340,6 +344,7 @@ async function handleSaleRecorded(
     replay: {
       occurredAt: receipt.occurredAt, lineSnapshots: p.lineSnapshots, catalogVersion: p.catalogVersion,
       appliedPromotions: sanitizeAppliedPromotions(p.appliedPromotions, p.lines.length),
+      ...(typeof p.couponClaimId === "string" && UUID_RE.test(p.couponClaimId) ? { couponClaimId: p.couponClaimId } : {}),
     },
     authorizedByUserId: e.authorizedByUserId,
     syncReceipt: receipt,

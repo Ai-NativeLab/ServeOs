@@ -4,7 +4,8 @@ import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service"
 import type { AuditActorType } from "@/server/audit/canonical";
 import type { AppliedPromotion } from "@/lib/promotions";
 import { phoneKey } from "@/lib/phone";
-import { promotions, orderPromotions, orderItemPromotions } from "./schema";
+import { promotions, orderPromotions, orderItemPromotions, promotionClaims } from "./schema";
+import { heldClaimsSql } from "./claims";
 import { CouponRejectedError, PromotionChangedError } from "./errors";
 
 type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
@@ -24,6 +25,11 @@ export type RecordPromotionUsesInput = {
   /** Offline replay: the customer already paid, so a limit reached meanwhile
    *  is recorded as an overrun, never refused (spec §9). */
   replay: boolean;
+  /** The use an online till claimed for this sale's coupon before taking
+   *  payment (review #1). Redeemed here — the use was already checked against
+   *  the limit and held, so it is counted without a second check. Only the
+   *  device that claimed it can redeem it, once. */
+  claim?: { id: string; deviceId: string };
   /** What the server would have applied at the sale's time, for a replay —
    *  any difference from `applied` is flagged, never acted on. */
   serverView?: AppliedPromotion[];
@@ -54,14 +60,35 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
       id: promotions.id, perCustomerLimit: promotions.perCustomerLimit, usageLimit: promotions.usageLimit,
     }).from(promotions).where(and(eq(promotions.id, p.promotionId), isNull(promotions.deletedAt))).limit(1);
 
+    let claimOutcome: "redeemed" | "invalid" | null = null;
     if (live) {
-      const claimed = await tx.update(promotions)
-        .set({ usageCount: sql`${promotions.usageCount} + 1` })
-        .where(and(
-          eq(promotions.id, live.id),
-          sql`(${promotions.usageLimit} IS NULL OR ${promotions.usageCount} < ${promotions.usageLimit})`,
-        ))
-        .returning({ usageCount: promotions.usageCount });
+      // A coupon an online till claimed: redeem the claim, then count the use
+      // it was holding.
+      if (input.replay && p.code && input.claim) {
+        const redeemed = await tx.update(promotionClaims)
+          .set({ redeemedAt: new Date(), redeemedOrderId: input.orderId })
+          .where(and(
+            eq(promotionClaims.id, input.claim.id), eq(promotionClaims.promotionId, live.id),
+            eq(promotionClaims.deviceId, input.claim.deviceId), isNull(promotionClaims.redeemedAt),
+          ))
+          .returning({ id: promotionClaims.id });
+        claimOutcome = redeemed.length > 0 ? "redeemed" : "invalid";
+      }
+      // Otherwise: a use is left only when the uses so far plus the uses
+      // tills are holding stay under the limit.
+      const claimed = claimOutcome === "redeemed"
+        ? await tx.update(promotions).set({ usageCount: sql`${promotions.usageCount} + 1` })
+          .where(eq(promotions.id, live.id)).returning({ usageCount: promotions.usageCount })
+        : await tx.update(promotions)
+          .set({ usageCount: sql`${promotions.usageCount} + 1` })
+          .where(and(
+            eq(promotions.id, live.id),
+            sql`(${promotions.usageLimit} IS NULL OR ${promotions.usageCount} + ${heldClaimsSql(promotions.id)} < ${promotions.usageLimit})`,
+          ))
+          .returning({ usageCount: promotions.usageCount });
+      // An expired claim redeemed after its use went elsewhere: honoured (the
+      // customer paid), flagged.
+      if (claimOutcome === "redeemed" && live.usageLimit !== null && claimed[0].usageCount > live.usageLimit) overLimit = true;
       if (claimed.length === 0) {
         if (!input.replay) {
           if (p.code) throw new CouponRejectedError("exhausted");
@@ -119,7 +146,13 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
       await recordAuditEvent(auditCtx, {
         action: "promotion.limit_overrun", entityType: "order", entityId: input.orderId,
         summary: `Offline sale #${input.orderNumber} used ${p.code ? `coupon ${p.code}` : `"${p.nameEn}"`} past its limit`,
-        metadata: { promotionId: p.promotionId, code: p.code, usageLimit: live?.usageLimit ?? null, perCustomerLimit: live?.perCustomerLimit ?? null },
+        metadata: {
+          promotionId: p.promotionId, code: p.code, usageLimit: live?.usageLimit ?? null, perCustomerLimit: live?.perCustomerLimit ?? null,
+          // "redeemed": an online claim that expired before the sale synced;
+          // "invalid": a claim id that is not this till's open claim; null:
+          // the till was offline and never claimed.
+          claim: claimOutcome,
+        },
         actorType: input.audit.actorType,
       }, tx);
     }

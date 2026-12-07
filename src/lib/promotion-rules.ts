@@ -50,6 +50,9 @@ export type PromotionRule = {
   usageLimit: number | null;
   usageCount: number;
   perCustomerLimit: number | null;
+  /** A coupon a cashier may apply at the till without a manager's
+   *  `pos:discount` authorisation (review #3). Absent = false. */
+  cashierMayApply?: boolean;
 };
 
 export type RuleContext = {

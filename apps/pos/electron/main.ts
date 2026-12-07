@@ -56,6 +56,7 @@ app.whenReady().then(() => {
   ipcMain.handle("pos:authorize", (_e, email: string, password: string, permission: string) =>
     posMain!.authorize(email, password, permission));
   ipcMain.handle("pos:recordSale", (_e, input: RecordSaleInput) => posMain!.recordSale(input));
+  ipcMain.handle("pos:applyCoupon", (_e, code: string) => posMain!.applyCoupon(code));
   ipcMain.handle("pos:holdTicket", (_e, label: string, draft: unknown) => posMain!.holdTicket(label, draft));
   ipcMain.handle("pos:listHeldTickets", () => posMain!.listHeldTickets());
   ipcMain.handle("pos:discardTicket", (_e, id: string) => posMain!.discardTicket(id));

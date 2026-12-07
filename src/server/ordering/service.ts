@@ -173,6 +173,8 @@ export type PlaceOrderInput = {
     /** The promotions the till applied, per line — authoritative on replay
      *  (spec §9): the customer paid what the till charged. */
     appliedPromotions?: AppliedPromotion[];
+    /** The coupon use the online till claimed before the sale (review #1). */
+    couponClaim?: { id: string; deviceId: string };
   };
   /** Runs inside the SAME transaction after the order is written. POS uses this
    *  to make tenders + receipt atomic with the order. Throwing rolls everything back. */
@@ -760,6 +762,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
         customerId: input.customerId ?? null,
         customerPhone: channel === "pos" ? null : normalizePhone(input.customerPhone),
         replay: Boolean(input.replay),
+        claim: input.replay?.couponClaim,
         serverView,
         audit: {
           fingerprint: input.audit?.fingerprint ?? emptyFingerprint(),

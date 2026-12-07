@@ -167,3 +167,29 @@ describe("promotions RLS isolation", () => {
       .rejects.toThrow();
   });
 });
+
+describe("what the till is sent (review #3)", () => {
+  it("sends only this branch's POS coupons, by hash and never in clear, beside the automatic offers", async () => {
+    const { tillPromotions } = await import("./service");
+    const { couponCodeHash } = await import("./coupon-hash");
+    const { t, branch } = await setup("till-promos");
+    const other = await createBranch(t.id, { name: "Other" });
+    const auto = await createPromotion(t.id, { nameEn: "Happy", type: "percentage", value: 10, channels: ["pos"] }, audit);
+    const pos = await createPromotion(t.id, { nameEn: "Till code", code: "TILLCODE", type: "fixed", value: 5, channels: ["pos"], cashierMayApply: true }, audit);
+    await createPromotion(t.id, { nameEn: "Web only", code: "WEBONLY", type: "fixed", value: 5, channels: ["web"] }, audit);
+    await createPromotion(t.id, { nameEn: "Elsewhere", code: "ELSEWHERE", type: "fixed", value: 5, channels: ["pos"], branchIds: [other.id] }, audit);
+
+    const sent = await tillPromotions(t.id, branch.id);
+    expect(sent.promotions.map((r) => r.id)).toEqual([auto.id]);
+    expect(sent.coupons).toHaveLength(1);
+    expect(sent.coupons[0]).toMatchObject({ id: pos.id, codeHash: couponCodeHash(t.id, "tillcode"), cashierMayApply: true, branchIds: null });
+    expect("code" in sent.coupons[0]).toBe(false);
+    expect(JSON.stringify(sent)).not.toMatch(/TILLCODE|WEBONLY|ELSEWHERE/);
+  });
+
+  it("hashes a code the way the till does", async () => {
+    const { couponCodeHash } = await import("./coupon-hash");
+    // The same vector apps/pos/electron/_offline/coupon-hash.test.ts pins.
+    expect(couponCodeHash("tenant-1", " twouses ")).toBe("723d90a8fa1e1456fffbd4a98c5c78aa6e02c432479df0143a1202122dc4d1df");
+  });
+});

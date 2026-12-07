@@ -57,7 +57,13 @@ export type RecordSaleInput = {
   /** Till-wins replay (offline-sync design doc). Forwarded verbatim into
    *  placeOrder's own `replay` input — see PlaceOrderInput.replay for what
    *  it does to line validation, `now`, and the TOTAL_MISMATCH check. */
-  replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number; appliedPromotions?: AppliedPromotion[] };
+  replay?: {
+    occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number; appliedPromotions?: AppliedPromotion[];
+    /** The claim the online till took when the coupon was applied (review #1).
+     *  Redeemable only by THIS device — the device id is added here, from the
+     *  authenticated context, never from the event. */
+    couponClaimId?: string;
+  };
   /** A coupon the cashier applied (#225). Live sales: evaluated by placeOrder.
    *  Replay: the till's `replay.appliedPromotions` decide; this is informational. */
   couponCode?: string;
@@ -286,7 +292,11 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     expectedTotal: input.expectedTotal,
     ...(input.couponCode ? { couponCode: input.couponCode } : {}),
     audit: { fingerprint: ctx.fingerprint, actorUserId: ctx.cashierUserId, actorType: "user" },
-    replay: input.replay,
+    replay: input.replay && {
+      occurredAt: input.replay.occurredAt, lineSnapshots: input.replay.lineSnapshots,
+      catalogVersion: input.replay.catalogVersion, appliedPromotions: input.replay.appliedPromotions,
+      ...(input.replay.couponClaimId ? { couponClaim: { id: input.replay.couponClaimId, deviceId: ctx.deviceId } } : {}),
+    },
     onPlaced: async (tx, placed) => {
       // Live: the register must never take more than the amount due. Replay:
       // the money already changed hands at the till, and the server's total

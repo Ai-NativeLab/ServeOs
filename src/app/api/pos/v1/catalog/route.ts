@@ -5,7 +5,7 @@ import { getPublishedMenu } from "@/server/catalog/service";
 import { getCatalogVersion } from "@/server/catalog/version";
 import { getCheckoutPricing, getShiftPolicy } from "@/server/tenancy/settings";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
-import { loadPromotionRules } from "@/server/promotions";
+import { tillPromotions } from "@/server/promotions";
 import { getTenantById } from "@/server/tenancy/service";
 
 export async function GET(req: NextRequest) {
@@ -29,23 +29,24 @@ export async function GET(req: NextRequest) {
   // the payment screen offers the business-buyer section at all. Cached by the
   // till so it survives an outage.
   //
-  // promotions + timeZone ride along too (#225): the till caches the POS
-  // rules — automatic offers AND coupons, with their use counts as of this
-  // pull — so it can apply them offline, judged in the tenant's timezone.
+  // promotions + coupons + timeZone ride along too (#225): the till caches
+  // the POS rules with their use counts as of this pull, so it can apply them
+  // offline, judged in the tenant's timezone.
   const [menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled, promotions, tenant] = await Promise.all([
     getPublishedMenu(device.tenantId, device.branchId),
     getCheckoutPricing(device.tenantId),
     getCatalogVersion(device.tenantId),
     getShiftPolicy(device.tenantId),
     isFiscalEnabled(device.tenantId),
-    loadPromotionRules(device.tenantId, { channel: "pos", branchId: device.branchId, includeCoupons: true }),
+    tillPromotions(device.tenantId, device.branchId),
     getTenantById(device.tenantId),
   ]);
   return NextResponse.json({
     menu, pricing, catalogVersion, shiftPolicy, fiscalEnabled, syncedAt: new Date().toISOString(),
-    // Already narrowed to this device's branch, so the branch list is dropped:
-    // the till evaluates without knowing its own branch id.
-    promotions: promotions.map((r) => ({ ...r, branchIds: null })),
+    // Narrowed to the POS at this device's branch. Coupons go by hash, not by
+    // code (review #3): the till matches what the cashier types.
+    promotions: promotions.promotions,
+    coupons: promotions.coupons,
     timeZone: tenant?.timezone ?? "Africa/Cairo",
   });
 }

@@ -53,6 +53,7 @@ export function parsePromotionForm(form: FormData): PromotionInput {
     usageLimit: optInt("usageLimit"),
     perCustomerLimit: optInt("perCustomerLimit"),
     status: str("status") === "paused" ? "paused" : "active",
+    cashierMayApply: str("cashierMayApply") !== "",
   };
 }
 

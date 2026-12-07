@@ -30,6 +30,11 @@ describe("parsePromotionForm", () => {
     expect(input.startsAt?.toISOString()).toBe("2026-12-10T07:00:00.000Z");
   });
 
+  it("reads the till's \"cashier may apply\" switch, off unless ticked (review #3)", () => {
+    expect(parsePromotionForm(fd([["nameEn", "x"], ["code", "TILLCODE"], ["type", "fixed"], ["value", "5"]])).cashierMayApply).toBe(false);
+    expect(parsePromotionForm(fd([["nameEn", "x"], ["code", "TILLCODE"], ["type", "fixed"], ["value", "5"], ["cashierMayApply", "on"]])).cashierMayApply).toBe(true);
+  });
+
   it("leaves blanks as nothing", () => {
     const input = parsePromotionForm(fd([["nameEn", "x"], ["type", "fixed"], ["value", "5"]]));
     expect(input).toMatchObject({ code: null, schedule: null, startsAt: null, usageLimit: null, channels: [] });
