@@ -51,3 +51,17 @@ export class BalanceNotRecordableError extends DomainError {
     return locale === "ar" ? ar : en;
   }
 }
+
+/** The shopper's deposit is confirmed: only the store can cancel now, which refunds it (design §5). */
+export class DepositNotCancellableError extends DomainError {
+  readonly code = "deposit_not_cancellable";
+  constructor() {
+    super("The deposit on this order is confirmed; the store must cancel it");
+    this.name = "DepositNotCancellableError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "تم تأكيد العربون على هذا الطلب، لذا لا يمكن إلغاؤه من هنا. تواصل مع المتجر لإلغائه واسترداد العربون."
+      : "Your deposit for this order is confirmed, so it can't be cancelled here. Contact the store to cancel it and get your deposit back.";
+  }
+}

@@ -22,7 +22,7 @@ const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export function RefundForm({
-  orderId, items, priorLineQtys, netPaidRemaining, onlineMethod = null, voidable = false,
+  orderId, items, priorLineQtys, netPaidRemaining, onlineMethod = null, voidable = false, depositSplit = null,
 }: {
   orderId: string;
   items: FormItem[];
@@ -30,6 +30,8 @@ export function RefundForm({
   netPaidRemaining: number;
   /** #49: the order was paid online — the refund goes back to that card/wallet through the gateway. */
   onlineMethod?: "card" | "wallet" | null;
+  /** #232: a deposit order — what is still refundable online (through Paymob) and what was paid in person. Refunded separately. */
+  depositSplit?: { online: number; inPerson: number } | null;
   /** A card payment with nothing refunded yet: offer a void. */
   voidable?: boolean;
 }) {
@@ -102,6 +104,12 @@ export function RefundForm({
   return (
     <div className="rounded-xl border bg-card p-5">
       <h2 className="eyebrow text-primary mb-3">Refund this order</h2>
+      {depositSplit && (
+        <p className="mb-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
+          Deposit order: {onlineMethod ? `up to ${depositSplit.online.toFixed(2)} goes back online through Paymob (choose ${onlineMethod}), and ` : ""}
+          up to {depositSplit.inPerson.toFixed(2)} paid in person or by transfer is refunded as cash or other. Refund the two separately.
+        </p>
+      )}
       {onlineMethod && (
         <p className="mb-3 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
           Paid online by {onlineMethod}. The refund is sent to Paymob and goes back to the customer&apos;s {onlineMethod}; it is recorded here only once Paymob confirms it.
@@ -168,7 +176,14 @@ export function RefundForm({
               onChange={(e) => setPayments(payments.map((x, j) => (j === i ? { ...x, method: e.target.value as RefundTender["method"] } : x)))}
               className={inputCls}
             >
-              {onlineMethod ? (
+              {onlineMethod && depositSplit ? (
+                <>
+                  <option value={onlineMethod}>{onlineMethod === "wallet" ? "Wallet (Paymob)" : "Card (Paymob)"}</option>
+                  <option value="cash">Cash</option>
+                  <option value="store_credit">Store credit</option>
+                  <option value="other">Other</option>
+                </>
+              ) : onlineMethod ? (
                 <option value={onlineMethod}>{onlineMethod === "wallet" ? "Wallet (Paymob)" : "Card (Paymob)"}</option>
               ) : (
                 <>

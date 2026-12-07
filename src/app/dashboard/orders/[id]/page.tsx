@@ -8,6 +8,7 @@ import type { OrderStatus } from "@/server/ordering/schema";
 import { transitionOrderAction, markPaidAction, recordBalanceAction } from "./actions";
 import { randomUUID } from "node:crypto";
 import { balanceDue } from "@/lib/deposit";
+import { depositRefundSplit } from "@/server/payments/deposits";
 import { RefundForm } from "./RefundForm";
 import { orderRefundsViaGateway, listUnsettledGatewayRefunds } from "@/server/payments/gateway/refunds";
 import { resolveGatewayRefundAction } from "./refund-actions";
@@ -58,7 +59,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     : nextStatuses(order.status, order.fulfillmentType);
   // #232: a deposit order's balance — recorded below; until then it cannot be completed.
   const depositBalance = order.depositAmount !== null ? balanceDue(order.total, sale.tenders.map((t) => t.amount)) : null;
-  const balanceOpen = depositBalance !== null && order.paymentStatus === "partially_paid";
+  const balanceOpen = depositBalance !== null && order.paymentStatus === "partially_paid" && order.status !== "cancelled" && order.status !== "rejected";
+  const depositSplit = order.depositAmount !== null ? await depositRefundSplit(tenantId, id) : null;
   const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected" && !(balanceOpen && to === "completed"));
   const danger = actions.filter((to) => to === "cancelled" || to === "rejected");
   const netPaidRemaining = Math.round(
@@ -317,14 +319,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       )}
 
       {/* #49 review: a cancelled/rejected order paid online still holds the customer's money — it stays refundable through the gateway. */}
-      {canRefund && netPaidRemaining > 0.001 && ((order.status !== "cancelled" && order.status !== "rejected") || onlineRefund) && (
+      {/* #232: a deposit order is refunded once it is cancelled or fully paid — never while it is going ahead on its deposit. */}
+      {canRefund && netPaidRemaining > 0.001 && !balanceOpen && ((order.status !== "cancelled" && order.status !== "rejected") || onlineRefund || order.depositAmount !== null) && (
         <RefundForm
           orderId={id}
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
           onlineMethod={onlineRefund?.method ?? null}
-          voidable={onlineRefund?.method === "card" && sale.refunds.length === 0}
+          voidable={onlineRefund?.method === "card" && sale.refunds.length === 0 && order.depositAmount === null}
+          depositSplit={depositSplit}
         />
       )}
 

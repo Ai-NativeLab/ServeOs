@@ -72,6 +72,7 @@ export const AUDITED_SERVICE_FILES = [
   // Deposits and payment-method rules (#232).
   "src/server/payments/deposits/policy.ts",
   "src/server/payments/deposits/balance.ts",
+  "src/server/payments/deposits/refund-sources.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",

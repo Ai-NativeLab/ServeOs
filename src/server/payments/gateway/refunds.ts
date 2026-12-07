@@ -16,6 +16,7 @@ import { resolveAuthorizer } from "@/server/pos/grants";
 import { gatewayRefundAttempts, type GatewayRefundAttempt } from "./schema";
 import { loadTenantGateway } from "./config";
 import { toMinorUnits } from "./minor-units";
+import { refundableBySource } from "@/server/payments/deposits/refund-sources";
 import type { GatewayActionResult } from "./types";
 
 /**
@@ -57,6 +58,8 @@ export async function orderRefundsViaGateway(tenantId: string, orderId: string):
 
 export async function refundOrder(actor: RefundActor, input: RefundInput): Promise<RefundResult> {
   const tender = await gatewayTender(actor.tenantId, input.orderId);
+  const deposit = await depositFacts(actor.tenantId, input.orderId);
+  if (deposit) return refundDepositOrder(actor, input, tender, deposit);
   if (!tender) return issueRefund(actor, input);
 
   const payments = input.payments ?? [];
@@ -72,6 +75,43 @@ export async function refundOrder(actor: RefundActor, input: RefundInput): Promi
   // the customer's money: refunding it is exactly what the owner must be able
   // to do (e.g. after the automatic refund on cancel was declined).
   return runGatewayReversal(actor, input, tender, "refund", total, { allowClosedOrder: true });
+}
+
+/** #232: the facts that route a refund of a deposit order. Null for every other order. */
+async function depositFacts(tenantId: string, orderId: string): Promise<{ closed: boolean; paymentStatus: string } | null> {
+  const [o] = await withTenant(tenantId, (tx) => tx.select({ depositAmount: orders.depositAmount, status: orders.status, paymentStatus: orders.paymentStatus })
+    .from(orders).where(eq(orders.id, orderId)).limit(1));
+  if (!o || o.depositAmount === null) return null;
+  return { closed: o.status === "cancelled" || o.status === "rejected", paymentStatus: o.paymentStatus };
+}
+
+/**
+ * #232 (design §5): each part of a deposit order's money goes back the way it
+ * came. Card/wallet refund payments on an order whose deposit was paid online
+ * go through the gateway, bounded by what the gateway holds; every other
+ * method is recorded directly, bounded by what was taken by hand. One refund
+ * never mixes the two. Before the balance is in, a deposit is refunded only
+ * once the order is cancelled or rejected.
+ */
+async function refundDepositOrder(
+  actor: RefundActor, input: RefundInput, tender: OrderPayment | null, deposit: { closed: boolean; paymentStatus: string },
+): Promise<RefundResult> {
+  if (deposit.paymentStatus === "partially_paid" && !deposit.closed) {
+    throw new PosRefundError("This order is still going ahead with its deposit. Cancel the order to refund the deposit, or record the balance first.");
+  }
+  const payments = input.payments ?? [];
+  const online = (m: string) => m === "card" || m === "wallet";
+  if (tender && payments.length > 0 && payments.every((p) => online(p.method))) {
+    for (const p of payments) {
+      if (!(typeof p.amount === "number" && Number.isFinite(p.amount) && p.amount > 0)) throw new PosRefundError("A refund payment must be a positive number");
+    }
+    const total = round2(payments.reduce((s, p) => s + p.amount, 0));
+    return runGatewayReversal(actor, input, tender, "refund", total, { allowClosedOrder: true });
+  }
+  if (tender && payments.some((p) => online(p.method))) {
+    throw new GatewayRefundError("Refund the online deposit (by card) and the amount paid in person separately — one refund goes back one way.", "method");
+  }
+  return issueRefund(actor, input, undefined, { allowClosedOrder: true, byHandOnly: true });
 }
 
 /**
@@ -90,7 +130,10 @@ export async function refundCancelledOnlineOrder(tenantId: string, orderId: stri
     const tender = await gatewayTender(tenantId, orderId);
     if (!tender) return "nothing_to_refund";
     const facts = await withTenant(tenantId, async (tx) => {
-      const [o] = await tx.select({ branchId: orders.branchId, orderNumber: orders.orderNumber }).from(orders).where(eq(orders.id, orderId)).limit(1);
+      const [o] = await tx.select({ branchId: orders.branchId, orderNumber: orders.orderNumber, depositAmount: orders.depositAmount }).from(orders).where(eq(orders.id, orderId)).limit(1);
+      // #232: a deposit order sends back only what the GATEWAY holds; money
+      // taken by hand is flagged for a manual refund (`flagDepositRefundDue`).
+      if (o?.depositAmount != null) return { o, remaining: (await refundableBySource(tx, orderId)).gatewayMinor / 100 };
       const paid = await tx.select({ amount: orderPayments.amount }).from(orderPayments).where(eq(orderPayments.orderId, orderId));
       const back = await tx.select({ amount: refunds.totalAmount }).from(refunds).where(eq(refunds.orderId, orderId));
       return { o, remaining: round2(paid.reduce((n, r) => n + Number(r.amount), 0) - back.reduce((n, r) => n + Number(r.amount), 0)) };
@@ -149,6 +192,11 @@ export async function voidGatewayPayment(
   const tender = await gatewayTender(actor.tenantId, input.orderId);
   if (!tender) throw new GatewayRefundError("This order has no online payment to void.", "void_not_allowed");
   if (tender.method !== "card") throw new GatewayRefundError("Only card payments can be voided. Refund this payment instead.", "void_not_allowed");
+  // #232: a void reverses the WHOLE online payment — on a deposit order that is
+  // the deposit, which goes back only once the order is cancelled (as a refund).
+  if (await depositFacts(actor.tenantId, input.orderId)) {
+    throw new GatewayRefundError("This order was paid with a deposit. Cancel the order to refund the deposit, or refund it instead of voiding.", "void_not_allowed");
+  }
   const total = Number(tender.amount);
   return runGatewayReversal(actor, { ...input, kind: "full", lines: [], payments: [{ method: "card", amount: total }] }, tender, "void", total);
 }
@@ -330,6 +378,10 @@ async function reserve(
     // Ceiling, line ownership and quantities, partial lines = payments: the
     // same function `issueRefund` will run when it records this.
     await checkRefundAgainstOrder(tx, { orderId: order.id, kind: request.kind, lines: request.lines, thisTotal: round2(total) });
+    // #232: on a deposit order the gateway can give back only what it took.
+    if (order.depositAmount !== null && amountMinor > (await refundableBySource(tx, order.id)).gatewayMinor) {
+      throw new PosRefundError("Refund exceeds what was paid online that is still refundable — refund the rest the way it was paid");
+    }
     if (kind === "void") {
       const prior = await tx.select({ id: refunds.id }).from(refunds).where(eq(refunds.orderId, order.id)).limit(1);
       if (prior.length > 0) throw new GatewayRefundError("A payment that has been partly refunded can't be voided.", "void_not_allowed");

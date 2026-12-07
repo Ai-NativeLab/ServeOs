@@ -31,7 +31,7 @@ import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway
 import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
 import { attemptInFlight } from "@/server/payments/gateway/timing";
 import { getDepositPolicy, depositRequiredByCustomerRisk } from "@/server/payments/deposits/policy";
-import { DepositPaymentMethodError, BalanceDueError } from "@/server/payments/deposits/errors";
+import { DepositPaymentMethodError, BalanceDueError, DepositNotCancellableError } from "@/server/payments/deposits/errors";
 import { orderPayments } from "@/server/pos/tender-schema";
 import { computeDeposit, depositApplies, balanceDue } from "@/lib/deposit";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
@@ -999,6 +999,11 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")));
       if (open.some((a) => attemptInFlight(a, order.paymentDueAt, new Date()))) throw new OnlinePaymentNotCancellableError("in_flight");
     }
+    // #232: a confirmed deposit (offline proof) is money the store holds — the
+    // store cancels, so it is refunded (design §5).
+    if (order.depositAmount !== null && order.paymentStatus !== "unpaid" && order.paymentStatus !== "pending_verification") {
+      throw new DepositNotCancellableError();
+    }
     // The status guard in the WHERE makes the UPDATE itself the serialization
     // point: under READ COMMITTED it re-evaluates against the latest committed
     // row version after any blocking writer commits, so exactly one concurrent
@@ -1151,10 +1156,18 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   // back through the gateway — or, if the gateway does not confirm, alerts the
   // owner. Never fails the cancel itself: the order IS cancelled either way.
   if ((to === "cancelled" || to === "rejected") && (updated.paymentMethod === "card" || updated.paymentMethod === "wallet")
-    && (updated.paymentStatus === "paid" || updated.paymentStatus === "partially_refunded")) {
+    && (updated.paymentStatus === "paid" || updated.paymentStatus === "partially_refunded"
+      // #232: a deposit captured online is refunded the same way.
+      || (updated.depositAmount !== null && updated.paymentStatus === "partially_paid"))) {
     // Imported lazily: the gateway refund module imports this one.
     const { refundCancelledOnlineOrder } = await import("@/server/payments/gateway/refunds");
     await refundCancelledOnlineOrder(tenantId, orderId, userId);
+  }
+  // #232: money a deposit order took BY HAND cannot go back automatically —
+  // the owner is alerted to refund it and record that (design §5).
+  if ((to === "cancelled" || to === "rejected") && updated.depositAmount !== null) {
+    const { flagDepositRefundDue } = await import("@/server/payments/deposits/refund-sources");
+    await flagDepositRefundDue(tenantId, orderId, userId);
   }
   return updated;
 }
