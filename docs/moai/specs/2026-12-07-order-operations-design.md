@@ -1,6 +1,6 @@
 # Order Operations (G7) — Design
 
-**Date:** 2026-12-07 · **Status:** in implementation on `feat/227-order-operations`
+**Date:** 2026-12-07 · **Status:** implemented on `feat/227-order-operations`
 · **Issue:** #227 (work package G7 of #214) · **Plan:**
 `docs/moai/plans/2026-12-07-order-operations.md`
 
@@ -305,9 +305,10 @@ status inside the transaction, so it cannot interleave with a confirm.
 
 ## 9. Print, export, WhatsApp
 
-**Print.** Two server-rendered pages under the dashboard route, with a print
-stylesheet that hides the dashboard chrome and a "Print" button
-(`window.print()`). Language is the tenant's `default_locale`; the strings are
+**Print.** Two server-rendered pages under the dashboard route and a "Print"
+button (`window.print()`). The print stylesheet hides everything and un-hides
+the document (`#print-area`) rather than naming the sidebar and top bar, so it
+cannot break when the dashboard shell changes. Language is the tenant's `default_locale`; the strings are
 a local EN/AR dictionary in `src/app/dashboard/orders/[id]/print/print-copy.ts`
 (the storefront dictionaries are not on this branch), with `dir="rtl"` for
 Arabic. The **invoice** shows seller, order number and date, customer, lines,
@@ -318,17 +319,26 @@ the customer's note and lines with quantities, and **no prices**. Neither shows
 staff notes. Opening either logs `customer.pii_viewed`, as the detail page does.
 
 **Export.** `GET /api/dashboard/orders/export` takes the same query string as
-the list. UTF-8 with a byte-order mark, CRLF rows, streamed in batches of 500
-by keyset. **Row cap 10,000**; when hit, the file ends with a notice row
-("Export stopped at 10,000 orders — narrow the filters…", in English and
-Arabic) and the response carries `X-Export-Truncated: true`; the list page
-states the cap next to the button. Every text cell beginning with `=`, `+`,
-`-`, `@`, tab or carriage return is prefixed with an apostrophe (so a phone
-exported as `+20…` reads `'+20…` — safety over prettiness). One `data.exported`
-audit event per export, written before the first byte, with the filters, the
-row cap and the exported field names. Staff notes are not exported.
+the list and reads through the same query (`searchOrderRecords`), so the file
+and the screen cannot disagree about which orders match. UTF-8 with a
+byte-order mark, CRLF rows, streamed in keyset batches of 500. **Row cap
+10,000.** Whether the cap will be hit is known before the first byte (a count
+bounded at cap + 1), so a truncated export says so three ways: the file name
+(`orders-<date>-first-10000-rows.csv`), an `X-Export-Truncated: true` header,
+and a final notice row in English and Arabic; the list page states the cap next
+to the button. Every text cell beginning with `=`, `+`, `-`, `@`, tab or
+carriage return — including behind leading whitespace — is prefixed with an
+apostrophe (so a phone exported as `+20…` reads `'+20…`: safety over
+prettiness). One `data.exported` audit event per export, written before the
+first byte, with the filters, the row cap and the exported field names; the
+free-text search term is recorded only as "there was one", because it is
+usually a customer's name or phone. Staff notes are not exported. Columns:
+order number, placed at (tenant time), status, channel, fulfilment, customer
+name and phone, delivery area and address, customer's note, payment method and
+status, subtotal, discount, service charge, VAT, delivery fee, total, branch,
+assignee.
 
-**WhatsApp.** `customerWhatsappLink(order, tenant)` builds a `wa.me`
+**WhatsApp.** `customerOrderWhatsappLink(order, store)` in `src/lib/whatsapp.ts` builds a `wa.me`
 click-to-chat URL through the existing `whatsappChatLink`. The stored phone is
 converted to international digits by the tenant's country (EG `01…` → `201…`,
 SA `05…` → `9665…`; `+`/`00` prefixes and WhatsApp `wa_id`s pass through). The

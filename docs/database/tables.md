@@ -653,6 +653,22 @@ RLS: **none**
 
 ### `src/server/ordering/schema.ts`
 
+#### `order_edit_events`
+
+RLS: enabled + forced (policy `order_edit_events_isolation`). One row per edit of an order's content (G7).
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `order_id` | uuid | yes |  | FK → `orders.id` (cascade) |
+| `edited_by_user_id` | uuid |  |  | FK → `users.id` (set null) |
+| `editor_name` | text | yes |  | Snapshot of the editor's name |
+| `changes` | jsonb | yes |  | `{ before, after }` — full `OrderEditSnapshot` each side |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+
+Indexes: `order_edit_events_order (order_id, created_at)`.
+
 #### `order_items`
 
 RLS: enabled + forced (policy `order_items_isolation`)
@@ -674,6 +690,22 @@ RLS: enabled + forced (policy `order_items_isolation`)
 | `discount_amount` | numeric | yes | `'0'` |  |
 | `selected_modifiers` | jsonb | yes | `'[]'::jsonb` |  |
 | `dimensions` | jsonb |  |  |  |
+
+#### `order_notes`
+
+RLS: enabled + forced (policy `order_notes_isolation`). Staff-only notes on an order (G7): append-only, never shown to the customer.
+
+| Column | Type | NN | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | yes | `gen_random_uuid()` | PK |
+| `tenant_id` | uuid | yes |  | FK → `tenants.id` (cascade) |
+| `order_id` | uuid | yes |  | FK → `orders.id` (cascade) |
+| `author_user_id` | uuid |  |  | FK → `users.id` (set null) |
+| `author_name` | text | yes |  | Snapshot of the author's name |
+| `body` | text | yes |  | 1–2000 characters |
+| `created_at` | timestamp with time zone | yes | `now()` |  |
+
+Indexes: `order_notes_order (order_id, created_at)`.
 
 #### `order_status_events`
 
@@ -728,10 +760,15 @@ RLS: enabled + forced (policy `orders_isolation`)
 | `status_token` | text | yes |  |  |
 | `scheduled_for` | timestamp with time zone |  |  |  |
 | `cancel_reason` | text |  |  |  |
+| `is_open` | boolean | yes | generated | `GENERATED ALWAYS AS (status IN ('pending','confirmed','preparing','ready','out_for_delivery')) STORED`. For indexing only — see `orders_tenant_open_placed` |
+| `assigned_user_id` | uuid |  |  | FK → `users.id` (set null). The staff member the order is assigned to |
+| `assigned_at` | timestamp with time zone |  |  |  |
 | `placed_at` | timestamp with time zone | yes | `now()` |  |
 | `updated_at` | timestamp with time zone | yes | `now()` |  |
 
 Unique: `(status_token)`
+
+Indexes (G7): `orders_tenant_placed (tenant_id, placed_at, id)`; `orders_tenant_open_placed (tenant_id, placed_at, id) WHERE is_open`; `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at, id) WHERE assigned_user_id IS NOT NULL`. Hand-appended in migration 0037 and not declared in the Drizzle schema: `orders_tenant_branch_placed`, `orders_order_number`, `orders_customer_phone`.
 
 ### `src/server/payments/offline/methods.schema.ts`
 
