@@ -939,7 +939,16 @@ export async function confirmOrderPayment(
         notInArray(orders.status, ["cancelled", "rejected"]),
       ))
       .returning();
-    if (!updated) throw new PaymentAlreadyResolvedError();
+    if (!updated) {
+      // The guard lost to a writer that committed while this waited. If that
+      // writer was an edit that changed the total, say so — "already
+      // resolved" would send the person to the wrong conclusion.
+      const [now] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+      if (now?.paymentStatus === "pending_verification" && now.paymentProofTotal !== null) {
+        throw new PaymentNeedsReverificationError(now.paymentProofTotal, now.total);
+      }
+      throw new PaymentAlreadyResolvedError();
+    }
 
     // Accepting money is a financial state change with a named actor, so it
     // belongs in the chain (D1). The rejection path is audited too, via the

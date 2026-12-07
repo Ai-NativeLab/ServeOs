@@ -272,6 +272,15 @@ Additional refusals, each with its own error code and bilingual message:
   has an ETA document that is not `rejected`, items, fulfilment type and area
   cannot change at all, even if the total would come out equal: the document
   lists the lines. Address text and the note stay editable.
+- **An edit and a fiscal document serialize on the order row** (#227 review).
+  The edit holds the row FOR UPDATE from its first read to its commit;
+  `enqueueFiscalDocument` and `enqueueCorrectedResubmission` take it FOR SHARE
+  before inserting. Either the document waits and is built from the edited
+  lines, or the edit waits and then refuses (`fiscal_issued`). The foreign
+  key's KEY SHARE lock already gave this while the edit used FOR UPDATE; the
+  explicit lock removes the dependence on that. Pinned by
+  `edit-races.test.ts`, which also forces an edit against a status change and
+  against a payment confirmation in both orders.
 - **`pending_verification` is editable, with a warning.** The payment is not
   confirmed, so the rule above does not apply; the edit screen says the
   customer's transfer was made for the previous total. When the total changes,
