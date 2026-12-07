@@ -5,7 +5,7 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
-import { drainMissedOrderFollowUps, notConnectedSender } from "@/server/missed-orders";
+import { drainMissedOrderFollowUps, notConnectedSender, purgeMissedOrders } from "@/server/missed-orders";
 import { buildTenantUrl } from "@/lib/urls";
 
 /**
@@ -50,19 +50,21 @@ export async function GET(req: NextRequest) {
     console.error("customer security data purge failed", error);
     customerSecurity = { error: "purge_failed" };
   }
-  // Missed-order follow-ups (G5, #228). The sender is the not-connected one
+  // Missed orders (G5, #228): follow-ups — the sender is the not-connected one
   // until WhatsApp connect (R3) supplies a real one, so every due follow-up is
-  // recorded as skipped and nothing is sent. Guarded like the steps above.
+  // recorded as skipped and nothing is sent — then the 30-day retention purge
+  // of records not converted. Guarded like the steps above.
   let missedOrders: Record<string, unknown>;
   try {
     missedOrders = {
       followUps: await drainMissedOrderFollowUps(notConnectedSender, {
         restoreUrl: (slug, token) => buildTenantUrl(slug, `/checkout/restore?t=${encodeURIComponent(token)}`),
       }),
+      purged: (await purgeMissedOrders()).deleted,
     };
   } catch (error) {
     console.error("missed order follow-ups failed", error);
-    missedOrders = { error: "follow_ups_failed" };
+    missedOrders = { error: "missed_orders_failed" };
   }
   return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, missedOrders });
 }

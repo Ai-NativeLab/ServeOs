@@ -9,7 +9,7 @@ export {
 } from "./capture";
 export {
   listMissedOrders, getMissedOrder, dismissMissedOrder, convertMissedOrder, createRestoreLinkToken, findByRestoreToken,
-  missedOrderFunnel, MISSED_PAGE_SIZE,
+  missedOrderFunnel, purgeMissedOrders, MISSED_PAGE_SIZE, MISSED_ORDER_RETENTION_DAYS,
   type ListMissedOrdersOpts, type ConvertMissedOrderInput,
 } from "./service";
 export { drainMissedOrderFollowUps, notConnectedSender, type FollowUpSender, type FollowUpAvailability } from "./follow-up";

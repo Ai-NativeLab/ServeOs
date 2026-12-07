@@ -14,7 +14,7 @@ import { getOrder, placeOrder } from "@/server/ordering/service";
 import { missedOrders } from "./schema";
 import { captureMissedOrder } from "./capture";
 import {
-  listMissedOrders, dismissMissedOrder, convertMissedOrder, missedOrderFunnel,
+  listMissedOrders, dismissMissedOrder, convertMissedOrder, missedOrderFunnel, purgeMissedOrders,
 } from "./service";
 import { MissedOrderStateError } from "./errors";
 
@@ -101,5 +101,19 @@ describe("funnel", () => {
     const f = await missedOrderFunnel(t.id);
     // 3 organic + 2 missed = 5 attempts; 1 of the missed was recovered.
     expect(f).toMatchObject({ organic: 3, recovered: 1, captured: 2, attempts: 5, withoutRecovery: 60, withRecovery: 80 });
+  });
+});
+
+describe("retention", () => {
+  it("deletes records not converted 30 days after capture, keeps converted ones, one summary event", async () => {
+    const { t, branch, pie, audit } = await setup("mo-purge");
+    const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000);
+    await capture(t.id, branch.id, pie.id, { now: old });
+    const kept = await capture(t.id, branch.id, pie.id, { phone: "01112345678", now: old });
+    await capture(t.id, branch.id, pie.id, { phone: "01212345678" });
+    await convertMissedOrder(t.id, kept.id, { quantities: [1], fulfillmentType: "pickup", customerName: "M" }, audit);
+    expect(await purgeMissedOrders()).toEqual({ deleted: 1 });
+    expect(await withTenant(t.id, (tx) => tx.select().from(missedOrders))).toHaveLength(2);
+    expect(await actions(t.id)).toContain("missed_order.purged");
   });
 });

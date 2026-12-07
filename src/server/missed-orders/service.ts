@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { and, count, desc, eq, gte, ilike, inArray, isNotNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gte, ilike, inArray, isNotNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { db } from "@/db/client";
+import { tenants } from "@/server/tenancy/schema";
 import { withTenant } from "@/db/with-tenant";
 import { placeOrder, type PlaceOrderResult } from "@/server/ordering/service";
 import { orders } from "@/server/ordering/schema";
@@ -11,6 +13,8 @@ import { hashRestoreToken } from "./capture";
 import { MissedOrderNotFoundError, MissedOrderStateError } from "./errors";
 
 export const MISSED_PAGE_SIZE = 50;
+/** Spec §6: records not converted are deleted this long after capture. */
+export const MISSED_ORDER_RETENTION_DAYS = 30;
 const RESTORE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function auditCtx(tenantId: string, branchId: string | null, audit?: AuditActorInput) {
@@ -173,4 +177,30 @@ export async function missedOrderFunnel(tenantId: string, now = new Date(), days
       withoutRecovery: rate(organic), withRecovery: rate(organic + Number(recovered)),
     };
   });
+}
+
+/**
+ * Spec §6: deletes every record not converted, 30 days after capture, store by
+ * store (FORCE RLS). One audit summary per store that lost something.
+ */
+export async function purgeMissedOrders(now = new Date()): Promise<{ deleted: number }> {
+  const before = new Date(now.getTime() - MISSED_ORDER_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  let deleted = 0;
+  const stores = await db.select({ id: tenants.id }).from(tenants);
+  for (const store of stores) {
+    deleted += await withTenant(store.id, async (tx) => {
+      const gone = await tx.delete(missedOrders)
+        .where(and(lt(missedOrders.createdAt, before), ne(missedOrders.status, "converted")))
+        .returning({ id: missedOrders.id });
+      if (gone.length > 0) {
+        await recordAuditEvent({ tenantId: store.id, actorUserId: null, fingerprint: emptyFingerprint() }, {
+          action: "missed_order.purged", entityType: "missed_order", entityId: "retention",
+          summary: `Deleted ${gone.length} missed order(s) older than ${MISSED_ORDER_RETENTION_DAYS} days`,
+          metadata: { count: gone.length, retentionDays: MISSED_ORDER_RETENTION_DAYS }, actorType: "system",
+        }, tx);
+      }
+      return gone.length;
+    });
+  }
+  return { deleted };
 }
