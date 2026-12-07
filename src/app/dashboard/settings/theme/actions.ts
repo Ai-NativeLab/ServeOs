@@ -34,12 +34,12 @@ export async function saveThemeDraftAction(input: ThemeDraftInput): Promise<Them
   return run((tenantId, audit) => saveThemeDraft(tenantId, input, audit));
 }
 
-/** Publishes what the editor shows: saves it as the draft, then makes it live. */
+/**
+ * Publishes what the editor shows: saved as the draft and made live in one
+ * transaction, under the theme row's lock (see publishTheme).
+ */
 export async function publishThemeAction(input: ThemeDraftInput): Promise<ThemeActionResult> {
-  return run(async (tenantId, audit) => {
-    await saveThemeDraft(tenantId, input, audit);
-    await publishTheme(tenantId, audit);
-  });
+  return run((tenantId, audit) => publishTheme(tenantId, audit, input));
 }
 
 export async function discardThemeDraftAction(): Promise<ThemeActionResult> {

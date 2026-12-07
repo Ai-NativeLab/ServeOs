@@ -128,6 +128,37 @@ describe("publish, discard, revert", () => {
   });
 });
 
+describe("concurrent publishes", () => {
+  it("serialise on the theme row: the later publish's revert target is the earlier one, never a stale look", async () => {
+    const { tenantId, audit } = await setup();
+    await saveThemeDraft(tenantId, { preset: "classic", tokens: dark }, audit);
+    await publishTheme(tenantId, audit);
+    const x = { preset: "warm_bistro", tokens: presetTokens("warm_bistro", "restaurant") };
+    const y = { preset: "fresh_cafe", tokens: presetTokens("fresh_cafe", "restaurant") };
+    await Promise.all([publishTheme(tenantId, audit, x), publishTheme(tenantId, audit, y)]);
+
+    const state = await getThemeState(tenantId);
+    const live = state.published?.preset;
+    expect(["warm_bistro", "fresh_cafe"]).toContain(live);
+    // Each publish published exactly what it was given…
+    const [ev1, ev2] = (await events(tenantId, "theme.published")).slice(1);
+    for (const ev of [ev1, ev2]) {
+      const m = ev.metadata as { before: { preset: string }; after: { preset: string } };
+      expect(m.before.preset).not.toBe(m.after.preset);
+    }
+    // …and the one that won replaced the other, so that is what a revert restores.
+    expect(state.revertTarget?.preset).toBe(live === "warm_bistro" ? "fresh_cafe" : "warm_bistro");
+  });
+
+  it("a publish with an input saves it as the draft and publishes it in one step, audited as both", async () => {
+    const { tenantId, audit } = await setup();
+    await publishTheme(tenantId, audit, { preset: "dark_luxe", tokens: presetTokens("dark_luxe", "restaurant") });
+    expect((await getPublishedTheme(tenantId))?.preset).toBe("dark_luxe");
+    expect(await events(tenantId, "theme.draft_saved")).toHaveLength(1);
+    await expect(publishTheme(tenantId, audit, { preset: "nope", tokens: dark })).rejects.toBeInstanceOf(InvalidThemeError);
+  });
+});
+
 describe("what a publish changes for shoppers", () => {
   it("the published event records every area that renders differently from before — button labels included", async () => {
     const { tenantId, audit } = await setup();

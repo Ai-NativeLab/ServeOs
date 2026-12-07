@@ -44,6 +44,20 @@ async function readRow(tx: Tx, tenantId: string): Promise<StorefrontThemeRow | n
   return row ?? null;
 }
 
+/**
+ * The store's theme row, locked FOR UPDATE until the transaction ends.
+ * Publish, revert and restore read `published` to decide what becomes the
+ * revert target; without the lock two concurrent publishes would both read
+ * the same "before" and one would record a look that was never replaced.
+ * `ensure` creates an empty row first, so even a store's very first publish
+ * has a row to lock.
+ */
+async function lockRow(tx: Tx, tenantId: string, ensure = false): Promise<StorefrontThemeRow | null> {
+  if (ensure) await tx.insert(storefrontThemes).values({ tenantId }).onConflictDoNothing();
+  const [row] = await tx.select().from(storefrontThemes).where(eq(storefrontThemes.tenantId, tenantId)).for("update").limit(1);
+  return row ?? null;
+}
+
 /** `previous` is `{ theme }` when a revert is possible. */
 function revertTargetOf(row: StorefrontThemeRow | null): { theme: StoredTheme | null } | null {
   const prev = row?.previous as { theme?: unknown } | null | undefined;
@@ -162,18 +176,30 @@ export async function discardThemeDraft(tenantId: string, audit?: AuditActorInpu
 }
 
 /**
- * Makes the saved draft the live theme. What it replaces (possibly the
- * original, pre-theme look) becomes the one-step revert target.
+ * Makes the draft the live theme. With `input`, that input is validated and
+ * saved as the draft first, in the same transaction (what the editor shows is
+ * exactly what goes live). What it replaces (possibly the original, pre-theme
+ * look) becomes the one-step revert target.
  */
-export async function publishTheme(tenantId: string, audit?: AuditActorInput): Promise<StoredTheme> {
+export async function publishTheme(tenantId: string, audit?: AuditActorInput, input?: ThemeDraftInput): Promise<StoredTheme> {
+  const given = input ? validateThemeDraft(input) : null;
   return withTenant(tenantId, async (tx) => {
-    const row = await readRow(tx, tenantId);
-    const draft = parseStoredTheme(row?.draft);
+    const row = await lockRow(tx, tenantId, true);
+    const draft = given ?? parseStoredTheme(row?.draft);
     if (!draft) throw new NoThemeDraftError();
     // A custom draft saved while the plan had custom_theme cannot go live after a downgrade.
     await assertThemeAllowed(tenantId, draft);
+    if (given) {
+      await recordAuditEvent(auditCtx(tenantId, audit), {
+        action: "theme.draft_saved", entityType: "theme", entityId: "storefront",
+        summary: `Theme draft saved (${given.preset})`,
+        metadata: { preset: given.preset, tokens: given.tokens, roleKey: audit?.roleKey ?? null },
+        actorType: audit?.actorType,
+      }, tx);
+    }
     const before = parseStoredTheme(row?.published);
     await writeThemeRow(tx, tenantId, {
+      draft,
       published: draft,
       previous: { theme: before },
       publishedAt: new Date(),
@@ -192,7 +218,7 @@ export async function publishTheme(tenantId: string, audit?: AuditActorInput): P
 /** Restores what the last publish replaced; the editor's draft follows it. */
 export async function revertPublishedTheme(tenantId: string, audit?: AuditActorInput): Promise<StoredTheme | null> {
   return withTenant(tenantId, async (tx) => {
-    const row = await readRow(tx, tenantId);
+    const row = await lockRow(tx, tenantId);
     const target = revertTargetOf(row);
     if (!target) throw new NothingToRevertError();
     await assertThemeAllowed(tenantId, target.theme);
@@ -224,7 +250,7 @@ export async function revertPublishedTheme(tenantId: string, audit?: AuditActorI
  */
 export async function restoreOriginalLook(tenantId: string, audit?: AuditActorInput): Promise<void> {
   await withTenant(tenantId, async (tx) => {
-    const row = await readRow(tx, tenantId);
+    const row = await lockRow(tx, tenantId);
     const before = parseStoredTheme(row?.published);
     if (!before) throw new AlreadyOriginalLookError();
     await tx.update(storefrontThemes).set({
