@@ -110,3 +110,26 @@ describe("the blocklist reveals nothing to a junk order (review fix)", () => {
     }
   });
 });
+
+describe("blocking a WhatsApp-verified foreign number (review fix)", () => {
+  it("is judged by the number's own country code, not the store's, and then refuses its orders", async () => {
+    const { t, audit, order } = await seedProtectionStore("bl-foreign");
+    const wa = (phone: string) => order({ channel: "whatsapp", customerPhone: phone, audit: { fingerprint: audit.fingerprint, actorType: "customer" } });
+    for (const phone of ["+966501234567", "+971501234567", "+447700900123"]) {
+      const placed = await placeOrder(t.id, wa(phone));
+      expect(placed.orderNumber).toBeGreaterThan(0);
+      // What the order page's "Block this number" posts: the order's own phone.
+      await expect(blockPhone(t.id, { phone }, audit)).resolves.toMatchObject({ phone });
+      await expect(placeOrder(t.id, wa(phone))).rejects.toBeInstanceOf(OrderNotAcceptedError);
+    }
+    // A Saudi number typed with 00 is the same number.
+    expect(await isPhoneBlocked(t.id, "00966501234567")).toBe(true);
+  });
+
+  it("still refuses what is not a mobile number in its own country, or no number at all", async () => {
+    const { t, audit } = await seedProtectionStore("bl-foreign-bad");
+    for (const phone of ["+9665012", "+20123", "+1", "966501234567x"]) {
+      await expect(blockPhone(t.id, { phone }, audit)).rejects.toBeInstanceOf(OrderProtectionConfigError);
+    }
+  });
+});

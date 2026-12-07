@@ -21,12 +21,29 @@ function auditCtx(tenantId: string, audit?: AuditActorInput) {
   return { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
 }
 
+/**
+ * Whether a number can be blocked (review fix). A number written with its own
+ * country code ("+…" or "00…") is judged by THAT country — a WhatsApp order
+ * from a Saudi or UK number at an Egyptian store carries the shopper's
+ * Meta-verified number, and blocking it from the order page must work. Egypt
+ * and Saudi Arabia get their mobile rules; any other country an E.164 shape.
+ * A number typed without a country code is the store's country's.
+ */
+export function isBlockableNumber(raw: string, storeCountry: string): boolean {
+  const n = normalizePhone(raw);
+  const international = n.startsWith("+") ? n.slice(1) : n.startsWith("00") ? n.slice(2) : null;
+  if (international === null) return isValidCustomerPhone(raw, storeCountry);
+  if (international.startsWith("20")) return isValidCustomerPhone(`+${international}`, "EG");
+  if (international.startsWith("966")) return isValidCustomerPhone(`+${international}`, "SA");
+  return /^[1-9]\d{7,14}$/.test(international);
+}
+
 /** Blocks a number for this store. Blocking an already-blocked number returns its row unchanged. */
 export async function blockPhone(
   tenantId: string, input: { phone: string; note?: string | null }, audit: AuditActorInput,
 ): Promise<BlockedPhone> {
   const country = (await getTenantById(tenantId))?.country ?? "EG";
-  if (!isValidCustomerPhone(input.phone ?? "", country)) throw new OrderProtectionConfigError("Enter a valid mobile number");
+  if (!isBlockableNumber(input.phone ?? "", country)) throw new OrderProtectionConfigError("Enter a valid mobile number");
   const note = input.note?.trim() || null;
   if (note && note.length > BLOCK_NOTE_MAX) throw new OrderProtectionConfigError(`Keep the note under ${BLOCK_NOTE_MAX} characters`);
   const phone = normalizePhone(input.phone);
