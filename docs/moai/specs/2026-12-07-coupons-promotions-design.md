@@ -204,9 +204,13 @@ release uses either.
 - **Storefront**: a code field at checkout. `checkCouponAction` looks the code up
   (unknown, paused, expired, not yet valid, exhausted, wrong channel or branch) and
   returns the rule; the browser computes with it. The order POST carries `couponCode`
-  and `expectedPromotionDiscount`; a mismatch with the server's figure refuses the
-  order as `promotion_changed` (nothing written) so a shopper is never charged a
-  discount they did not see — e.g. a happy hour that ended while they typed.
+  and `expectedPromotionIds` (the promotions the page showed as applied); if the server's
+  set differs the order is refused as `promotion_changed` (nothing written) and the page
+  re-reads the live offers — e.g. a happy hour that ended while the shopper typed. The
+  comparison is by id, not amount: a browser cart can carry stale unit prices from
+  localStorage, and an amount check would then refuse that cart forever. Amount-level
+  agreement on the web comes with PR #209's `price_changed`, which reprices stale lines
+  first. (`expectedPromotionDiscount` exists for callers that price from live data.)
   Automatic offers are served with the page and shown per line and in total; the cart
   drawer shows the free-delivery progress bar.
 - **WhatsApp**: automatic offers apply (the runner computes the same totals and passes

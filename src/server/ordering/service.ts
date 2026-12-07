@@ -146,6 +146,15 @@ export type PlaceOrderInput = {
    * (callers that send `expectedTotal` are covered by that instead).
    */
   expectedPromotionDiscount?: number;
+  /**
+   * The promotions (ids) the storefront showed as applied. Compared as a set,
+   * never trusted: an offer that started, ended, ran out or stopped matching
+   * between render and placement refuses the order as `promotion_changed`.
+   * Ids rather than amounts on purpose — a browser cart can hold stale unit
+   * prices (localStorage), and an amount check would then refuse the order
+   * forever even after the page re-reads the live offers.
+   */
+  expectedPromotionIds?: string[];
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
@@ -577,6 +586,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       if (input.expectedPromotionDiscount !== undefined
         && Math.abs(input.expectedPromotionDiscount - promotionEval.discountTotal) > 0.001) {
         throw new PromotionChangedError(input.expectedPromotionDiscount, promotionEval.discountTotal);
+      }
+      if (input.expectedPromotionIds !== undefined) {
+        const shown = [...new Set(input.expectedPromotionIds)].sort().join(",");
+        const applied = promotionEval.applied.map((p) => p.promotionId).sort().join(",");
+        if (shown !== applied) throw new PromotionChangedError(-1, promotionEval.discountTotal);
       }
     }
     // Each line carries its promotion amounts (spec §5): discountAmount is the

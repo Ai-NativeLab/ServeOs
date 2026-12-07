@@ -150,6 +150,17 @@ describe("placeOrder with promotions", () => {
     expect(await orderCount(t.id)).toBe(0);
   });
 
+  it("refuses when the offers the storefront showed are not the ones that apply now, whatever the prices", async () => {
+    const { t, branch, pizza } = await setup("pp-changed-ids");
+    const p = await createPromotion(t.id, { nameEn: "Happy", type: "percentage", value: "20" }, audit);
+    // Shown: no offers; now: one applies → refused, nothing written.
+    const err = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { expectedPromotionIds: [] })).catch((e) => e);
+    expect(err.code).toBe("promotion_changed");
+    expect(await orderCount(t.id)).toBe(0);
+    // Shown the same offer → placed, even though no amount was compared.
+    await expect(placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { expectedPromotionIds: [p.id] }))).resolves.toBeTruthy();
+  });
+
   it("free delivery waives the fee, stored as charged, with the waiver on the record", async () => {
     const { t, branch, pizza, area } = await setup("pp-freedel");
     await createPromotion(t.id, { nameEn: "Free delivery over 150", type: "free_delivery", minSubtotal: "150" }, audit);

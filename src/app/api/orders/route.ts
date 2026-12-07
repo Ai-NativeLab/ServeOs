@@ -93,6 +93,9 @@ export async function POST(req: NextRequest) {
     couponCode: typeof body.couponCode === "string" && body.couponCode.trim() ? body.couponCode.slice(0, 64) : undefined,
     expectedPromotionDiscount: typeof body.expectedPromotionDiscount === "number" && Number.isFinite(body.expectedPromotionDiscount)
       ? body.expectedPromotionDiscount : undefined,
+    expectedPromotionIds: Array.isArray(body.expectedPromotionIds)
+      ? (body.expectedPromotionIds as unknown[]).filter((v): v is string => typeof v === "string").slice(0, 50)
+      : undefined,
     // Storefront placement — the actor stays a `customer`; capture the request
     // fingerprint (IP/UA) for the audit trail.
     audit: { fingerprint: webFingerprint(req) },

@@ -189,11 +189,11 @@ export function CheckoutForm({
   // discount on screen. Kept in a ref so the click handler reads the values
   // of the render the shopper is looking at.
   const couponToSend = couponOutcome?.status === "applied" ? couponOutcome.code : undefined;
-  const promotionDiscountShown = promo.discountTotal;
-  const promotionSent = useRef<{ couponCode?: string; discount: number }>({ discount: 0 });
+  const promotionIdsShown = promo.applied.map((a) => a.promotionId).join(",");
+  const promotionSent = useRef<{ couponCode?: string; promotionIds: string[] }>({ promotionIds: [] });
   useEffect(() => {
-    promotionSent.current = { couponCode: couponToSend, discount: promotionDiscountShown };
-  }, [couponToSend, promotionDiscountShown]);
+    promotionSent.current = { couponCode: couponToSend, promotionIds: promotionIdsShown ? promotionIdsShown.split(",") : [] };
+  }, [couponToSend, promotionIdsShown]);
   const couponRejectedMessage = couponOutcome?.status === "rejected"
     ? couponReasonMessage(couponOutcome.reason, couponOutcome.minSubtotal)
     : null;
@@ -306,7 +306,7 @@ export function CheckoutForm({
           // Only a coupon the evaluator accepted is sent; the discount shown is
           // sent too, and the server refuses rather than charge a different one.
           couponCode: promotionSent.current.couponCode,
-          expectedPromotionDiscount: promotionSent.current.discount,
+          expectedPromotionIds: promotionSent.current.promotionIds,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
