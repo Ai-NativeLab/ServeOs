@@ -14,6 +14,11 @@ import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 
+/** https only — except on a plain-http local dev page, where the fake gateway's stand-in page is http too. */
+function isSafeCheckoutUrl(url: string): boolean {
+  return url.startsWith("https://") || (window.location.protocol === "http:" && url.startsWith("http://"));
+}
+
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
 
@@ -299,7 +304,7 @@ export function CheckoutForm({
       // the host; this is the browser's own belt-and-braces. If the payment
       // could not start, the order page offers "Pay now" until it expires.
       const checkoutUrl = (data as { payment?: { checkoutUrl?: string } }).payment?.checkoutUrl;
-      if (payingOnline && checkoutUrl && checkoutUrl.startsWith("https://")) {
+      if (payingOnline && checkoutUrl && isSafeCheckoutUrl(checkoutUrl)) {
         window.location.href = checkoutUrl;
         return;
       }

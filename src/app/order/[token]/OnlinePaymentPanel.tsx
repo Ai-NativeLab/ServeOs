@@ -35,8 +35,10 @@ export function OnlinePaymentPanel({
       const res = await fetch(`/api/orders/${encodeURIComponent(token)}/pay?slug=${encodeURIComponent(slug)}&locale=${locale}`, { method: "POST" });
       const data = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; code?: string; error?: string };
       // The server checked the host; https is the browser's own belt-and-braces.
-      if (res.ok && data.checkoutUrl?.startsWith("https://")) {
-        window.location.assign(data.checkoutUrl);
+      const url = data.checkoutUrl ?? "";
+      // https only — except on a plain-http local dev page (the fake gateway's stand-in).
+      if (res.ok && (url.startsWith("https://") || (window.location.protocol === "http:" && url.startsWith("http://")))) {
+        window.location.assign(url);
         return;
       }
       setError(res.status === 502 ? t("order.payFailed") : apiErrorMessage({ t, locale }, data, "order.payFailed"));

@@ -59,9 +59,18 @@ export class FakeGateway implements PaymentGateway {
     this.calls.push({ op: "createPayment", input });
     if (this.opts.start === "declined") throw new GatewayPaymentStartError("declined", "http_400");
     if (this.opts.start === "unknown") throw new GatewayPaymentStartError("unknown", "timeout");
-    const gatewayOrderId = String(++seq);
-    const base = this.opts.checkoutBase ?? "https://eg.checkout.paymob.com/";
-    return { gatewayOrderId, intentionId: `pi_fake_${gatewayOrderId}`, checkoutUrl: `${base}?publicKey=pk_fake&clientSecret=csk_fake_${gatewayOrderId}` };
+    // Unique across dev-server restarts too (the e2e database outlives the process).
+    const gatewayOrderId = String(Date.now() * 10 + (++seq % 10));
+    if (this.opts.checkoutBase) {
+      // The local stand-in for the hosted page (/api/payments/fake-checkout) needs
+      // to know what it is "paying" and where to send the shopper back.
+      const q = new URLSearchParams({
+        account: this.merchantAccountId, order: gatewayOrderId, amount: String(input.amountMinor),
+        currency: input.currency, return: input.returnUrl,
+      });
+      return { gatewayOrderId, intentionId: `pi_fake_${gatewayOrderId}`, checkoutUrl: `${this.opts.checkoutBase}?${q.toString()}` };
+    }
+    return { gatewayOrderId, intentionId: `pi_fake_${gatewayOrderId}`, checkoutUrl: `https://eg.checkout.paymob.com/?publicKey=pk_fake&clientSecret=csk_fake_${gatewayOrderId}` };
   }
 
   private act(op: string, input: unknown): GatewayActionResult {

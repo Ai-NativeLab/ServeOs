@@ -3,6 +3,7 @@ import { FakeGateway } from "./fake-gateway";
 import { fetchTransport, type GatewayTransport } from "./transport";
 import type { GatewayMethod, GatewayProvider, PaymentGateway } from "./types";
 import type { SealedSecrets } from "./credentials";
+import { platformUrl } from "./urls";
 
 /**
  * Turns one tenant's connection into a `PaymentGateway`. The only place a
@@ -45,7 +46,7 @@ export function buildGateway(conn: GatewayConnection): PaymentGateway {
     });
   }
   if (conn.provider === "fake" && fakeProviderAllowed()) {
-    return new FakeGateway({ hmacSecret: conn.secrets.hmacSecret, merchantAccountId: conn.merchantAccountId });
+    return new FakeGateway({ hmacSecret: conn.secrets.hmacSecret, merchantAccountId: conn.merchantAccountId, checkoutBase: platformUrl("/api/payments/fake-checkout") });
   }
   throw new Error(`unsupported gateway provider: ${conn.provider}`);
 }
