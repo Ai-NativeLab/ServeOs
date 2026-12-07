@@ -159,6 +159,27 @@ describe("points at the till", () => {
     expect(Math.abs(earn.expiresAt!.getTime() - new Date(now).setUTCMonth(now.getUTCMonth() + 12))).toBeLessThan(3_600_000);
   });
 
+  it("a refund reverses the sale's OWN lot, so an older lot still expires on its date (review #5)", async () => {
+    const s = await tillSale(1);
+    // Lot A: an older goodwill lot (credited first) that expires in three days.
+    const loyaltyActor = { tenantId: s.tenantId, actorUserId: s.ctx.cashierUserId, permissions: ROLE_PERMISSIONS.owner };
+    await adjustLoyaltyBalance(loyaltyActor, { phone: PHONE, currency: "points", amount: 100, reason: "old" }, new Date(Date.now() - 365 * 86_400_000 + 3 * 86_400_000));
+    // Lot B: a later sale on the same phone, then refunded in full.
+    const sale = await recordSale(s.ctx, {
+      clientOrderId: "sale-2", lines: [{ productId: s.productId, quantity: 1, selectedOptionIds: [] }], expectedTotal: s.total,
+      payments: [{ clientPaymentId: "pay-2", method: "cash", amount: s.total, tenderedAmount: s.total }], loyalty: { phone: PHONE },
+    });
+    const earned = Math.floor(s.total / 10);
+    await issueRefund(s.actor, { orderId: sale.orderId, kind: "full", lines: [], reasonCode: "customer_changed_mind", clientRefundId: "r-1", payments: [{ method: "cash", amount: s.total }] });
+    const rows = await ledgerFor(s.tenantId);
+    const reverse = rows.find((r) => r.entryType === "reverse")!;
+    const earn = rows.find((r) => r.entryType === "earn")!;
+    expect(reverse.sourceEntryId).toBe(earn.id);
+    expect(Number(reverse.amount)).toBe(-earned);
+    // After lot A's date: A expires in full and the refunded sale's lot is gone — nothing is left.
+    expect((await getPhoneBalance(s.tenantId, PHONE, new Date(Date.now() + 5 * 86_400_000)))?.balance.points).toBe(0);
+  });
+
   it("a walk-in sale with no phone earns nothing", async () => {
     const s = await tillSale(1);
     expect(await ledgerFor(s.tenantId)).toHaveLength(0);

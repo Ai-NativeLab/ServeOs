@@ -236,7 +236,7 @@ export async function releaseOrderLoyaltyTx(tx: Tx, ctx: LoyaltyCtx, input: { or
       currency: "points", entryType: "return", amount: Math.max(0, points), valueMinor: Math.max(0, value), orderId: input.orderId,
       expiresAt: lotExpiry(o.pointsRedeemedAt ?? now, rules ?? { expiryMonths: 12 }),
     },
-    { currency: "points", entryType: "reverse", amount: -Math.max(0, reverse), orderId: input.orderId },
+    { currency: "points", entryType: "reverse", amount: -Math.max(0, reverse), orderId: input.orderId, sourceEntryId: o.earnEntryId },
   ]);
   await recordAuditEvent(auditCtx(ctx), {
     action: "loyalty.returned", entityType: "order", entityId: input.orderId,
@@ -375,7 +375,7 @@ export async function settleRefundLoyaltyTx(tx: Tx, ctx: LoyaltyCtx, input: Refu
       currency: "points", entryType: "return", amount: share.points, valueMinor: share.pointsValueMinor, orderId: input.orderId, refundId: input.refundId,
       expiresAt: lotExpiry(o.pointsRedeemedAt ?? now, rules ?? { expiryMonths: 12 }),
     },
-    { currency: "points", entryType: "reverse", amount: -Math.max(0, reverse), orderId: input.orderId, refundId: input.refundId },
+    { currency: "points", entryType: "reverse", amount: -Math.max(0, reverse), orderId: input.orderId, refundId: input.refundId, sourceEntryId: o.earnEntryId },
     { currency: "credit", entryType: "issue", amount: issueCredit ? extraCredit : 0, orderId: input.orderId, refundId: input.refundId },
   ]);
   await recordAuditEvent(auditCtx(ctx), {

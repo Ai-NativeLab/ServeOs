@@ -166,6 +166,8 @@ export type NewEntry = {
   refundId?: string | null;
   claimId?: string | null;
   reason?: string | null;
+  /** A reversal: the lot it takes back (consumed before any other, review #5). */
+  sourceEntryId?: string | null;
 };
 
 /** Appends entries to a LOCKED wallet. Callers audit; this only writes. */
@@ -175,7 +177,7 @@ export async function appendEntries(tx: Tx, ctx: LoyaltyCtx, walletId: string, e
     amount: e.currency === "credit" ? minorToMoney(e.amount) : String(e.amount),
     valueAmount: e.valueMinor !== undefined ? minorToMoney(e.valueMinor) : null,
     expiresAt: e.expiresAt ?? null,
-    orderId: e.orderId ?? null, refundId: e.refundId ?? null, claimId: e.claimId ?? null,
+    orderId: e.orderId ?? null, refundId: e.refundId ?? null, claimId: e.claimId ?? null, sourceEntryId: e.sourceEntryId ?? null,
     actorUserId: ctx.actorUserId, reason: e.reason ?? null,
   }));
   if (rows.length > 0) await tx.insert(loyaltyLedger).values(rows);
@@ -198,6 +200,8 @@ export type OrderLoyalty = {
   pointsReversed: number;
   /** When the points spend was written — a returned lot expires one period after it. */
   pointsRedeemedAt: Date | null;
+  /** The order's own `earn` lot — a reversal names it so it is consumed first (review #5). */
+  earnEntryId: string | null;
 };
 
 /** What an order spent, earned and has been given back, from its ledger entries. */
@@ -206,7 +210,7 @@ export async function orderLoyaltyTx(tx: Tx, orderId: string): Promise<OrderLoya
   const out: OrderLoyalty = {
     walletId: rows[0]?.walletId ?? null,
     creditSpentMinor: 0, creditReturnedMinor: 0, pointsSpent: 0, pointsValueSpentMinor: 0,
-    pointsReturned: 0, pointsValueReturnedMinor: 0, pointsEarned: 0, pointsReversed: 0, pointsRedeemedAt: null,
+    pointsReturned: 0, pointsValueReturnedMinor: 0, pointsEarned: 0, pointsReversed: 0, pointsRedeemedAt: null, earnEntryId: null,
   };
   for (const r of rows) {
     const amt = r.currency === "credit" ? toMinor(r.amount) : Number(r.amount);
@@ -217,7 +221,7 @@ export async function orderLoyaltyTx(tx: Tx, orderId: string): Promise<OrderLoya
     } else {
       if (r.entryType === "redeem") { out.pointsSpent -= amt; out.pointsValueSpentMinor += value; out.pointsRedeemedAt = r.createdAt; }
       else if (r.entryType === "return") { out.pointsReturned += amt; out.pointsValueReturnedMinor += value; }
-      else if (r.entryType === "earn") out.pointsEarned += amt;
+      else if (r.entryType === "earn") { out.pointsEarned += amt; out.earnEntryId = r.id; }
       else if (r.entryType === "reverse") out.pointsReversed -= amt;
     }
   }

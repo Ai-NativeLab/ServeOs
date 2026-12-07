@@ -122,4 +122,21 @@ describe("pointsToExpire (FIFO by credit time)", () => {
     ];
     expect(pointsToExpire(entries, 0, d("2027-02-01"))).toEqual([]);
   });
+  it("a reversal naming its lot consumes that lot first, so it cannot rescue an older lot from expiry (review #5)", () => {
+    // Lot A (old, expiring soon); order B earns lot B, is refunded, and its points are reversed.
+    const entries = [
+      { id: "A", entryType: "adjust" as const, amount: 100, createdAt: d("2026-01-01"), expiresAt: d("2026-06-01"), sourceEntryId: null },
+      { id: "B", entryType: "earn" as const, amount: 100, createdAt: d("2026-03-01"), expiresAt: d("2027-03-01"), sourceEntryId: null },
+      { id: "rB", entryType: "reverse" as const, amount: -100, createdAt: d("2026-04-01"), expiresAt: null, sourceEntryId: "B" },
+    ];
+    expect(pointsToExpire(entries, 0, d("2026-06-02"))).toEqual([{ lotId: "A", points: 100 }]);
+  });
+  it("a reversal larger than its lot spills over oldest-first", () => {
+    const entries = [
+      { id: "A", entryType: "adjust" as const, amount: 100, createdAt: d("2026-01-01"), expiresAt: d("2026-06-01"), sourceEntryId: null },
+      { id: "B", entryType: "earn" as const, amount: 30, createdAt: d("2026-03-01"), expiresAt: d("2027-03-01"), sourceEntryId: null },
+      { id: "rB", entryType: "reverse" as const, amount: -50, createdAt: d("2026-04-01"), expiresAt: null, sourceEntryId: "B" },
+    ];
+    expect(pointsToExpire(entries, 0, d("2026-06-02"))).toEqual([{ lotId: "A", points: 80 }]);
+  });
 });

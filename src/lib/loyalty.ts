@@ -179,9 +179,25 @@ export function pointsToExpire(entries: PointsEntry[], heldPoints: number, now: 
       expiredByLot.set(e.sourceEntryId, (expiredByLot.get(e.sourceEntryId) ?? 0) - e.amount);
     }
   }
-  let debits = Math.max(0, heldPoints) + entries
-    .filter((e) => e.amount < 0 && e.entryType !== "expire")
-    .reduce((s, e) => s - e.amount, 0);
+  // A debit that names its lot (a refund's or cancel's reversal of the points
+  // an order earned — review #5) comes off THAT lot first; only what the lot
+  // cannot cover joins the oldest-first pool. Otherwise reversing a fresh
+  // lot would eat an older one and rescue it from expiry.
+  const lotIds = new Set(lots.map((l) => l.id));
+  const targeted = new Map<string, number>();
+  let debits = Math.max(0, heldPoints);
+  for (const e of entries) {
+    if (e.amount >= 0 || e.entryType === "expire") continue;
+    if (e.sourceEntryId && lotIds.has(e.sourceEntryId)) targeted.set(e.sourceEntryId, (targeted.get(e.sourceEntryId) ?? 0) - e.amount);
+    else debits -= e.amount;
+  }
+  for (const lot of lots) {
+    const want = targeted.get(lot.id) ?? 0;
+    if (want === 0) continue;
+    const take = Math.min(Math.max(0, lot.amount - (expiredByLot.get(lot.id) ?? 0)), want);
+    expiredByLot.set(lot.id, (expiredByLot.get(lot.id) ?? 0) + take);
+    debits += want - take;
+  }
   const out: Array<{ lotId: string; points: number }> = [];
   for (const lot of lots) {
     const avail = lot.amount - (expiredByLot.get(lot.id) ?? 0);
