@@ -4,8 +4,6 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { RestaurantStorefront } from "./RestaurantStorefront";
 import { RetailStorefront } from "./RetailStorefront";
-import { VERTICAL_ACCENTS } from "@/server/verticals";
-import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
 import { presetTokens } from "@/server/themes/presets";
 import { storefrontThemeStyle } from "@/server/themes/render";
 
@@ -21,20 +19,34 @@ function mainTag(el: React.ReactElement): string {
   return /<main[^>]*>/.exec(renderToStaticMarkup(el))?.[0] ?? "";
 }
 
-/** The pre-theme shell expression, rendered the way React renders it. */
-function legacyStyleAttr(primaryColor: string, accent: string): string {
-  const brand = resolveStorefrontAccent(primaryColor, accent);
-  const style = { "--primary": brand.accent, "--primary-ink": brand.ink, ...brandStyle(brand) } as React.CSSProperties;
-  return /style="([^"]*)"/.exec(renderToStaticMarkup(React.createElement("main", { style })))?.[1] ?? "";
-}
-
 describe("storefront theme injection", () => {
+  /**
+   * The pre-theme <main> tag, byte for byte, as it rendered before themes
+   * existed. Literal on purpose: an expectation derived from the same helpers
+   * the shell calls would follow any change to them and so pin nothing.
+   */
+  const LEGACY_MAIN: Record<string, { restaurant: string; retail: string }> = {
+    // A dark merchant colour: raw fill, white label, the colour itself as text.
+    "#1E3A8A": {
+      restaurant: '<main data-sf-theme-root="" class="min-h-screen bg-background" style="--primary:#1E3A8A;--primary-ink:#1E3A8A;--primary-foreground:#ffffff;--ring:#1E3A8A">',
+      retail: '<main data-sf-theme-root="" class="min-h-screen bg-background" style="--primary:#1E3A8A;--primary-ink:#1E3A8A;--primary-foreground:#ffffff;--ring:#1E3A8A">',
+    },
+    // A pale merchant colour: raw fill, ink label, a darkened shade as text.
+    "#FDE047": {
+      restaurant: '<main data-sf-theme-root="" class="min-h-screen bg-background" style="--primary:#FDE047;--primary-ink:#817224;--primary-foreground:#1a0f0a;--ring:#817224">',
+      retail: '<main data-sf-theme-root="" class="min-h-screen bg-background" style="--primary:#FDE047;--primary-ink:#817224;--primary-foreground:#1a0f0a;--ring:#817224">',
+    },
+    // The column default (never chosen): the vertical accent, nothing else.
+    "#0F172A": {
+      restaurant: '<main data-sf-theme-root="" class="min-h-screen bg-background" style="--primary:#F0522B;--primary-ink:#F0522B">',
+      retail: '<main data-sf-theme-root="" class="min-h-screen bg-background" style="--primary:#2DD4C4;--primary-ink:#2DD4C4">',
+    },
+  };
+
   it("a store without a theme renders the exact pre-theme style (merchant colour or vertical accent)", () => {
-    for (const color of ["#1E3A8A", "#FDE047", "#0F172A"]) {
-      const tag = mainTag(React.createElement(RestaurantStorefront, { ...base, tenant: tenant(color) }));
-      expect(tag).toContain(`style="${legacyStyleAttr(color, VERTICAL_ACCENTS.restaurant)}"`);
-      const shop = mainTag(React.createElement(RetailStorefront, { ...base, tenant: tenant(color), themeStyle: null }));
-      expect(shop).toContain(`style="${legacyStyleAttr(color, VERTICAL_ACCENTS.retail)}"`);
+    for (const [color, expected] of Object.entries(LEGACY_MAIN)) {
+      expect(mainTag(React.createElement(RestaurantStorefront, { ...base, tenant: tenant(color) })), color).toBe(expected.restaurant);
+      expect(mainTag(React.createElement(RetailStorefront, { ...base, tenant: tenant(color), themeStyle: null })), color).toBe(expected.retail);
     }
   });
 

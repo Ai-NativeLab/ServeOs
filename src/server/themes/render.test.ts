@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
 import { presetTokens } from "./presets";
 import { storefrontBodyStyle, storefrontThemeStyle, previewStyleFromMessage, PREVIEW_MESSAGE } from "./render";
 import type { StoredTheme } from "./tokens";
@@ -21,11 +20,17 @@ describe("storefrontThemeStyle", () => {
 
 describe("storefrontBodyStyle (root layout, every storefront page)", () => {
   it("without a published theme is exactly today's merchant-colour body style", () => {
-    for (const color of ["#1E3A8A", "#FDE047", "#0F172A", "garbage"]) {
-      const brand = resolveStorefrontAccent(color, "");
-      const legacy = brand.source === "merchant" ? brandStyle(brand) : undefined;
-      expect(storefrontBodyStyle(color, null)).toEqual(legacy);
-    }
+    // Literal values (not re-derived from brand-color.ts), so a change to the
+    // legacy expression fails here instead of being followed.
+    expect(storefrontBodyStyle("#1E3A8A", null)).toEqual({
+      "--primary": "#1E3A8A", "--primary-foreground": "#ffffff", "--primary-ink": "#1E3A8A", "--ring": "#1E3A8A",
+    });
+    expect(storefrontBodyStyle("#FDE047", null)).toEqual({
+      "--primary": "#FDE047", "--primary-foreground": "#1a0f0a", "--primary-ink": "#817224", "--ring": "#817224",
+    });
+    // The column default and anything unparseable: no body style at all.
+    expect(storefrontBodyStyle("#0F172A", null)).toBeUndefined();
+    expect(storefrontBodyStyle("garbage", null)).toBeUndefined();
   });
 
   it("with a published theme is the theme, whatever the profile colour says", () => {
