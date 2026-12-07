@@ -56,6 +56,25 @@ export type RefundInput = {
   grantToken?: string;
 };
 
+/**
+ * Set ONLY by `@/server/payments/gateway/refunds` after the gateway confirmed
+ * the money went back (#49). Never built from a request body: the POS route
+ * spreads its body into `RefundInput`, which is exactly why this is a separate
+ * argument and not a field there.
+ */
+export type GatewayRefundRecord = {
+  provider: string;
+  /** The gateway's own transaction id for the refund. */
+  processorTxnId: string;
+  method: "card" | "wallet";
+  /**
+   * Who authorized it, already resolved by the gateway path BEFORE the money
+   * moved. A manager grant is single-use, so resolving it a second time here
+   * would refuse a refund the gateway has already made.
+   */
+  authorizer: string;
+};
+
 export type RefundResult = {
   refundId: string;
   totalAmount: number;
@@ -81,6 +100,7 @@ export type RefundResult = {
 export async function issueRefund(
   actor: RefundActor,
   input: RefundInput,
+  gatewayRefund?: GatewayRefundRecord,
 ): Promise<RefundResult> {
   if (!REASON_CODES.includes(input.reasonCode))
     throw new PosRefundError("Unknown reason code");
@@ -94,7 +114,9 @@ export async function issueRefund(
   if (!payments.length)
     throw new PosRefundError("A refund needs at least one refund payment");
   for (const p of payments) {
-    if (!REFUND_METHODS.some((m) => m === p.method))
+    // `wallet` exists only for a gateway refund of an online wallet payment.
+    const walletViaGateway = (p.method as string) === "wallet" && gatewayRefund?.method === "wallet";
+    if (!REFUND_METHODS.some((m) => m === p.method) && !walletViaGateway)
       throw new PosRefundError("Unknown refund payment method");
     if (
       !(
@@ -110,15 +132,17 @@ export async function issueRefund(
   // Authorize BEFORE the transaction. resolveAuthorizer throws PosForbiddenError
   // when the actor lacks pos:refund and has no (valid) grant. RefundActor is
   // structurally a PosAuthorizerContext — no cast needed.
-  const authorizer = await resolveAuthorizer(
-    {
-      tenantId: actor.tenantId,
-      cashierUserId: actor.actorUserId,
-      permissions: actor.permissions,
-    },
-    "pos:refund",
-    input.grantToken,
-  );
+  const authorizer = gatewayRefund
+    ? gatewayRefund.authorizer
+    : await resolveAuthorizer(
+        {
+          tenantId: actor.tenantId,
+          cashierUserId: actor.actorUserId,
+          permissions: actor.permissions,
+        },
+        "pos:refund",
+        input.grantToken,
+      );
   const authorizedByUserId =
     authorizer === actor.actorUserId ? null : authorizer;
 
@@ -349,10 +373,12 @@ export async function issueRefund(
       payments.map((p) => ({
         tenantId: actor.tenantId,
         refundId: refund.id,
-        method: p.method,
+        method: gatewayRefund ? gatewayRefund.method : p.method,
         amount: money(p.amount),
         reference: p.reference ?? null,
         takenByUserId: actor.actorUserId,
+        gatewayProvider: gatewayRefund?.provider ?? null,
+        processorTxnId: gatewayRefund?.processorTxnId ?? null,
       })),
     );
 

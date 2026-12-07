@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { toastMessageFor } from "@/lib/errors-client";
 import { Button } from "@/components/ui/button";
-import { issueRefundAction } from "./refund-actions";
+import { issueRefundAction, voidOnlinePaymentAction } from "./refund-actions";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -16,18 +16,22 @@ const newRefundId = () =>
 
 type FormItem = { id: string; nameEn: string; quantity: number; lineTotal: string };
 type RefundLine = { orderItemId: string; quantity: number; amount: number; restock: boolean };
-type RefundTender = { method: "cash" | "card" | "store_credit" | "other"; amount: number; reference?: string };
+type RefundTender = { method: "cash" | "card" | "store_credit" | "other" | "wallet"; amount: number; reference?: string };
 
 const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export function RefundForm({
-  orderId, items, priorLineQtys, netPaidRemaining,
+  orderId, items, priorLineQtys, netPaidRemaining, onlineMethod = null, voidable = false,
 }: {
   orderId: string;
   items: FormItem[];
   priorLineQtys: { orderItemId: string; quantity: number }[];
   netPaidRemaining: number;
+  /** #49: the order was paid online — the refund goes back to that card/wallet through the gateway. */
+  onlineMethod?: "card" | "wallet" | null;
+  /** A card payment with nothing refunded yet: offer a void. */
+  voidable?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -42,14 +46,14 @@ export function RefundForm({
       })
       .map((it) => ({ orderItemId: it.id, quantity: 1, amount: Number(it.lineTotal), restock: false })),
   );
-  const [payments, setPayments] = useState<RefundTender[]>(() => [{ method: "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
+  const [payments, setPayments] = useState<RefundTender[]>(() => [{ method: onlineMethod ?? "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
   const [error, setError] = useState<string | null>(null);
   // One idempotency key per composer session: a submit retry (network blip) is a
   // replay, so the server returns the already-committed refund instead of
   // producing a second one. A fresh open of the form mints a new key.
-  const [clientRefundId] = useState(newRefundId);
+  const [clientRefundId, setClientRefundId] = useState(newRefundId);
 
   const lineTotal = round2(lines.filter((l) => l.quantity > 0 && l.amount > 0).reduce((s, l) => s + l.amount, 0));
   const payTotal = round2(payments.filter((p) => p.amount > 0).reduce((s, p) => s + p.amount, 0));
@@ -71,16 +75,23 @@ export function RefundForm({
 
     startTransition(async () => {
       try {
-        await issueRefundAction({
+        const result = await issueRefundAction({
           orderId,
           kind,
           lines: lineEntries,
-          payments: payEntries,
+          // The server types refund methods as the till's; `wallet` is accepted only on the gateway path.
+          payments: payEntries as { method: "card"; amount: number }[],
           reasonCode,
           reasonText: reasonText.trim() || undefined,
           clientRefundId,
         });
-        toast.success("Refund issued");
+        if (result?.error) {
+          setError(result.error);
+          // A declined refund is final for this key; a new attempt needs a new one.
+          if (result.code === "declined" || result.code === "refused" || result.code === "method") setClientRefundId(newRefundId());
+          return;
+        }
+        toast.success(onlineMethod ? "Refunded through Paymob" : "Refund issued");
         router.refresh();
       } catch (err) {
         toast.error(toastMessageFor(err));
@@ -91,6 +102,11 @@ export function RefundForm({
   return (
     <div className="rounded-xl border bg-card p-5">
       <h2 className="eyebrow text-primary mb-3">Refund this order</h2>
+      {onlineMethod && (
+        <p className="mb-3 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
+          Paid online by {onlineMethod}. The refund is sent to Paymob and goes back to the customer&apos;s {onlineMethod}; it is recorded here only once Paymob confirms it.
+        </p>
+      )}
 
       <div className="flex gap-2">
         {(["full", "partial"] as const).map((k) => (
@@ -152,10 +168,16 @@ export function RefundForm({
               onChange={(e) => setPayments(payments.map((x, j) => (j === i ? { ...x, method: e.target.value as RefundTender["method"] } : x)))}
               className={inputCls}
             >
-              <option value="cash">Cash</option>
-              <option value="card">Card</option>
-              <option value="store_credit">Store credit</option>
-              <option value="other">Other</option>
+              {onlineMethod ? (
+                <option value={onlineMethod}>{onlineMethod === "wallet" ? "Wallet (Paymob)" : "Card (Paymob)"}</option>
+              ) : (
+                <>
+                  <option value="cash">Cash</option>
+                  <option value="card">Card</option>
+                  <option value="store_credit">Store credit</option>
+                  <option value="other">Other</option>
+                </>
+              )}
             </select>
             <input
               type="number" min={0} step="0.01" value={p.amount}
@@ -172,7 +194,7 @@ export function RefundForm({
             </button>
           </div>
         ))}
-        <button onClick={() => setPayments([...payments, { method: "cash", amount: 0 }])} className="text-xs font-medium text-primary">
+        <button onClick={() => setPayments([...payments, { method: onlineMethod ?? "cash", amount: 0 }])} className="text-xs font-medium text-primary">
           + Add payment
         </button>
       </div>
@@ -200,6 +222,24 @@ export function RefundForm({
       <Button onClick={submit} disabled={pending} className="mt-3 w-full" variant="destructive">
         {pending ? "Refunding…" : "Confirm refund"}
       </Button>
+      {voidable && (
+        <Button
+          onClick={() => {
+            setError(null);
+            startTransition(async () => {
+              const result = await voidOnlinePaymentAction({ orderId, clientRefundId: newRefundId() });
+              if (result?.error) { setError(result.error); return; }
+              toast.success("Card payment voided through Paymob");
+              router.refresh();
+            });
+          }}
+          disabled={pending}
+          className="mt-2 w-full"
+          variant="outline"
+        >
+          Void card payment instead (before it settles — usually same day)
+        </Button>
+      )}
     </div>
   );
 }

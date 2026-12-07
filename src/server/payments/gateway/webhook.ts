@@ -162,6 +162,11 @@ async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: 
     return flag(tx, tenantId, order, attempt, p, "duplicate_payment", finish);
   }
 
+  // A transaction id already recorded (on any order) is never a second tender.
+  const [seen] = await tx.select({ orderId: orderPayments.orderId }).from(orderPayments)
+    .where(and(eq(orderPayments.gatewayProvider, provider), eq(orderPayments.processorTxnId, p.processorTxnId))).limit(1);
+  if (seen) return seen.orderId === order.id ? finish("duplicate", order.id) : flag(tx, tenantId, order, attempt, p, "duplicate_payment", finish);
+
   // 5. Paid: tender + order + attempt + audit, one transaction.
   await tx.insert(orderPayments).values({
     tenantId, orderId: order.id,

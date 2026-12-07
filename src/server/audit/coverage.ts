@@ -67,6 +67,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/payments/gateway/config.ts",
   "src/server/payments/gateway/checkout.ts",
   "src/server/payments/gateway/webhook.ts",
+  "src/server/payments/gateway/refunds.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",

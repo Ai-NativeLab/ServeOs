@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
-import { issueRefund, type RefundInput } from "@/server/pos/refund";
+import type { RefundInput } from "@/server/pos/refund";
+import { refundOrder } from "@/server/payments/gateway/refunds";
 import { posAuthResponse, PosCashierError, PosForbiddenError, PosRefundError } from "@/server/pos/errors";
 
 /** Returns money against a completed sale. Any cashier may *attempt* a refund
@@ -51,7 +52,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   }
 
   try {
-    const result = await issueRefund(
+    // #49: an online-paid sale is refunded back through the store's gateway;
+    // every other sale goes to issueRefund exactly as before.
+    const result = await refundOrder(
       {
         tenantId: ctx.tenantId,
         branchId: ctx.branchId,

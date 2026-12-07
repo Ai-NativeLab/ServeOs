@@ -7,6 +7,7 @@ import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
 import { transitionOrderAction, markPaidAction } from "./actions";
 import { RefundForm } from "./RefundForm";
+import { orderRefundsViaGateway } from "@/server/payments/gateway/refunds";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
 import { can } from "@/server/rbac/authorize";
 import { recordCustomerPiiView } from "@/server/audit/read-events";
@@ -38,6 +39,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // PII — log that it was viewed (the storefront's own-order view does not qualify).
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
+  // #49: an online-paid order is refunded back through the store's gateway.
+  const onlineRefund = await orderRefundsViaGateway(tenantId, id);
   const tenant = await getTenantById(tenantId);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
@@ -257,6 +260,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
+          onlineMethod={onlineRefund?.method ?? null}
+          voidable={onlineRefund?.method === "card" && sale.refunds.length === 0}
         />
       )}
 
