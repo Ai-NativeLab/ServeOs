@@ -23,6 +23,8 @@ export type OrderAttributionInput = {
   relay?: RelayContext | null;
   /** The first-party visitor id cookie; kept regardless of consent (D16). */
   visitorId?: string | null;
+  /** G14: the funnel session cookie (`serveos_fsid`); used only for the funnel's `order_placed`. */
+  funnelSessionId?: string | null;
 };
 
 const bound = (v: string | null | undefined, max: number) => (typeof v === "string" && v !== "" ? v.slice(0, max) : null);

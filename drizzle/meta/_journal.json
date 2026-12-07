@@ -498,6 +498,13 @@
       "when": 1796692278942,
       "tag": "0070_kind_zaran",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796695124906,
+      "tag": "0071_sharp_human_cannonball",
+      "breakpoints": true
     }
   ]
 }

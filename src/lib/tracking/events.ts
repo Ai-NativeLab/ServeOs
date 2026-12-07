@@ -8,6 +8,8 @@
  * tracking root's effect has subscribed. The root drains the queue once the
  * shopper has accepted, and discards it on decline.
  */
+import { beaconForEvent, sendFunnelBeacon } from "@/lib/funnel/beacon";
+
 export type TrackedItem = {
   /** The catalog item id — the one the product feeds list (`catalogItemId`). */
   id: string;
@@ -59,6 +61,10 @@ type TrackWindow = Window & { [QUEUE_KEY]?: IdentifiedEvent[] };
 export function emitStorefrontEvent(event: StorefrontEvent, eventId?: string): IdentifiedEvent | null {
   if (typeof window === "undefined") return null;
   const identified = { ...event, eventId: eventId ?? (event.name === "purchase" ? purchaseEventId(event.orderId) : newEventId()) } as IdentifiedEvent;
+  // G14: the first-party funnel beacon, independent of the vendor queue and
+  // of advertising consent (funnel spec A3, A6).
+  const beacon = beaconForEvent(event);
+  if (beacon) sendFunnelBeacon(beacon);
   const w = window as TrackWindow;
   const queue = (w[QUEUE_KEY] ??= []);
   if (queue.length < QUEUE_LIMIT) queue.push(identified);

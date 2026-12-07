@@ -134,6 +134,10 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/feeds/settings.ts",
   // The feed cache, written by an anonymous fetch — allowlisted below.
   "src/server/feeds/generate.ts",
+  // G14 funnel: anonymous beacon events and order events — allowlisted below;
+  // the daily rollup and purge emits funnel.data_purged per store.
+  "src/server/funnel/record.ts",
+  "src/server/funnel/retention.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -267,6 +271,12 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // G14: an anonymous storefront visitor's funnel beacon. Recorded in its own
+  // append-only table (which is also what its per-visitor rate limit counts)
+  // and never audited, so an anonymous visitor cannot grow the store's
+  // hash-chained trail at will — the payment-proof upload's reasoning.
+  "record.recordBeaconEvent": "anonymous first-party funnel event in funnel_events (no personal data); rate-limited per visitor; not a domain mutation",
+  "record.recordOrderFunnelEvent": "written on the order's own transaction beside order.placed (placeOrder) / order.status_changed (transitionStatus)",
   // S8: an anonymous feed fetch (Meta, Google, TikTok) rebuilds the cached
   // feed. Those rows are a cache of the public catalog, not a domain change,
   // and an anonymous fetcher must not be able to grow the store's hash-chained
