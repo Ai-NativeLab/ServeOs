@@ -1,15 +1,15 @@
 "use server";
 import { headers } from "next/headers";
 import { getTenantBySlug, isTenantServable } from "@/server/tenancy";
-import { lookupCoupon, loadPromotionRules } from "@/server/promotions";
+import { checkStorefrontCoupon, loadPromotionRules, type StorefrontCouponCheck } from "@/server/promotions";
+import { headersFingerprint } from "@/server/audit/fingerprint";
 import { isUuid } from "@/lib/uuid";
 import type { PromotionRule } from "@/lib/promotion-rules";
-import type { CouponRejection } from "@/lib/promotions";
 
-export type CouponCheck = { ok: true; rule: PromotionRule } | { ok: false; reason: CouponRejection };
+export type CouponCheck = StorefrontCouponCheck;
 
 /**
- * The checkout's "Apply" button (spec §10). Read-only: it says whether a code
+ * The checkout's "Apply" button (spec §10). It says whether a code
  * is live for this store, branch and moment, and hands back the rule so the
  * browser computes the discount with the same evaluator placeOrder runs. The
  * cart-dependent checks (minimum, scope) happen in that evaluation, and every
@@ -20,11 +20,16 @@ export type CouponCheck = { ok: true; rule: PromotionRule } | { ok: false; reaso
  * `/checkout?slug=…`).
  */
 export async function checkCouponAction(input: { slug: string; branchId: string; code: string }): Promise<CouponCheck> {
-  const slug = (await headers()).get("x-tenant-slug") ?? input.slug;
+  const h = await headers();
+  const slug = h.get("x-tenant-slug") ?? input.slug;
   if (!slug || !isUuid(input.branchId) || typeof input.code !== "string") return { ok: false, reason: "invalid" };
   const tenant = await getTenantBySlug(slug);
   if (!tenant || !isTenantServable(tenant)) return { ok: false, reason: "invalid" };
-  return lookupCoupon(tenant.id, input.code.slice(0, 64), { channel: "web", branchId: input.branchId, timeZone: tenant.timezone });
+  // Rate-limited per client address and per store; a miss never says
+  // whether the code exists (review #6).
+  return checkStorefrontCoupon(tenant.id, {
+    code: input.code.slice(0, 64), branchId: input.branchId, ip: headersFingerprint(h).ip, timeZone: tenant.timezone,
+  });
 }
 
 /**

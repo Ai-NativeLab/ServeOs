@@ -408,5 +408,6 @@ export const en = {
   "apiError.coupon_not_started": "That code isn't active yet.",
   "apiError.coupon_exhausted": "That code has already been used up.",
   "apiError.coupon_not_applicable": "That code doesn't apply to this order.",
+  "apiError.coupon_too_many_attempts": "Too many codes tried. Please wait a few minutes and try again.",
   "apiError.promotion_changed": "The offers on your order changed — review the updated total and place the order again.",
 } as const;

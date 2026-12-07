@@ -42,7 +42,7 @@ export function PromotionFields({
       <div className="grid gap-4 md:grid-cols-3">
         <div className="grid gap-1.5">
           <Label htmlFor="code">Coupon code</Label>
-          <Input id="code" name="code" className="uppercase" defaultValue={p?.code ?? ""} placeholder="Blank = automatic offer" />
+          <Input id="code" name="code" className="uppercase" defaultValue={p?.code ?? ""} placeholder="Blank = automatic offer; a code needs 6+ letters or digits" />
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="type">Type</Label>

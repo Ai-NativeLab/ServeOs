@@ -35,6 +35,13 @@ export const LOGIN_FAILURES_PER_ACCOUNT = 10;
 export const LOGIN_FAILURES_PER_IP = 30;
 export const LOGIN_THROTTLE_WINDOW_MS = 15 * MINUTE;
 
+/** Coupon codes one client address may try at the storefront per 15 minutes
+ *  (#225 review #6) — plenty for a shopper with a handful of codes. */
+export const COUPON_CHECKS_PER_IP = 10;
+/** Coupon codes the whole store may be asked about per hour, from everywhere:
+ *  the ceiling on guessing spread across many addresses. */
+export const COUPON_CHECKS_PER_STORE_HOURLY = 500;
+
 /** The longest window any rule counts over — what the purge must keep. */
 export const LONGEST_RATE_WINDOW_MS = DAY;
 
@@ -63,6 +70,13 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
     { by: "target", windowMs: HOUR, max: OTP_PER_PHONE_HOURLY },
     { by: "target", windowMs: DAY, max: 10 },
     { by: "ip", windowMs: HOUR, max: 10, maxWithoutAddress: OTP_PER_PHONE_HOURLY },
+  ],
+  // The target is the STORE (one constant per tenant, see
+  // promotions/storefront-check.ts), so the target rule is the per-store cap.
+  coupon_check: [
+    { by: "ip", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: COUPON_CHECKS_PER_IP, maxWithoutAddress: 5 },
+    { by: "ip", windowMs: DAY, max: 50, maxWithoutAddress: 20 },
+    { by: "target", windowMs: HOUR, max: COUPON_CHECKS_PER_STORE_HOURLY },
   ],
   login_failed: [
     { by: "target", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: LOGIN_FAILURES_PER_ACCOUNT },

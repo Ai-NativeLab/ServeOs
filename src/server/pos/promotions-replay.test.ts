@@ -26,7 +26,7 @@ describe("offline till sale with a coupon (#225)", () => {
   it("is accepted as rung when the coupon ran out meanwhile, and the overrun is audited", async () => {
     const { ctx, tenantId, productId } = await seedPosContext("owner");
     const shift = await openShiftForCtx(ctx);
-    const promo = await createPromotion(tenantId, { nameEn: "Last one", code: "LAST", type: "fixed", value: "10", usageLimit: 1, channels: ["pos"] }, { fingerprint: emptyFingerprint() });
+    const promo = await createPromotion(tenantId, { nameEn: "Last one", code: "LASTONE", type: "fixed", value: "10", usageLimit: 1, channels: ["pos"] }, { fingerprint: emptyFingerprint() });
     // Someone else took the last use online while this till was offline.
     await withTenant(tenantId, (tx) => tx.update(promotions).set({ usageCount: 1 }).where(eq(promotions.id, promo.id)));
 
@@ -39,8 +39,8 @@ describe("offline till sale with a coupon (#225)", () => {
         clientOrderId: "coupon-offline-1",
         lines: [{ productId, quantity: 1, selectedOptionIds: [] }],
         lineSnapshots: [{ productId, productNameEn: "Margherita", productNameAr: "م", unitPrice: 100, quantity: 1, lineTotal: 100 }],
-        couponCode: "LAST",
-        appliedPromotions: [{ promotionId: promo.id, code: "LAST", nameEn: "Last one", nameAr: "", type: "fixed", lineAmounts: [10], deliveryDiscount: 0 }],
+        couponCode: "LASTONE",
+        appliedPromotions: [{ promotionId: promo.id, code: "LASTONE", nameEn: "Last one", nameAr: "", type: "fixed", lineAmounts: [10], deliveryDiscount: 0 }],
         expectedTotal: 90,
         payments: [{ clientPaymentId: "p1", method: "cash", amount: 90, tenderedAmount: 90 }],
       })],
@@ -52,7 +52,7 @@ describe("offline till sale with a coupon (#225)", () => {
     expect(item.discountAmount).toBe("10.00");
     expect(item.lineTotal).toBe("90.00");
     const [rec] = await withTenant(tenantId, (tx) => tx.select().from(orderPromotions).where(eq(orderPromotions.orderId, order.id)));
-    expect(rec).toMatchObject({ code: "LAST", overLimit: true, lineDiscount: "10.00" });
+    expect(rec).toMatchObject({ code: "LASTONE", overLimit: true, lineDiscount: "10.00" });
     const [p] = await withTenant(tenantId, (tx) => tx.select().from(promotions).where(eq(promotions.id, promo.id)));
     expect(p.usageCount).toBe(2);
     const actions = (await withTenant(tenantId, (tx) => tx.select().from(auditEvents))).map((e) => e.action);

@@ -439,5 +439,6 @@ export const ar: ArabicMessages = {
   "apiError.coupon_not_started": "هذا الكود لم يبدأ بعد.",
   "apiError.coupon_exhausted": "تم استخدام هذا الكود بالكامل.",
   "apiError.coupon_not_applicable": "هذا الكود لا ينطبق على هذا الطلب.",
+  "apiError.coupon_too_many_attempts": "تمت تجربة أكواد كثيرة. انتظر بضع دقائق ثم حاول مرة أخرى.",
   "apiError.promotion_changed": "تغيّرت العروض المطبّقة على طلبك — راجع الإجمالي المحدّث ثم أكّد الطلب.",
 };

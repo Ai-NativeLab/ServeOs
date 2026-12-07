@@ -22,9 +22,9 @@ describe("getPromotionUsage (#225)", () => {
     const cat = await createCategory(t.id, { nameEn: "C", nameAr: "ج" });
     const p = await createProduct(t.id, { nameEn: "P", nameAr: "ب", basePrice: "100", categoryId: cat.id });
     await updateProduct(t.id, p.id, { isPublished: true });
-    await createPromotion(t.id, { nameEn: "Ten", code: "TEN", type: "fixed", value: "10" }, { fingerprint: emptyFingerprint() });
+    await createPromotion(t.id, { nameEn: "Ten", code: "TENOFF", type: "fixed", value: "10" }, { fingerprint: emptyFingerprint() });
     const order = (phone: string) => placeOrder(t.id, {
-      branchId: branch.id, fulfillmentType: "pickup", customerName: "C", customerPhone: phone, couponCode: "TEN",
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "C", customerPhone: phone, couponCode: "TENOFF",
       lines: [{ productId: p.id, quantity: 1, selectedOptionIds: [] }],
     });
     await order("01011111111");
@@ -34,7 +34,7 @@ describe("getPromotionUsage (#225)", () => {
 
     const usage = await getPromotionUsage(t.id, 30);
     expect(usage.byPromotion).toHaveLength(1);
-    expect(usage.byPromotion[0]).toMatchObject({ code: "TEN", uses: 2, lineDiscount: 20, deliveryDiscount: 0, overLimit: 0 });
+    expect(usage.byPromotion[0]).toMatchObject({ code: "TENOFF", uses: 2, lineDiscount: 20, deliveryDiscount: 0, overLimit: 0 });
     expect(usage.total).toBe(20);
     expect((await getDiscountsGiven(t.id, 30)).total).toBe(0);
   });

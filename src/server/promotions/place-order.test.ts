@@ -59,8 +59,8 @@ async function orderCount(tenantId: string) {
 describe("placeOrder with promotions", () => {
   it("applies a coupon onto the lines, records it per order and per line, and counts the use", async () => {
     const { t, branch, pizza, cola } = await setup("pp-coupon");
-    const p = await createPromotion(t.id, { nameEn: "Ten", code: "TEN", type: "percentage", value: "10" }, audit);
-    const res = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }, { productId: cola.id, quantity: 3 }], { couponCode: "ten" }));
+    const p = await createPromotion(t.id, { nameEn: "Ten", code: "TENOFF", type: "percentage", value: "10" }, audit);
+    const res = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }, { productId: cola.id, quantity: 3 }], { couponCode: "tenoff" }));
     const o = await getOrder(t.id, res.orderId);
     // 100 + 59.97 = 159.97 → 10% = 16.00 (15.997 rounds once), split 10.00 / 6.00.
     expect(o.items.map((i) => [i.discountAmount, i.lineTotal])).toEqual([["10.00", "90.00"], ["6.00", "53.97"]]);
@@ -68,7 +68,7 @@ describe("placeOrder with promotions", () => {
     expect(o.discountAmount).toBe("0.00");
     const { promos, lines } = await rowsFor(t.id, res.orderId);
     expect(promos).toHaveLength(1);
-    expect(promos[0]).toMatchObject({ promotionId: p.id, code: "TEN", lineDiscount: "16.00", deliveryDiscount: "0.00", customerPhone: "01012345678" });
+    expect(promos[0]).toMatchObject({ promotionId: p.id, code: "TENOFF", lineDiscount: "16.00", deliveryDiscount: "0.00", customerPhone: "01012345678" });
     expect(lines.map((l) => l.amount).sort()).toEqual(["10.00", "6.00"]);
     expect(await usageOf(t.id, p.id)).toBe(1);
     const actions = (await withTenant(t.id, (tx) => tx.select().from(auditEvents))).map((e) => e.action);
@@ -82,16 +82,16 @@ describe("placeOrder with promotions", () => {
     await setServiceChargeRate(t.id, 12);
     await createPromotion(t.id, { nameEn: "B2G1 cola", type: "buy_x_get_y", buyQuantity: 2, getQuantity: 1, productIds: [cola.id] }, audit);
     await createPromotion(t.id, { nameEn: "Happy", type: "percentage", value: "7.5" }, audit);
-    await createPromotion(t.id, { nameEn: "Coupon", code: "FIVE", type: "fixed", value: "5" }, audit);
+    await createPromotion(t.id, { nameEn: "Coupon", code: "FIVEOFF", type: "fixed", value: "5" }, audit);
     const lines = [{ productId: pizza.id, quantity: 2 }, { productId: cola.id, quantity: 4 }];
     const now = new Date();
-    const rules = await loadPromotionRules(t.id, { channel: "web", branchId: branch.id, couponCode: "FIVE" });
+    const rules = await loadPromotionRules(t.id, { channel: "web", branchId: branch.id, couponCode: "FIVEOFF" });
     const browser = computeCheckoutTotals({
       pricing: await getCheckoutPricing(t.id),
       lines: [{ productId: pizza.id, unitPrice: 100, quantity: 2 }, { productId: cola.id, unitPrice: 19.99, quantity: 4 }],
-      rules, context: { now, timeZone: "Africa/Cairo", channel: "web", branchId: branch.id, deliveryFee: 0, couponCode: "FIVE" },
+      rules, context: { now, timeZone: "Africa/Cairo", channel: "web", branchId: branch.id, deliveryFee: 0, couponCode: "FIVEOFF" },
     });
-    const res = await placeOrder(t.id, order(branch.id, lines, { couponCode: "FIVE", expectedPromotionDiscount: browser.promotions.discountTotal, now }));
+    const res = await placeOrder(t.id, order(branch.id, lines, { couponCode: "FIVEOFF", expectedPromotionDiscount: browser.promotions.discountTotal, now }));
     expect(res.total).toBe(browser.total);
     const o = await getOrder(t.id, res.orderId);
     expect(Number(o.vatAmount)).toBe(browser.vatAmount);
@@ -103,12 +103,12 @@ describe("placeOrder with promotions", () => {
 
   it("refuses a coupon with its reason and writes nothing", async () => {
     const { t, branch, pizza } = await setup("pp-refuse");
-    await createPromotion(t.id, { nameEn: "Old", code: "OLD", type: "fixed", value: "5", endsAt: new Date("2020-01-01T00:00:00Z") }, audit);
-    await createPromotion(t.id, { nameEn: "Big", code: "BIG", type: "fixed", value: "5", minSubtotal: "500" }, audit);
-    const err = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "old" })).catch((e) => e);
+    await createPromotion(t.id, { nameEn: "Old", code: "OLDCODE", type: "fixed", value: "5", endsAt: new Date("2020-01-01T00:00:00Z") }, audit);
+    await createPromotion(t.id, { nameEn: "Big", code: "BIGSPEND", type: "fixed", value: "5", minSubtotal: "500" }, audit);
+    const err = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "oldcode" })).catch((e) => e);
     expect(err).toBeInstanceOf(CouponRejectedError);
     expect(err.code).toBe("coupon_expired");
-    const min = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "big" })).catch((e) => e);
+    const min = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "bigspend" })).catch((e) => e);
     expect(min.code).toBe("coupon_minimum_not_met");
     expect(min.messageFor("en")).toContain("500.00");
     const unknown = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "nope" })).catch((e) => e);
@@ -118,10 +118,10 @@ describe("placeOrder with promotions", () => {
 
   it("two shoppers racing for the last use: exactly one order gets it", async () => {
     const { t, branch, pizza } = await setup("pp-race");
-    const p = await createPromotion(t.id, { nameEn: "Last", code: "LAST", type: "fixed", value: "10", usageLimit: 1 }, audit);
+    const p = await createPromotion(t.id, { nameEn: "Last", code: "LASTONE", type: "fixed", value: "10", usageLimit: 1 }, audit);
     const results = await Promise.allSettled([
-      placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "LAST", customerPhone: "01011111111" })),
-      placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "LAST", customerPhone: "01022222222" })),
+      placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "LASTONE", customerPhone: "01011111111" })),
+      placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "LASTONE", customerPhone: "01022222222" })),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
@@ -133,11 +133,11 @@ describe("placeOrder with promotions", () => {
 
   it("enforces the per-customer limit by phone", async () => {
     const { t, branch, pizza } = await setup("pp-percust");
-    await createPromotion(t.id, { nameEn: "Once", code: "ONCE", type: "fixed", value: "10", perCustomerLimit: 1 }, audit);
-    await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCE" }));
-    const again = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCE", customerPhone: "010 1234 5678" })).catch((e) => e);
+    await createPromotion(t.id, { nameEn: "Once", code: "ONCEONLY", type: "fixed", value: "10", perCustomerLimit: 1 }, audit);
+    await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCEONLY" }));
+    const again = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCEONLY", customerPhone: "010 1234 5678" })).catch((e) => e);
     expect(again.code).toBe("coupon_exhausted");
-    await expect(placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCE", customerPhone: "01099999999" }))).resolves.toBeTruthy();
+    await expect(placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }], { couponCode: "ONCEONLY", customerPhone: "01099999999" }))).resolves.toBeTruthy();
   });
 
   it("counts one number as one customer however it is spelled (review #2)", async () => {
@@ -200,14 +200,14 @@ describe("placeOrder with promotions", () => {
 describe("placeOrder replay (offline till) with promotions", () => {
   it("accepts a sale whose coupon ran out meanwhile, counts it, and audits the overrun", async () => {
     const { t, branch, pizza } = await setup("pp-replay");
-    const p = await createPromotion(t.id, { nameEn: "Last", code: "LAST", type: "fixed", value: "10", usageLimit: 1, channels: ["pos"] }, audit);
+    const p = await createPromotion(t.id, { nameEn: "Last", code: "LASTONE", type: "fixed", value: "10", usageLimit: 1, channels: ["pos"] }, audit);
     await withTenant(t.id, (tx) => tx.update(promotions).set({ usageCount: 1 }).where(eq(promotions.id, p.id)));
     const res = await placeOrder(t.id, {
       ...order(branch.id, [{ productId: pizza.id, quantity: 1 }]),
       channel: "pos", customerName: "Walk-in", customerPhone: "000000000",
       replay: {
         occurredAt: new Date(), lineSnapshots: [{ productId: pizza.id, productNameEn: "Margherita", productNameAr: "م", unitPrice: 100, quantity: 1, lineTotal: 100 }],
-        appliedPromotions: [{ promotionId: p.id, code: "LAST", nameEn: "Last", nameAr: "", type: "fixed", lineAmounts: [10], lineDiscount: 10, deliveryDiscount: 0 }],
+        appliedPromotions: [{ promotionId: p.id, code: "LASTONE", nameEn: "Last", nameAr: "", type: "fixed", lineAmounts: [10], lineDiscount: 10, deliveryDiscount: 0 }],
       },
     });
     expect(res.total).toBe(90);
@@ -244,11 +244,11 @@ describe("getOrderPromotions (#225, item 10)", () => {
   it("returns which promotion and code applied, with the amount per line", async () => {
     const { getOrderPromotions } = await import("./service");
     const { t, branch, pizza, cola } = await setup("pp-view");
-    await createPromotion(t.id, { nameEn: "Ten", code: "TEN", type: "percentage", value: "10" }, audit);
-    const res = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }, { productId: cola.id, quantity: 3 }], { couponCode: "TEN" }));
+    await createPromotion(t.id, { nameEn: "Ten", code: "TENOFF", type: "percentage", value: "10" }, audit);
+    const res = await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }, { productId: cola.id, quantity: 3 }], { couponCode: "TENOFF" }));
     const o = await getOrder(t.id, res.orderId);
     const [view] = await getOrderPromotions(t.id, res.orderId);
-    expect(view).toMatchObject({ code: "TEN", nameEn: "Ten", lineDiscount: "16.00" });
+    expect(view).toMatchObject({ code: "TENOFF", nameEn: "Ten", lineDiscount: "16.00" });
     const byItem = Object.fromEntries(view.lines.map((l) => [o.items.find((i) => i.id === l.orderItemId)!.nameEn, l.amount]));
     expect(byItem).toEqual({ Margherita: "10.00", Cola: "6.00" });
     expect(await getOrderPromotions(t.id, (await placeOrder(t.id, order(branch.id, [{ productId: pizza.id, quantity: 1 }]))).orderId)).toEqual([]);

@@ -6,7 +6,7 @@ import { products, categories } from "@/server/catalog/schema";
 import { branches } from "@/server/branches/schema";
 import { isUuid } from "@/lib/uuid";
 import {
-  COUPON_CODE_PATTERN, PROMOTION_CHANNELS, PROMOTION_TYPES, isValidTime, normalizeCouponCode, ruleUnavailability,
+  COUPON_CODE_PATTERN, NEW_COUPON_CODE_PATTERN, PROMOTION_CHANNELS, PROMOTION_TYPES, isValidTime, normalizeCouponCode, ruleUnavailability,
   type PromotionChannel, type PromotionRule, type PromotionType, type WeeklyWindow,
 } from "@/lib/promotion-rules";
 import { couponRejectionFor } from "@/lib/promotions";
@@ -170,6 +170,13 @@ async function assertIdsBelong(tx: Tx, row: Omit<NewPromotion, "tenantId">): Pro
   if (!(await count(branchIds, branches))) throw new PromotionValidationError("a selected branch does not exist");
 }
 
+/** A code being issued — on create, or changed on edit — needs 6 characters
+ *  (review #6). A code that is merely kept passes as it is. */
+function assertNewCodeLength(code: string | null | undefined, previous: string | null = null): void {
+  if (!code || code === previous) return;
+  if (!NEW_COUPON_CODE_PATTERN.test(code)) throw new PromotionValidationError("a new code must be 6–32 letters, digits, - or _");
+}
+
 async function assertCodeFree(tx: Tx, code: string | null, exceptId?: string): Promise<void> {
   if (!code) return;
   const [taken] = await tx.select({ id: promotions.id }).from(promotions)
@@ -201,6 +208,7 @@ export async function getPromotion(tenantId: string, id: string): Promise<Promot
 
 export async function createPromotion(tenantId: string, input: PromotionInput, audit?: AuditActorInput): Promise<Promotion> {
   const values = normalizePromotionInput(input);
+  assertNewCodeLength(values.code);
   try {
     return await withTenant(tenantId, async (tx) => {
       await assertIdsBelong(tx, values);
@@ -227,6 +235,7 @@ export async function updatePromotion(tenantId: string, id: string, input: Promo
     return await withTenant(tenantId, async (tx) => {
       const [before] = await tx.select().from(promotions).where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).limit(1);
       if (!before) throw new PromotionNotFoundError();
+      assertNewCodeLength(values.code, before.code);
       await assertIdsBelong(tx, values);
       await assertCodeFree(tx, values.code ?? null, id);
       // usageCount is never written from input — only placement moves it.

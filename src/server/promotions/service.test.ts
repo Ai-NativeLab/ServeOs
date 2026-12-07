@@ -61,9 +61,9 @@ describe("normalizePromotionInput", () => {
 describe("promotions service", () => {
   it("creates, updates, pauses, resumes and deletes — every mutation audited", async () => {
     const { t } = await setup("promo-crud");
-    const p = await createPromotion(t.id, { nameEn: "Ten off", code: "ten", type: "percentage", value: "10" }, audit);
-    expect(p.code).toBe("TEN");
-    await updatePromotion(t.id, p.id, { nameEn: "Ten off", code: "TEN", type: "percentage", value: "12.5" }, audit);
+    const p = await createPromotion(t.id, { nameEn: "Ten off", code: "tenoff", type: "percentage", value: "10" }, audit);
+    expect(p.code).toBe("TENOFF");
+    await updatePromotion(t.id, p.id, { nameEn: "Ten off", code: "TENOFF", type: "percentage", value: "12.5" }, audit);
     await setPromotionStatus(t.id, p.id, "paused", audit);
     await setPromotionStatus(t.id, p.id, "active", audit);
     await deletePromotion(t.id, p.id, audit);
@@ -76,11 +76,11 @@ describe("promotions service", () => {
   it("keeps codes unique per tenant, case-insensitively, but reusable after delete and across tenants", async () => {
     const { t } = await setup("promo-unique");
     const { t: other } = await setup("promo-unique-2");
-    const p = await createPromotion(t.id, { nameEn: "A", code: "SAVE", type: "fixed", value: 5 }, audit);
-    await expect(createPromotion(t.id, { nameEn: "B", code: "save", type: "fixed", value: 5 }, audit)).rejects.toBeInstanceOf(DuplicateCouponCodeError);
-    await expect(createPromotion(other.id, { nameEn: "B", code: "save", type: "fixed", value: 5 }, audit)).resolves.toBeTruthy();
+    const p = await createPromotion(t.id, { nameEn: "A", code: "SAVEFIVE", type: "fixed", value: 5 }, audit);
+    await expect(createPromotion(t.id, { nameEn: "B", code: "savefive", type: "fixed", value: 5 }, audit)).rejects.toBeInstanceOf(DuplicateCouponCodeError);
+    await expect(createPromotion(other.id, { nameEn: "B", code: "savefive", type: "fixed", value: 5 }, audit)).resolves.toBeTruthy();
     await deletePromotion(t.id, p.id, audit);
-    await expect(createPromotion(t.id, { nameEn: "C", code: "Save", type: "fixed", value: 5 }, audit)).resolves.toBeTruthy();
+    await expect(createPromotion(t.id, { nameEn: "C", code: "Savefive", type: "fixed", value: 5 }, audit)).resolves.toBeTruthy();
   });
 
   it("refuses ids from another tenant's catalog", async () => {
@@ -90,11 +90,23 @@ describe("promotions service", () => {
       .rejects.toThrow(/product/);
   });
 
+  it("refuses a NEW code shorter than 6 characters; an existing short code keeps working (review #6)", async () => {
+    const { t, branch } = await setup("promo-code-length");
+    await expect(createPromotion(t.id, { nameEn: "x", code: "ABCDE", type: "fixed", value: 5 }, audit)).rejects.toThrow(/6/);
+    await expect(createPromotion(t.id, { nameEn: "x", code: "ABCDEF", type: "fixed", value: 5 }, audit)).resolves.toBeTruthy();
+    const other = await createPromotion(t.id, { nameEn: "y", code: "LONGER1", type: "fixed", value: 5 }, audit);
+    await expect(updatePromotion(t.id, other.id, { nameEn: "y", code: "ABC", type: "fixed", value: 5 }, audit)).rejects.toThrow(/6/);
+    // A code issued before the rule: still found, and still editable as is.
+    const [legacy] = await withTenant(t.id, (tx) => tx.insert(promotions).values({ tenantId: t.id, nameEn: "Old", code: "OLD", type: "fixed", value: "5.00" }).returning());
+    expect((await lookupCoupon(t.id, "old", { channel: "web", branchId: branch.id, now: new Date(), timeZone: "Africa/Cairo" })).ok).toBe(true);
+    await expect(updatePromotion(t.id, legacy.id, { nameEn: "Old, renamed", code: "OLD", type: "fixed", value: 6 }, audit)).resolves.toBeTruthy();
+  });
+
   it("never lets an edit write usageCount", async () => {
     const { t } = await setup("promo-count");
-    const p = await createPromotion(t.id, { nameEn: "x", code: "CNT", type: "fixed", value: 5, usageLimit: 3 }, audit);
+    const p = await createPromotion(t.id, { nameEn: "x", code: "COUNTED", type: "fixed", value: 5, usageLimit: 3 }, audit);
     await withTenant(t.id, (tx) => tx.update(promotions).set({ usageCount: 2 }).where(eq(promotions.id, p.id)));
-    const after = await updatePromotion(t.id, p.id, { nameEn: "y", code: "CNT", type: "fixed", value: 6, usageLimit: 5 }, audit);
+    const after = await updatePromotion(t.id, p.id, { nameEn: "y", code: "COUNTED", type: "fixed", value: 6, usageLimit: 5 }, audit);
     expect(after.usageCount).toBe(2);
   });
 });
@@ -103,12 +115,12 @@ describe("loadPromotionRules", () => {
   it("expands category scope into product ids and serves coupons only when asked", async () => {
     const { t, cat, pizza, branch } = await setup("promo-rules");
     await createPromotion(t.id, { nameEn: "Pizza hour", type: "percentage", value: 20, categoryIds: [cat.id] }, audit);
-    await createPromotion(t.id, { nameEn: "Coupon", code: "HELLO", type: "fixed", value: 10 }, audit);
+    await createPromotion(t.id, { nameEn: "Coupon", code: "HELLO1", type: "fixed", value: 10 }, audit);
     const auto = await loadPromotionRules(t.id, { channel: "web", branchId: branch.id });
     expect(auto).toHaveLength(1);
     expect(auto[0].productIds).toEqual([pizza.id]);
-    const withCode = await loadPromotionRules(t.id, { channel: "web", branchId: branch.id, couponCode: "hello" });
-    expect(withCode.map((r) => r.code).sort()).toEqual(["HELLO", null].sort());
+    const withCode = await loadPromotionRules(t.id, { channel: "web", branchId: branch.id, couponCode: "hello1" });
+    expect(withCode.map((r) => r.code).sort()).toEqual(["HELLO1", null].sort());
     const all = await loadPromotionRules(t.id, { includeCoupons: true });
     expect(all).toHaveLength(2);
   });
@@ -134,12 +146,12 @@ describe("lookupCoupon", () => {
 
   it("names each refusal", async () => {
     const { t, branch } = await setup("coupon-reasons");
-    await createPromotion(t.id, { nameEn: "x", code: "OLD", type: "fixed", value: 5, endsAt: new Date("2026-12-01T00:00:00Z") }, audit);
-    await createPromotion(t.id, { nameEn: "x", code: "SOON", type: "fixed", value: 5, startsAt: new Date("2026-12-20T00:00:00Z") }, audit);
+    await createPromotion(t.id, { nameEn: "x", code: "OLDCODE", type: "fixed", value: 5, endsAt: new Date("2026-12-01T00:00:00Z") }, audit);
+    await createPromotion(t.id, { nameEn: "x", code: "SOONCODE", type: "fixed", value: 5, startsAt: new Date("2026-12-20T00:00:00Z") }, audit);
     await createPromotion(t.id, { nameEn: "x", code: "POSONLY", type: "fixed", value: 5, channels: ["pos"] }, audit);
     const paused = await createPromotion(t.id, { nameEn: "x", code: "PAUSED", type: "fixed", value: 5 }, audit);
     await setPromotionStatus(t.id, paused.id, "paused", audit);
-    const used = await createPromotion(t.id, { nameEn: "x", code: "USED", type: "fixed", value: 5, usageLimit: 1 }, audit);
+    const used = await createPromotion(t.id, { nameEn: "x", code: "USEDUP", type: "fixed", value: 5, usageLimit: 1 }, audit);
     await withTenant(t.id, (tx) => tx.update(promotions).set({ usageCount: 1 }).where(eq(promotions.id, used.id)));
 
     const reason = async (code: string) => {
@@ -147,11 +159,11 @@ describe("lookupCoupon", () => {
       return r.ok ? "ok" : r.reason;
     };
     expect(await reason("nope")).toBe("invalid");
-    expect(await reason("OLD")).toBe("expired");
-    expect(await reason("SOON")).toBe("not_started");
+    expect(await reason("OLDCODE")).toBe("expired");
+    expect(await reason("SOONCODE")).toBe("not_started");
     expect(await reason("POSONLY")).toBe("not_applicable");
     expect(await reason("PAUSED")).toBe("invalid");
-    expect(await reason("USED")).toBe("exhausted");
+    expect(await reason("USEDUP")).toBe("exhausted");
   });
 });
 
@@ -159,7 +171,7 @@ describe("promotions RLS isolation", () => {
   it("withTenant(A) cannot see or update tenant B's promotions", async () => {
     const { t: a } = await setup("promo-rls-a");
     const { t: b } = await setup("promo-rls-b");
-    const pb = await createPromotion(b.id, { nameEn: "B's", code: "BEE", type: "fixed", value: 5 }, audit);
+    const pb = await createPromotion(b.id, { nameEn: "B's", code: "BEECODE", type: "fixed", value: 5 }, audit);
     expect(await withTenant(a.id, (tx) => tx.select().from(promotions))).toHaveLength(0);
     const updated = await withTenant(a.id, (tx) => tx.update(promotions).set({ usageCount: 99 }).where(eq(promotions.id, pb.id)).returning());
     expect(updated).toHaveLength(0);

@@ -70,7 +70,12 @@ export function normalizeCouponCode(raw: string): string {
   return raw.trim().toUpperCase();
 }
 
+/** What a code may look like — and what is looked up. 3 characters is the
+ *  old minimum: codes issued under it keep working. */
 export const COUPON_CODE_PATTERN = /^[A-Z0-9_-]{3,32}$/;
+/** What a NEW code must look like (review #6): at least 6 characters, so a
+ *  code cannot be found by trying a few thousand guesses. */
+export const NEW_COUPON_CODE_PATTERN = /^[A-Z0-9_-]{6,32}$/;
 
 const DAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 

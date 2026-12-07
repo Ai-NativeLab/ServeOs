@@ -180,7 +180,7 @@ export function CheckoutForm({
     context: { now, timeZone, channel: "web", branchId, deliveryFee, couponCode: couponRule?.code ?? null },
   });
   const promo = totals.promotions;
-  const couponReasonMessage = (reason: CouponRejection, minSubtotal?: number): string =>
+  const couponReasonMessage = (reason: CouponRejection | "too_many_attempts", minSubtotal?: number): string =>
     reason === "minimum_not_met"
       ? t("checkout.couponMinimum", { amount: money(Math.max(0, (minSubtotal ?? 0) - promo.merchandiseSubtotal), currency) })
       : t(`apiError.coupon_${reason}`);
