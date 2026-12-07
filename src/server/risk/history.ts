@@ -1,4 +1,4 @@
-import { and, ne, sql } from "drizzle-orm";
+import { and, ne, sql, type SQL } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { phoneKey } from "@/lib/phone";
 import { orders, type OrderStatus } from "@/server/ordering/schema";
@@ -7,9 +7,12 @@ import { orders, type OrderStatus } from "@/server/ordering/schema";
  * A shopper's history at ONE store, beside each order on the dashboard
  * (G6, #236, spec §7). Nothing here reads or writes across stores.
  *
- * "Refused" from the data this base has: an order the store rejected, or one
- * cancelled after it had been confirmed. Courier returns are not on this base;
- * they arrive with the courier package (S6) and will count as refused then.
+ * "Refused" is the SHOPPER's refusal only (review fix): an order cancelled
+ * after it had been confirmed, with the reason that the shopper refused it
+ * (`CUSTOMER_REFUSED_REASON`, the order page's "Customer refused"). A store
+ * rejection, or a cancellation for the store's own reasons, is "cancelled" —
+ * it says nothing about the shopper. Courier returns are not on this base;
+ * they arrive with the courier package (S6) through `courierReturnedSql`.
  *
  * Ready for the shared delivery score (spec §8) without collecting anything
  * cross-tenant: history keys by `phoneKey` (what that score's salted hash will
@@ -25,17 +28,31 @@ export type CustomerHistory = {
   placed: number;
   completed: number;
   refused: number;
-  /** Cancelled while still pending, by the shopper or the store. */
+  /** Cancelled or rejected without the shopper refusing it: while still pending, or by the store. */
   cancelled: number;
   /** Not finished yet. */
   open: number;
   band: HistoryBand;
 };
 
-export function classifyOrderOutcome(o: { status: OrderStatus; cancelledAfterConfirmation: boolean }): OrderOutcome {
+/** The cancel reason the order page records when the shopper refused a confirmed order. */
+export const CUSTOMER_REFUSED_REASON = "customer_refused";
+/** Cancel reasons that are the shopper's own decision. */
+const SHOPPER_REFUSAL_REASONS = [CUSTOMER_REFUSED_REASON, "cancelled_by_customer"];
+
+/**
+ * HOOK for the courier package (S6): true for an order whose delivery the
+ * courier returned (the shopper refused it at the door). That package replaces
+ * this with its own condition on `orderId`; until then no order is a return.
+ */
+export function courierReturnedSql(orderId: SQL): SQL {
+  void orderId;
+  return sql`false`;
+}
+
+export function classifyOrderOutcome(o: { status: OrderStatus; refusedByShopper: boolean }): OrderOutcome {
   if (o.status === "completed") return "delivered";
-  if (o.status === "rejected") return "refused";
-  if (o.status === "cancelled") return o.cancelledAfterConfirmation ? "refused" : "cancelled";
+  if (o.status === "cancelled" || o.status === "rejected") return o.refusedByShopper ? "refused" : "cancelled";
   return "open";
 }
 
@@ -59,11 +76,13 @@ export async function customerHistory(
     status: orders.status,
     // Qualified by hand: inside a one-table select Drizzle renders a column
     // unqualified, which the subquery would resolve to its own `e.id`.
-    cancelledAfterConfirmation: sql<boolean>`exists (
+    // Served by order_status_events_order (review fix).
+    refusedByShopper: sql<boolean>`(exists (
       select 1 from order_status_events e
       where e.order_id = "orders"."id" and e.to_status = 'cancelled'
         and e.from_status is not null and e.from_status <> 'pending'
-    )`,
+        and e.reason in (${sql.join(SHOPPER_REFUSAL_REASONS.map((r) => sql`${r}`), sql`, `)})
+    ) or ${courierReturnedSql(sql`"orders"."id"`)})`,
   }).from(orders).where(and(
     sql`customer_phone_key(${orders.customerPhone}) = ${key}`,
     ne(orders.channel, "pos"),

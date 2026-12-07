@@ -23,7 +23,7 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
-import { findBlockedPhone, customerHistory, type HistoryBand } from "@/server/risk";
+import { findBlockedPhone, customerHistory, CUSTOMER_REFUSED_REASON, type HistoryBand } from "@/server/risk";
 import { blockPhoneAction, unblockPhoneAction } from "../../settings/protection/actions";
 
 const BAND_LABEL: Record<HistoryBand, string> = { new: "New", good: "Good", mixed: "Mixed", poor: "Poor" };
@@ -190,7 +190,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <div className="text-xs text-muted-foreground">
                   {history.placed} placed · {history.completed} completed · {history.refused} refused · {history.cancelled} cancelled · {history.open} open
                 </div>
-                <div className="text-xs text-muted-foreground">Refused = rejected, or cancelled after it was confirmed.</div>
+                <div className="text-xs text-muted-foreground">Refused = the customer refused the order after it was confirmed. Your own rejections and cancellations count as cancelled.</div>
               </div>
             )}
           </div>
@@ -280,6 +280,18 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             successMessage={`Order ${to}`}
           />
         ))}
+        {/* The shopper refused a confirmed order (G6 review fix): only this
+            counts as "refused" in the number's history, never the store's own
+            cancellation or rejection. */}
+        {danger.includes("cancelled") && order.status !== "pending" && order.channel !== "pos" && (
+          <ConfirmActionButton
+            action={transitionOrderAction.bind(null, id, "cancelled", CUSTOMER_REFUSED_REASON)}
+            label="Customer refused"
+            title="The customer refused this order?"
+            description="The order will be cancelled and counted as refused in this number's history at your store. This can't be undone."
+            successMessage="Order cancelled: customer refused"
+          />
+        )}
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">

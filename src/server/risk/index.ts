@@ -20,5 +20,5 @@ export {
   CheckoutSessionExpiredError, OrderProtectionConfigError,
 } from "./errors";
 export {
-  customerHistory, classifyOrderOutcome, historyBand, type CustomerHistory, type HistoryBand, type OrderOutcome,
+  customerHistory, classifyOrderOutcome, historyBand, courierReturnedSql, CUSTOMER_REFUSED_REASON, type CustomerHistory, type HistoryBand, type OrderOutcome,
 } from "./history";
