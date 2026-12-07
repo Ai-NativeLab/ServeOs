@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
+import { useActionTransition } from "@/components/dashboard/useActionTransition";
 import { toast } from "sonner";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,7 +42,7 @@ export function SupplierItemCatalog({
   availableItems: AvailableItem[];
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [pending, startTransition] = useActionTransition("upsertSupplierItem");
 
   const [itemId, setItemId] = useState(availableItems[0]?.id ?? "");
   const [supplierSku, setSupplierSku] = useState("");

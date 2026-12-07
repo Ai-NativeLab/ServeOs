@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
+import { useActionTransition } from "@/components/dashboard/useActionTransition";
 import { toast } from "sonner";
 import { PackageCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -35,7 +36,7 @@ export function ReceiveStockDialog({
   lines: ReceiveDialogLine[];
 }) {
   const [open, setOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [pending, startTransition] = useActionTransition("postReceipt");
   const [deliveryNote, setDeliveryNote] = useState("");
   const [expiryAt, setExpiryAt] = useState("");
 
