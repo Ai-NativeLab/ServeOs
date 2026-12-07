@@ -163,4 +163,33 @@ describe("recordSale — the appended sale.recorded payload", () => {
     expect("buyer" in payload).toBe(false);
     expect(JSON.stringify(payload)).not.toContain("buyer");
   });
+
+  it("carries the coupon and the till's applied promotions into the event (#225)", async () => {
+    const pos = await signedInPos(BACKEND_A);
+    await withCachedMenu(pos);
+    stubFetch();
+    const appliedPromotions = [{ promotionId: "promo-1", code: "SAVE10", nameEn: "Save 10", nameAr: "", type: "fixed", lineAmounts: [10], lineDiscount: 10, deliveryDiscount: 0 }];
+    await pos.recordSale({ ...CARD_SALE, expectedTotal: 90, payments: [{ clientPaymentId: "pay-1", method: "card" as const, amount: 90 }], couponCode: "SAVE10", appliedPromotions });
+    const [payload] = appendedSales();
+    expect(payload.couponCode).toBe("SAVE10");
+    expect(payload.appliedPromotions).toEqual(appliedPromotions);
+  });
+
+  it("appends no promotion keys on a sale without one", async () => {
+    const pos = await signedInPos(BACKEND_A);
+    await withCachedMenu(pos);
+    stubFetch();
+    await pos.recordSale(CARD_SALE);
+    const [payload] = appendedSales();
+    expect("couponCode" in payload).toBe(false);
+    expect("appliedPromotions" in payload).toBe(false);
+  });
+
+  it("serves the promotions cached with the menu, and none from an older server (#225)", async () => {
+    const pos = await signedInPos(BACKEND_A);
+    await withCachedMenu(pos);
+    const menu = await pos.getMenu();
+    expect(menu?.promotions).toEqual([]);
+    expect(menu?.timeZone).toBeNull();
+  });
 });

@@ -1,4 +1,6 @@
 import { headers } from "next/headers";
+import { loadPromotionRules } from "@/server/promotions";
+import { liveFreeDeliveryThreshold } from "@/lib/promotions";
 import { notFound } from "next/navigation";
 import { isTenantServable } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
@@ -79,6 +81,14 @@ export default async function Home({
     }));
 
     const areas = activeBranch ? await listDeliveryAreas(tenant.id, activeBranch.id) : [];
+    // The cart's free-delivery progress bar (#225): the lowest automatic
+    // free-delivery threshold live now on the web for this branch.
+    const freeDeliveryThreshold = activeBranch
+      ? liveFreeDeliveryThreshold(
+          await loadPromotionRules(tenant.id, { channel: "web", branchId: activeBranch.id }),
+          { now, timeZone: tenant.timezone, channel: "web", branchId: activeBranch.id },
+        )
+      : null;
     const activeAreas = areas.filter((a) => a.isActive);
 
     const openLabel = !openState
@@ -152,6 +162,7 @@ export default async function Home({
         etaLabel={etaLabel}
         minOrderLabel={minOrderLabel}
         locale={locale}
+        freeDeliveryThreshold={freeDeliveryThreshold}
         />
       </>
     );

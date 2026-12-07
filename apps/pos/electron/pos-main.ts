@@ -10,9 +10,10 @@ import {
 } from "./_offline/offline-auth";
 import { EMPTY_TILL_STATE, reduce, type TillState } from "./_offline/reducer";
 import { createApiClient, type PosApi } from "./_offline/api";
-import { FISCAL_ENABLED_KEY, SyncEngine, type SyncStatus } from "./_offline/sync";
+import { FISCAL_ENABLED_KEY, PROMOTIONS_KEY, SyncEngine, type CachedPromotions, type SyncStatus } from "./_offline/sync";
 import { TenantSignal, type RealtimeEvent, type TenantEventType } from "./_offline/realtime";
 import { createRealtimeTransport } from "./_offline/realtime-transport";
+import { couponCodeHash } from "./_offline/coupon-hash";
 import {
   money, payoutNeedsManager, round2, shortCode, snapshotLine, sumDenominations, tillReport,
   type CachedMenu, type ShiftPolicy,
@@ -170,6 +171,12 @@ export type SaleBuyer = {
   };
 };
 
+/** What the cart renders from: the cached menu, pricing, and (#225) the
+ *  promotion rules with the timezone their windows are judged in. */
+export type MenuForTill = {
+  json: string; pricing: CheckoutPricing; syncedAt: string; promotions: unknown[]; timeZone: string | null;
+};
+
 export type RecordSaleInput = {
   lines: SaleLine[];
   orderDiscountAmount?: number;
@@ -182,7 +189,30 @@ export type RecordSaleInput = {
    *  e-receipt. Absent on every ordinary sale, and its absence leaves the
    *  appended event byte-identical to what it was before B2B capture existed. */
   buyer?: SaleBuyer;
+  /** The coupon the cashier applied and the promotions the till's shared
+   *  evaluator applied, per line (#225). They ride the event so an offline
+   *  sale replays exactly as rung; absent ⇒ the event is byte-identical to a
+   *  sale before promotions existed. Opaque here — the renderer builds them
+   *  with `@shared/promotions`. */
+  couponCode?: string;
+  appliedPromotions?: unknown[];
+  /** The use the server held for this sale's coupon (`applyCoupon` online,
+   *  review #1); the replay redeems it. Absent for a coupon applied offline. */
+  couponClaimId?: string;
 };
+
+/**
+ * `applyCoupon`'s answer. `rule` is the coupon with its code filled in, ready
+ * for the cart's evaluator. `claimId` is present only when the server held a
+ * use for this sale; without it the code was applied from the cache.
+ */
+export type CouponApplyResult =
+  | { ok: true; rule: Record<string, unknown>; claimId?: string }
+  | { ok: false; reason: string; message?: string };
+
+/** How long `applyCoupon` waits for the server before trusting the cache. */
+const CLAIM_TIMEOUT_MS = 5_000;
+
 export type SaleReceipt = {
   orderId: string;
   orderNumber: string;
@@ -488,6 +518,18 @@ const CONFIRM_WAIT_MAX_QUEUE = 20;
  * directly and simply come back empty when there is no network; Task 11
  * disables their entry points from the sync state instead.
  */
+/** The promotion ids a recorded sale applied (its event payload). */
+function promotionIdsOf(row: EventRow): string[] {
+  try {
+    const payload = JSON.parse(row.payload) as { appliedPromotions?: { promotionId?: unknown }[] };
+    return (payload.appliedPromotions ?? [])
+      .map((p) => p?.promotionId)
+      .filter((id): id is string => typeof id === "string");
+  } catch {
+    return [];
+  }
+}
+
 export class PosMain {
   private baseUrl = resolveDefaultBaseUrl();
   private device: Device | null = null;
@@ -630,6 +672,19 @@ export class PosMain {
     this.snapshot = reduce(this.snapshot, [row]);
     this.store.setState(TILL_STATE_KEY, this.snapshot);
     this.awaitingResult.get(row.event_id)?.(result);
+    // A promoted sale moved the server's use counts: re-read them, so the
+    // cache the till falls back on in the next outage is current (review #1).
+    if (row.type === "sale.recorded" && promotionIdsOf(row).length > 0) this.refreshPromotionCounts();
+  }
+
+  private promotionRefresh: Promise<void> | null = null;
+
+  /** One catalog pull at a time; a burst of synced sales shares it. */
+  private refreshPromotionCounts(): void {
+    if (this.promotionRefresh) return;
+    this.promotionRefresh = this.engine.pull()
+      .catch(() => { /* the cache stands until the next pull */ })
+      .finally(() => { this.promotionRefresh = null; });
   }
 
   /** Fire-and-forget: push the queue now if there is a network, otherwise just
@@ -756,7 +811,7 @@ export class PosMain {
    * refresh runs behind it. Only a cold cache (a device that has never pulled)
    * has to wait for the network, because there is genuinely nothing to show.
    */
-  async getMenu(): Promise<{ json: string; pricing: CheckoutPricing; syncedAt: string } | null> {
+  async getMenu(): Promise<MenuForTill | null> {
     if (!this.device) return null;
     const cached = this.cachedCatalog();
     if (cached) {
@@ -764,7 +819,7 @@ export class PosMain {
       // next cold read — but revocation must not block a till that already has
       // a menu to sell from, which is the whole point of the cache.
       void this.engine.pull().catch(() => { /* the cached menu stands */ });
-      return { json: cached.json, pricing: cached.pricing, syncedAt: cached.syncedAt };
+      return { json: cached.json, pricing: cached.pricing, syncedAt: cached.syncedAt, ...this.cachedPromotions() };
     }
     try {
       await this.engine.pull();
@@ -782,7 +837,7 @@ export class PosMain {
       throw new Error("The menu has not synced to this till yet");
     }
     const fresh = this.cachedCatalog();
-    return fresh ? { json: fresh.json, pricing: fresh.pricing, syncedAt: fresh.syncedAt } : null;
+    return fresh ? { json: fresh.json, pricing: fresh.pricing, syncedAt: fresh.syncedAt, ...this.cachedPromotions() } : null;
   }
 
   /**
@@ -940,6 +995,11 @@ export class PosMain {
       // it was before this field existed (the queue hashes and replays these
       // objects; an extra `"buyer": undefined` is not the same JSON).
       ...(input.buyer ? { buyer: input.buyer } : {}),
+      // Spread-omitted for the same reason as `buyer`: a sale with no
+      // promotion keeps its exact pre-#225 payload.
+      ...(input.couponCode ? { couponCode: input.couponCode } : {}),
+      ...(input.appliedPromotions && input.appliedPromotions.length > 0 ? { appliedPromotions: input.appliedPromotions } : {}),
+      ...(input.couponClaimId ? { couponClaimId: input.couponClaimId } : {}),
       // Wire contract rule 1: name the drawer on EVERY sale, card-only
       // included — a sale that replays after its shift closed would otherwise
       // drop out of that shift's Z-report entirely.
@@ -1087,6 +1147,82 @@ export class PosMain {
    * till): every fiscal affordance — the B2B buyer section, the "fetching
    * fiscal code" line — stays hidden rather than guessing "on".
    */
+  /** The promotion rules cached with the menu (#225); none until a pull
+   *  from a server that sends them. */
+  private cachedPromotions(): { promotions: unknown[]; timeZone: string | null } {
+    const cached = this.store.getState<CachedPromotions>(PROMOTIONS_KEY);
+    return { promotions: this.withLocalUses(cached?.rules ?? []), timeZone: cached?.timeZone ?? null };
+  }
+
+  /**
+   * The cached use counts plus the uses this till has rung since the pull
+   * could have counted them (review #1): every sale from `countFromSeq` on,
+   * synced or not. Offline, that is what keeps a code with one use left from
+   * being rung on every sale of the shift.
+   */
+  private withLocalUses<T>(rules: T[]): T[] {
+    const cached = this.store.getState<CachedPromotions>(PROMOTIONS_KEY);
+    const from = cached?.countFromSeq ?? this.store.firstUncountedSeq();
+    const uses = new Map<string, number>();
+    for (const row of this.store.eventsFromSeq(from, "sale.recorded")) {
+      for (const id of promotionIdsOf(row)) uses.set(id, (uses.get(id) ?? 0) + 1);
+    }
+    if (uses.size === 0) return rules;
+    return rules.map((r) => {
+      const rule = r as { id?: unknown; usageCount?: unknown };
+      const extra = typeof rule.id === "string" ? uses.get(rule.id) ?? 0 : 0;
+      return extra > 0 ? { ...r, usageCount: (typeof rule.usageCount === "number" ? rule.usageCount : 0) + extra } : r;
+    });
+  }
+
+  /**
+   * The cashier typed a coupon code (review #1, #3).
+   *
+   * With a live session the SERVER decides: it checks the code and holds one
+   * use for this sale (`/api/pos/v1/promotions/claim`); a refusal there is
+   * final. Only when the server cannot be reached does the cache decide — the
+   * code is matched by hash and applied only while its cached remaining uses
+   * (including this till's own unsynced sales) allow it. Dates, schedule and
+   * channel are the cart evaluator's to judge, as for any cached rule.
+   */
+  async applyCoupon(rawCode: string): Promise<CouponApplyResult> {
+    if (!this.device) throw new Error("Not paired");
+    if (!this.cashier) throw new Error("No cashier signed in");
+    const code = rawCode.trim().toUpperCase();
+    if (!code) return { ok: false, reason: "invalid" };
+
+    if (this.cashier.token) {
+      try {
+        const res = await fetch(`${this.baseUrl}/api/pos/v1/promotions/claim`, {
+          method: "POST",
+          headers: this.authHeaders(),
+          body: JSON.stringify({ code }),
+          signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+        });
+        if (res.ok) {
+          const d = (await res.json()) as { claimId: string; rule: Record<string, unknown> };
+          return { ok: true, rule: { ...d.rule, code }, claimId: d.claimId };
+        }
+        if (res.status === 409) {
+          const d = (await res.json().catch(() => ({}))) as { code?: string; error?: string };
+          return { ok: false, reason: (d.code ?? "coupon_invalid").replace(/^coupon_/, ""), message: d.error };
+        }
+        // Anything else (an older server without the route, a lapsed session,
+        // a 5xx) says nothing about the code: fall back to the cache.
+      } catch { /* no network: the cache decides */ }
+    }
+
+    const cached = this.store.getState<CachedPromotions>(PROMOTIONS_KEY);
+    const wanted = couponCodeHash(this.device.tenantId, code);
+    const [match] = this.withLocalUses((cached?.coupons ?? []) as Record<string, unknown>[])
+      .filter((c) => c.codeHash === wanted);
+    if (!match) return { ok: false, reason: "invalid" };
+    const { codeHash: _hash, ...rule } = match;
+    const limit = typeof rule.usageLimit === "number" ? rule.usageLimit : null;
+    if (limit !== null && Number(rule.usageCount ?? 0) >= limit) return { ok: false, reason: "exhausted" };
+    return { ok: true, rule: { ...rule, code } };
+  }
+
   fiscalEnabled(): boolean {
     if (!this.device) return false;
     return this.store.getState<boolean>(FISCAL_ENABLED_KEY) === true;

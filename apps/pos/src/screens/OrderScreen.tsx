@@ -9,7 +9,7 @@ import {
 } from "../order/menu";
 import {
   addLine,
-  cartTotals,
+  tillTotals,
   changeQty,
   discountLine,
   removeLine,
@@ -20,6 +20,9 @@ import { Receipt, type ReceiptData } from "./Receipt";
 import { PaymentScreen, changeFor, type TenderDraft } from "./PaymentScreen";
 import type { PosSaleBuyer } from "../fiscal/buyer";
 import { ManagerAuthModal } from "./ManagerAuthModal";
+import type { PromotionRule } from "@shared/promotion-rules";
+import { couponRejectionFor } from "@shared/promotions";
+import { normalizeCouponCode, ruleUnavailability } from "@shared/promotion-rules";
 
 type Cashier = { name: string; permissions: string[] };
 type PendingAuth = { permission: string; action: string; onGranted: () => void };
@@ -85,6 +88,24 @@ export function OrderScreen({
 
   const [parkLabel, setParkLabel] = useState("");
 
+  // Promotions (#225): rules and timezone cached with the menu; one coupon.
+  const [promotionRules, setPromotionRules] = useState<PromotionRule[]>([]);
+  const [timeZone, setTimeZone] = useState("Africa/Cairo");
+  const [couponEntry, setCouponEntry] = useState("");
+  const [couponCode, setCouponCode] = useState<string | null>(null);
+  // The applied coupon's rule (the till's cache holds coupons by hash only,
+  // so the rule comes back from `applyCoupon`) and, online, the use the
+  // server is holding for this sale (review #1).
+  const [couponRule, setCouponRule] = useState<PromotionRule | null>(null);
+  const [couponClaimId, setCouponClaimId] = useState<string | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   async function reloadMenu() {
     try {
       const res = await window.pos.getMenu();
@@ -95,6 +116,8 @@ export function OrderScreen({
       const m = parseMenu(res.json);
       setMenu(m);
       setPricing(res.pricing);
+      setPromotionRules((res.promotions ?? []) as PromotionRule[]);
+      setTimeZone(res.timeZone ?? "Africa/Cairo");
       setSyncedAt(res.syncedAt);
       if (m.categories.length > 0 && !activeCat) setActiveCat(m.categories[0].id);
     } catch (e) {
@@ -113,6 +136,8 @@ export function OrderScreen({
         const m = parseMenu(res.json);
         setMenu(m);
         setPricing(res.pricing);
+        setPromotionRules((res.promotions ?? []) as PromotionRule[]);
+        setTimeZone(res.timeZone ?? "Africa/Cairo");
         setSyncedAt(res.syncedAt);
         if (m.categories.length > 0) setActiveCat(m.categories[0].id);
       })
@@ -120,12 +145,78 @@ export function OrderScreen({
   }, []);
 
   const categories = useMemo(() => (menu ? listCategories(menu) : []), [menu]);
-  const totals = useMemo(
-    () => (pricing ? cartTotals(pricing, cart, orderDiscount) : null),
-    [pricing, cart, orderDiscount],
+  const rulesWithCoupon = useMemo(
+    () => (couponRule ? [...promotionRules.filter((r) => r.id !== couponRule.id), couponRule] : promotionRules),
+    [promotionRules, couponRule],
   );
-
+  const totals = useMemo(
+    () => (pricing ? tillTotals(pricing, cart, orderDiscount, { rules: rulesWithCoupon, timeZone, couponCode, now }) : null),
+    [pricing, cart, orderDiscount, rulesWithCoupon, timeZone, couponCode, now],
+  );
+  const couponOutcome = totals?.promotions?.coupon ?? null;
   const canDiscount = cashier.permissions.includes("pos:discount") || discountGrant !== null;
+
+
+  const COUPON_MESSAGES: Record<string, string> = {
+    invalid: "That code isn't valid.",
+    expired: "That code has expired.",
+    not_started: "That code isn't active yet.",
+    exhausted: "That code has no uses left.",
+    not_applicable: "That code doesn't apply to this sale.",
+    minimum_not_met: "This sale hasn't reached the code's minimum.",
+  };
+
+  /**
+   * Online, the server checks the code and holds one use of it for this sale;
+   * its refusal is final. Offline, the code is matched in the cache and
+   * applied only while its cached remaining uses allow (review #1). Applying a
+   * coupon is a discount: it needs `pos:discount` (or a manager's grant)
+   * unless the merchant marked the coupon "cashier may apply" (review #3).
+   */
+  async function applyCoupon() {
+    const code = normalizeCouponCode(couponEntry);
+    if (!code || couponBusy) return;
+    setCouponBusy(true);
+    setCouponError(null);
+    try {
+      const res = await window.pos.applyCoupon(code);
+      if (!res.ok) {
+        setCouponError(COUPON_MESSAGES[res.reason] ?? res.message ?? COUPON_MESSAGES.invalid);
+        return;
+      }
+      const rule = res.rule as unknown as PromotionRule;
+      // A cached rule is judged here like every cached rule; the server
+      // already judged a claimed one.
+      const why = res.claimId ? null : ruleUnavailability(rule, { now, timeZone, channel: "pos", branchId: "" });
+      if (why) {
+        setCouponError(COUPON_MESSAGES[couponRejectionFor(why)]);
+        return;
+      }
+      const apply = () => {
+        setCouponRule(rule);
+        setCouponClaimId(res.claimId ?? null);
+        setCouponCode(code);
+        setCouponEntry("");
+        setCouponError(null);
+      };
+      if (rule.cashierMayApply === true || canDiscount) {
+        apply();
+      } else {
+        setPendingAuth({ permission: "pos:discount", action: `Apply coupon ${code} to this sale`, onGranted: apply });
+      }
+    } catch {
+      setCouponError("Couldn't check that code — try again.");
+    } finally {
+      setCouponBusy(false);
+    }
+  }
+
+  function removeCoupon() {
+    setCouponCode(null);
+    setCouponRule(null);
+    setCouponClaimId(null);
+    setCouponError(null);
+  }
 
   /** Runs `apply` if the cashier may discount; otherwise gets a manager grant first. */
   function gateDiscount(apply: () => void) {
@@ -205,6 +296,8 @@ export function OrderScreen({
 
   function resetSale() {
     setCart([]);
+    removeCoupon();
+    setCouponEntry("");
     setOrderDiscount(0);
     setOrderDiscountEntry("");
     setDiscountGrant(null);
@@ -248,6 +341,11 @@ export function OrderScreen({
         orderDiscountAmount: orderDiscount || undefined,
         orderDiscountReason: orderDiscount ? orderDiscountReason : undefined,
         expectedTotal: totals.total,
+        // Only a coupon the evaluator accepted rides the sale, with the
+        // per-line amounts the till charged (till wins on replay).
+        ...(couponOutcome?.status === "applied" ? { couponCode: couponOutcome.code } : {}),
+        ...(couponOutcome?.status === "applied" && couponClaimId ? { couponClaimId } : {}),
+        ...(totals.promotions && totals.promotions.applied.length > 0 ? { appliedPromotions: totals.promotions.applied } : {}),
         payments: tenders.map((t, i) => ({ ...t, clientPaymentId: `${saleId}-${i}` })),
         grants: discountGrant ? [{ permission: "pos:discount", token: discountGrant }] : undefined,
         // Undefined for every ordinary sale — the payment screen's business
@@ -486,6 +584,53 @@ export function OrderScreen({
                 <span>Total</span>
                 <span className="tabular-nums">{totals.total.toFixed(2)}</span>
               </div>
+            </div>
+          )}
+
+          {cart.length > 0 && totals?.promotions && totals.promotions.applied.length > 0 && (
+            <ul className="flex flex-col gap-0.5 text-xs text-primary" aria-label="Promotions applied">
+              {totals.promotions.applied.map((a) => (
+                <li key={a.promotionId} className="flex justify-between">
+                  <span>{a.code ? `${a.nameEn} (${a.code})` : a.nameEn}</span>
+                  <span className="tabular-nums">−{(a.lineDiscount + a.deliveryDiscount).toFixed(2)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {cart.length > 0 && (
+            <div className="flex flex-col gap-1">
+              {couponCode && couponOutcome?.status === "applied" ? (
+                <div className="flex items-center justify-between text-sm">
+                  <span className="font-medium text-primary">Code {couponCode} applied</span>
+                  <button onClick={removeCoupon} className="text-xs text-muted-foreground hover:text-status-danger-fg">
+                    Remove
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={couponEntry}
+                    onChange={(e) => setCouponEntry(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === "Enter") void applyCoupon(); }}
+                    placeholder="Coupon code"
+                    aria-label="Coupon code"
+                    className="flex-1 rounded-lg border border-border bg-background px-2 py-1.5 text-sm uppercase"
+                  />
+                  <button
+                    onClick={() => void applyCoupon()}
+                    disabled={!couponEntry.trim() || couponBusy}
+                    className="rounded-lg border border-border px-3 py-1.5 text-sm font-medium text-ink disabled:opacity-40"
+                  >
+                    Apply code
+                  </button>
+                </div>
+              )}
+              {(couponError || couponOutcome?.status === "rejected") && (
+                <p role="alert" className="text-xs text-status-danger-fg">
+                  {couponError ?? (couponOutcome?.status === "rejected" ? COUPON_MESSAGES[couponOutcome.reason] : null)}
+                </p>
+              )}
             </div>
           )}
 

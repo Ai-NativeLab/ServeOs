@@ -91,6 +91,7 @@ export async function POST(req: NextRequest) {
       lines: body.lines,
       orderDiscountAmount: body.orderDiscountAmount,
       orderDiscountReason: body.orderDiscountReason,
+      couponCode: typeof body.couponCode === "string" && body.couponCode.trim() ? body.couponCode.slice(0, 64) : undefined,
       expectedTotal: body.expectedTotal,
       payments: body.payments ?? [],
       grants: body.grants,

@@ -4,9 +4,10 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { useI18n } from "@/lib/i18n/client";
 import { cartSubtotal, lineName, lineSummary, type Cart } from "../cart";
 import { Trash2 } from "lucide-react";
+import { FreeDeliveryProgress } from "./FreeDeliveryProgress";
 
 export function CartDrawer({
-  cart, slug, currency, preorderOnly, open, onOpenChange, onSetQuantity, onClear,
+  cart, slug, currency, preorderOnly, open, onOpenChange, onSetQuantity, onClear, freeDeliveryThreshold = null,
 }: {
   cart: Cart;
   slug: string;
@@ -16,6 +17,10 @@ export function CartDrawer({
   onOpenChange: (o: boolean) => void;
   onSetQuantity: (index: number, quantity: number) => void;
   onClear: () => void;
+  /** The lowest live automatic free-delivery threshold (#225), or null when
+   *  the store has none. Judged against the cart before any promotion, the
+   *  same subtotal placeOrder measures it on. */
+  freeDeliveryThreshold?: number | null;
 }) {
   const { t, money, locale } = useI18n();
   const subtotal = cartSubtotal(cart.lines);
@@ -113,6 +118,10 @@ export function CartDrawer({
             <span>{t("cart.subtotal")}</span>
             <span>{money(subtotal, currency)}</span>
           </div>
+
+          {freeDeliveryThreshold !== null && freeDeliveryThreshold > 0 && cart.lines.length > 0 && (
+            <FreeDeliveryProgress subtotal={subtotal} threshold={freeDeliveryThreshold} currency={currency} />
+          )}
 
           {preorderOnly && cart.lines.length > 0 && (
             <p className="mt-2 text-xs text-muted-foreground">

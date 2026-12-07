@@ -20,6 +20,8 @@ import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/f
 // TYPE-ONLY, so nothing from the fiscal schema module is added to the sale
 // path's runtime graph — the buyer is carried verbatim and never parsed here.
 import type { EtaSubmissionBuyer } from "@/server/fiscal/schema";
+import type { AppliedPromotion } from "@/lib/promotions";
+import { couponNeedsManager } from "@/server/promotions";
 
 export const REASON_CODES = [
   "staff_meal", "comp_service", "promo", "manager_discretion",
@@ -56,7 +58,16 @@ export type RecordSaleInput = {
   /** Till-wins replay (offline-sync design doc). Forwarded verbatim into
    *  placeOrder's own `replay` input — see PlaceOrderInput.replay for what
    *  it does to line validation, `now`, and the TOTAL_MISMATCH check. */
-  replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  replay?: {
+    occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number; appliedPromotions?: AppliedPromotion[];
+    /** The claim the online till took when the coupon was applied (review #1).
+     *  Redeemable only by THIS device — the device id is added here, from the
+     *  authenticated context, never from the event. */
+    couponClaimId?: string;
+  };
+  /** A coupon the cashier applied (#225). Live sales: evaluated by placeOrder.
+   *  Replay: the till's `replay.appliedPromotions` decide; this is informational. */
+  couponCode?: string;
   /**
    * Replay-only substitute for a live grant token: a live cashier/grant token
    * cannot exist after the outage that produced this event, so a synced
@@ -235,6 +246,31 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     }
   }
 
+  // A coupon is a discount (review #3): it needs the same pos:discount
+  // authorisation, unless the merchant marked it "cashier may apply". Live,
+  // a missing authorisation refuses the sale like a manual discount does.
+  // Replayed, it is flagged, never refused — the cashier was offline, the
+  // customer has paid, and the till enforced it at the counter (the same
+  // "flag, never veto" rule as resolveOfflineAuthorizer).
+  const claimedCoupon = input.replay?.appliedPromotions?.find((p) => p.code);
+  const couponNeedsAuth = (input.replay ? claimedCoupon !== undefined : Boolean(input.couponCode))
+    && await couponNeedsManager(ctx.tenantId, input.replay ? { promotionId: claimedCoupon!.promotionId } : { code: input.couponCode });
+  let couponAuthorizer: string | null = null;
+  if (couponNeedsAuth) {
+    if (discountAuthorizer) {
+      couponAuthorizer = discountAuthorizer;
+    } else if (!input.replay) {
+      couponAuthorizer = await resolveAuthorizer(ctx, "pos:discount", grantFor("pos:discount"));
+    } else if (input.authorizedByUserId) {
+      const [authorizer] = await db.select({ id: users.id }).from(users)
+        .where(and(eq(users.id, input.authorizedByUserId), eq(users.tenantId, ctx.tenantId))).limit(1);
+      couponAuthorizer = authorizer?.id ?? null;
+    } else if (ctx.permissions.includes("pos:discount")) {
+      couponAuthorizer = ctx.cashierUserId;
+    }
+  }
+  const couponUnauthorized = couponNeedsAuth && couponAuthorizer === null;
+
   // Validate tenders before touching the DB.
   for (const p of input.payments) validateTender(p);
 
@@ -280,8 +316,13 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
     orderDiscountAmount: input.orderDiscountAmount,
     orderDiscountReason: input.orderDiscountReason,
     expectedTotal: input.expectedTotal,
+    ...(input.couponCode ? { couponCode: input.couponCode } : {}),
     audit: { fingerprint: ctx.fingerprint, actorUserId: ctx.cashierUserId, actorType: "user" },
-    replay: input.replay,
+    replay: input.replay && {
+      occurredAt: input.replay.occurredAt, lineSnapshots: input.replay.lineSnapshots,
+      catalogVersion: input.replay.catalogVersion, appliedPromotions: input.replay.appliedPromotions,
+      ...(input.replay.couponClaimId ? { couponClaim: { id: input.replay.couponClaimId, deviceId: ctx.deviceId } } : {}),
+    },
     onPlaced: async (tx, placed) => {
       // Live: the register must never take more than the amount due. Replay:
       // the money already changed hands at the till, and the server's total
@@ -368,6 +409,14 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           actorType: "user",
         }, tx);
       }
+      if (couponUnauthorized) {
+        await recordAuditEvent(auditCtx, {
+          action: "promotion.coupon_unauthorized", entityType: "order", entityId: placed.orderId,
+          summary: `Till sale #${placed.orderNumber} used coupon ${claimedCoupon?.code ?? ""} without a manager's authorisation`,
+          metadata: { promotionId: claimedCoupon?.promotionId ?? null, code: claimedCoupon?.code ?? null, byUserId: ctx.cashierUserId },
+          actorType: "user",
+        }, tx);
+      }
       await recordAuditEvent(auditCtx, {
         action: "sale.recorded", entityType: "order", entityId: placed.orderId,
         summary: `Sale #${placed.orderNumber} — ${paymentStatus}`,
@@ -377,6 +426,7 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
           ...(shiftClosedAtReplay ? { shiftClosedAtReplay: true } : {}),
           ...(shiftUnresolvedAtReplay ? { shiftUnresolvedAtReplay: true } : {}),
           ...(overpaidAtReplay > 0 ? { overpaidAtReplay: money(overpaidAtReplay) } : {}),
+          ...(couponAuthorizer ? { couponAuthorizedByUserId: couponAuthorizer } : {}),
         }, actorType: "user",
       }, tx);
 

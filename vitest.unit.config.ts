@@ -25,6 +25,8 @@ export default defineConfig({
       "src/app/subscribe/**/*.test.ts",
       "src/app/register/**/*.test.ts",
       "src/app/_components/**/*.test.ts",
+      // Pure money and promotion rules (no DB).
+      "src/lib/promotion*.test.ts",
     ],
     env: { NODE_ENV: "test" },
   },

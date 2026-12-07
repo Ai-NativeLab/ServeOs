@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowLeft, Bike, Clock, ShoppingBag, StickyNote } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
+import { getOrderPromotions } from "@/server/promotions";
 import { getSale } from "@/server/pos/sales-history";
 import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
@@ -34,6 +35,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   const ctx = await requireOrdersPermission();
   const tenantId = ctx.tenantId;
   const order = await getOrder(tenantId, id);
+  // Coupons and offers on this order (#225): which applied, by what code, and
+  // how much each took off each line.
+  const orderPromotions = await getOrderPromotions(tenantId, id);
   // A staff/manager/owner viewing another party's order detail exposes customer
   // PII — log that it was viewed (the storefront's own-order view does not qualify).
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
@@ -143,6 +147,34 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span className="font-mono">{Number(it.lineTotal).toFixed(2)}</span>
               </div>
             ))}
+            {orderPromotions.length > 0 && (
+              <div className="border-t pt-2 mt-2 space-y-1.5" data-testid="order-promotions">
+                <div className="eyebrow text-muted-foreground">Coupons &amp; offers</div>
+                {orderPromotions.map((p) => (
+                  <div key={p.id}>
+                    <div className="flex justify-between gap-2 text-status-ready-fg">
+                      <span>
+                        {p.nameEn}{p.code && <span className="ms-1.5 font-mono text-xs">{p.code}</span>}
+                        {p.overLimit && <span className="ms-1.5 text-xs text-status-danger-fg">over limit (offline sale)</span>}
+                      </span>
+                      <span className="font-mono">−{(Number(p.lineDiscount) + Number(p.deliveryDiscount)).toFixed(2)}</span>
+                    </div>
+                    {p.lines.map((l) => (
+                      <div key={l.orderItemId} className="flex justify-between gap-2 ps-3 text-xs text-muted-foreground">
+                        <span>{order.items.find((it) => it.id === l.orderItemId)?.nameEn ?? "Item"}</span>
+                        <span className="font-mono">−{Number(l.amount).toFixed(2)}</span>
+                      </div>
+                    ))}
+                    {Number(p.deliveryDiscount) > 0 && (
+                      <div className="flex justify-between gap-2 ps-3 text-xs text-muted-foreground">
+                        <span>Delivery fee waived</span>
+                        <span className="font-mono">−{Number(p.deliveryDiscount).toFixed(2)}</span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="border-t pt-2 mt-2 space-y-1 text-muted-foreground">
               <div className="flex justify-between"><span>Subtotal</span><span className="font-mono">{Number(order.subtotal).toFixed(2)}</span></div>
               <div className="flex justify-between"><span>VAT</span><span className="font-mono">{Number(order.vatAmount).toFixed(2)}</span></div>

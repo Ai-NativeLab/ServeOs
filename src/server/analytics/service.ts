@@ -582,3 +582,46 @@ export async function getPeakHours(tenantId: string, days: number): Promise<Peak
     return rows.map((r) => ({ dayOfWeek: Number(r.day_of_week), hour: Number(r.hour), count: Number(r.count) }));
   });
 }
+
+export type PromotionUsage = {
+  /** Σ promotion money over the period (lines + delivery waived). */
+  total: number;
+  byPromotion: {
+    promotionId: string | null; code: string | null; nameEn: string; type: string;
+    uses: number; lineDiscount: number; deliveryDiscount: number; overLimit: number;
+  }[];
+};
+
+/**
+ * Coupon and offer usage (#225), beside "Discounts given". Promotions are
+ * recorded in order_promotions — never in pos_adjustment_events or
+ * orders.discount_amount — so the two reports never count the same money.
+ * Cancelled and rejected orders are excluded, as in every report here.
+ */
+export async function getPromotionUsage(tenantId: string, days: number): Promise<PromotionUsage> {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  return withTenant(tenantId, async (tx) => {
+    const rows = await tx.execute<{
+      promotion_id: string | null; code: string | null; name_en: string; type: string;
+      uses: string; line_discount: string; delivery_discount: string; over_limit: string;
+    }>(sql`
+      SELECT op.promotion_id, op.code, MIN(op.name_en) AS name_en, MIN(op.type::text) AS type,
+             COUNT(*) AS uses,
+             COALESCE(SUM(op.line_discount), 0) AS line_discount,
+             COALESCE(SUM(op.delivery_discount), 0) AS delivery_discount,
+             COUNT(*) FILTER (WHERE op.over_limit) AS over_limit
+      FROM order_promotions op
+      JOIN orders o ON o.id = op.order_id
+      WHERE o.placed_at >= ${since} AND ${SOLD_O}
+      GROUP BY op.promotion_id, op.code
+      ORDER BY SUM(op.line_discount + op.delivery_discount) DESC
+    `);
+    const byPromotion = rows.rows.map((r) => ({
+      promotionId: r.promotion_id, code: r.code, nameEn: r.name_en, type: r.type,
+      uses: Number(r.uses), lineDiscount: Number(r.line_discount), deliveryDiscount: Number(r.delivery_discount),
+      overLimit: Number(r.over_limit),
+    }));
+    const total = byPromotion.reduce((s, p) => Math.round((s + p.lineDiscount + p.deliveryDiscount) * 100) / 100, 0);
+    return { total, byPromotion };
+  });
+}

@@ -52,12 +52,33 @@ export type CatalogSnapshot = {
    *  an outage. Absent on an older server, which reads as `false` (the B2B
    *  section stays hidden), never as "on". */
   fiscalEnabled?: boolean;
+  /** The POS promotion rules for this branch (#225) — automatic offers and
+   *  coupons, with use counts as of the pull — and the tenant timezone their
+   *  weekly windows are judged in. Cached so the till applies them offline.
+   *  Absent on an older server: no promotions, exactly as before. */
+  promotions?: unknown;
+  /** Coupons for this branch's POS, each with `codeHash` in place of its
+   *  code (review #3): the till matches a typed code by hash, so its cache
+   *  never holds a usable list of codes. */
+  coupons?: unknown;
+  timeZone?: string;
   catalogVersion: number;
   syncedAt: string;
 };
 
 /** `local_state` key holding the last-synced `CatalogSnapshot.fiscalEnabled`. */
 export const FISCAL_ENABLED_KEY = "fiscal_enabled";
+
+/** `local_state` key holding the last-synced promotion rules and timezone. */
+export const PROMOTIONS_KEY = "promotions";
+export type CachedPromotions = {
+  rules: unknown[];
+  coupons?: unknown[];
+  timeZone: string | null;
+  /** Sales from this seq on may be missing from the pulled use counts — the
+   *  till adds them itself (see `firstUncountedSeq`). */
+  countFromSeq?: number;
+};
 
 /**
  * The four calls the engine makes. Injected rather than constructed so the
@@ -255,12 +276,21 @@ export class SyncEngine {
 
   /** Catalog (with pricing + version) and roster, in that order. */
   async pull(): Promise<void> {
+    // Before the request: anything from here on may not be in its counts.
+    const countFromSeq = this.store.firstUncountedSeq();
     const c = await this.api.getCatalog();
     this.store.saveCatalog(
       JSON.stringify(c.menu), JSON.stringify(c.pricing), JSON.stringify(c.shiftPolicy), c.catalogVersion, c.syncedAt,
     );
     // Strictly `true`: an older server that omits the field turns fiscal UI off.
     this.store.setState(FISCAL_ENABLED_KEY, c.fiscalEnabled === true);
+    const promotions: CachedPromotions = {
+      rules: Array.isArray(c.promotions) ? c.promotions : [],
+      coupons: Array.isArray(c.coupons) ? c.coupons : [],
+      timeZone: typeof c.timeZone === "string" ? c.timeZone : null,
+      countFromSeq,
+    };
+    this.store.setState(PROMOTIONS_KEY, promotions);
     await this.pullRoster();
   }
 

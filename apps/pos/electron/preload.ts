@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  CheckoutPricing,
+  MenuForTill,
+  CouponApplyResult,
   RecordSaleInput,
   SaleReceipt,
   HeldTicket,
@@ -62,7 +63,7 @@ export interface PosBridge {
   branchName(): Promise<string>;
   pair(code: string): Promise<{ branchName: string }>;
   login(slug: string, email: string, password: string, branchId?: string): Promise<PosLoginResult>;
-  getMenu(): Promise<{ json: string; pricing: CheckoutPricing; syncedAt: string } | null>;
+  getMenu(): Promise<MenuForTill | null>;
   getOrders(): Promise<OrderSummary[]>;
   advanceOrder(orderId: string, toStatus: string): Promise<AdvanceOrderResult>;
   listSales(search?: SalesSearch): Promise<SalesRow[]>;
@@ -85,6 +86,8 @@ export interface PosBridge {
   signOutCashier(): Promise<void>;
   authorize(email: string, password: string, permission: string): Promise<{ grant: string; authorizedBy: string }>;
   recordSale(input: RecordSaleInput): Promise<SaleReceipt>;
+  /** Checks a coupon and, online, holds a use of it for this sale (#225). */
+  applyCoupon(code: string): Promise<CouponApplyResult>;
   holdTicket(label: string, draft: unknown): Promise<{ id: string }>;
   listHeldTickets(): Promise<HeldTicket[]>;
   discardTicket(id: string): Promise<void>;
@@ -129,6 +132,7 @@ contextBridge.exposeInMainWorld("pos", {
   authorize: (email: string, password: string, permission: string) =>
     ipcRenderer.invoke("pos:authorize", email, password, permission),
   recordSale: (input: RecordSaleInput) => ipcRenderer.invoke("pos:recordSale", input),
+  applyCoupon: (code: string) => ipcRenderer.invoke("pos:applyCoupon", code),
   holdTicket: (label: string, draft: unknown) => ipcRenderer.invoke("pos:holdTicket", label, draft),
   listHeldTickets: () => ipcRenderer.invoke("pos:listHeldTickets"),
   discardTicket: (id: string) => ipcRenderer.invoke("pos:discardTicket", id),

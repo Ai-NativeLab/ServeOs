@@ -224,6 +224,24 @@ export class Store {
       .all() as EventRow[];
   }
 
+  /** The first seq the server may not have counted yet: the oldest event it
+   *  has not accepted, or — when everything is synced — the next seq to be
+   *  issued. Taken at the start of a catalog pull, it marks which sales the
+   *  pulled promotion counts cannot include (#225 review #1). */
+  firstUncountedSeq(): number {
+    const { minSeq } = this.db.prepare("SELECT MIN(seq) AS minSeq FROM local_events WHERE status <> 'synced'").get() as { minSeq: number | null };
+    if (minSeq !== null) return minSeq;
+    const { maxSeq } = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS maxSeq FROM local_events").get() as { maxSeq: number };
+    return Math.max(maxSeq, this.getState<number>(SEQ_WATERMARK_KEY) ?? 0) + 1;
+  }
+
+  /** Every event of `type` from `seq` on, oldest first, whatever its status. */
+  eventsFromSeq(seq: number, type: string): EventRow[] {
+    return this.db
+      .prepare("SELECT * FROM local_events WHERE seq >= ? AND type = ? ORDER BY seq ASC")
+      .all(seq, type) as EventRow[];
+  }
+
   /** Sticky-halt guard (Task 10): a failed event must stop the queue, since
    *  skipping past it would replay everything after it out of order. */
   hasFailedEvents(): boolean {
