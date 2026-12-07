@@ -195,7 +195,15 @@ the counter owns the balance, so:
 
 - **Cancel / reject** (web, WhatsApp, POS void) returns everything the order spent (`return`) and
   reverses everything it earned (POS earns at the sale), on the transition's transaction.
-- **Refunds** (POS sales; web orders have no refund path today) are pro rata to the order total,
+- **Web orders have no refund path in this base** (review #4, a known gap to record in the PR):
+  `issueRefund`'s ceiling is the till's tenders (`order_payments`) and a web order has none, so it
+  refuses every web refund, balance tenders included. Instead the dashboard order page offers
+  **"Return credit and points to the customer"** (`loyalty:manage`, reason required) for a web or
+  WhatsApp order that is completed (goods returned), cancelled or rejected and still has spent
+  credit/points not given back: `return` entries for the remainder and a `reverse` of the points
+  it earned, linked to the order (`order_id`), audited `loyalty.returned` with the reason; it
+  cannot run twice. Cash the customer paid is refunded outside ServeOS until web refunds exist.
+- **Refunds** (POS sales) are pro rata to the order total,
   computed cumulatively so rounding never drifts: after a refund, the order has returned
   `round(spent × refundedSoFar / total)` of each tender and reversed `round(earned × refundedSoFar /
   total)` points; a refund that leaves nothing refundable returns and reverses the rest. The
@@ -258,6 +266,7 @@ fiscal documents are byte-identical; existing ordering, POS, refund and fiscal t
 
 Points as a price reduction (discount) for
 VAT; earning or spending in the WhatsApp chat (WhatsApp orders do earn on completion); refunds of
-web orders (no refund path exists); expiring store credit; tiers, birthday bonuses, referral points;
+web orders (no refund path exists — balances go back through the order page's return, §7);
+expiring store credit; tiers, birthday bonuses, referral points;
 points on delivery fees; transferring balances between phones; a customer-facing ledger history
 (the account shows balances and next expiry only); purging released claims.

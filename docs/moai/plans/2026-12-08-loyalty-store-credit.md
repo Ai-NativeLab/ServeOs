@@ -15,3 +15,14 @@ push after each item whose tests pass (`git push -u origin feat/251-loyalty-stor
 
 Verification at the end: full `npm run test`, `npm run pos:test`, Playwright for credit at checkout
 if the e2e suite can seed here.
+
+## Review fixes (PR notes)
+
+- **Known gap — web-order refunds.** This base has no refund path for web or WhatsApp orders
+  (`issueRefund` is bounded by till tenders). Spent credit and points go back through the order
+  page's "Return credit and points to the customer" (spec §7); the cash part is refunded outside
+  ServeOS until a web refund path exists.
+- **Append-only triggers** are in a new migration (0064), not an edit of 0063, which is already
+  applied on the test databases. The runtime role owns the tables (spec §3): separate the
+  migration role from the runtime role to make the triggers binding.
+

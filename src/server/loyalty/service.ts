@@ -3,6 +3,8 @@ import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { customers } from "@/server/customers/schema";
+import { orders } from "@/server/ordering/schema";
+import { orderPayments } from "@/server/pos/tender-schema";
 import { tenants } from "@/server/tenancy/schema";
 import { db } from "@/db/client";
 import {
@@ -214,7 +216,7 @@ export async function sweepLoyaltyExpiry(now = new Date()): Promise<{ tenants: n
  * earned, on the transition's transaction. A no-op (no write, no event) for an
  * order that touched no wallet — every order of a tenant without a programme.
  */
-export async function releaseOrderLoyaltyTx(tx: Tx, ctx: LoyaltyCtx, input: { orderId: string; now?: Date }): Promise<void> {
+export async function releaseOrderLoyaltyTx(tx: Tx, ctx: LoyaltyCtx, input: { orderId: string; now?: Date; reason?: string }): Promise<void> {
   const before = await orderLoyaltyTx(tx, input.orderId);
   if (!before.walletId) return;
   const wallet = await lockWalletById(tx, ctx.tenantId, before.walletId);
@@ -238,10 +240,74 @@ export async function releaseOrderLoyaltyTx(tx: Tx, ctx: LoyaltyCtx, input: { or
   ]);
   await recordAuditEvent(auditCtx(ctx), {
     action: "loyalty.returned", entityType: "order", entityId: input.orderId,
-    summary: `Order cancelled: ${minorToMoney(Math.max(0, credit))} credit and ${Math.max(0, points)} points given back, ${Math.max(0, reverse)} earned points reversed`,
-    metadata: { walletId: wallet.id, credit: minorToMoney(Math.max(0, credit)), points: Math.max(0, points), pointsReversed: Math.max(0, reverse) },
+    summary: `${input.reason ? "Order returned" : "Order cancelled"}: ${minorToMoney(Math.max(0, credit))} credit and ${Math.max(0, points)} points given back, ${Math.max(0, reverse)} earned points reversed`
+      + (input.reason ? ` — ${input.reason}` : ""),
+    metadata: {
+      walletId: wallet.id, credit: minorToMoney(Math.max(0, credit)), points: Math.max(0, points), pointsReversed: Math.max(0, reverse),
+      ...(input.reason ? { reason: input.reason } : {}),
+    },
     actorType: ctx.actorType,
   }, tx);
+}
+
+// ---------------------------------------------------------------------------
+// Web orders: return what a cancelled or returned order spent (review #4)
+// ---------------------------------------------------------------------------
+
+export type WebOrderReturn = { credit: number; points: number; pointsValue: number; pointsToReverse: number };
+
+/**
+ * What "return credit/points to the customer" would give back for a web or
+ * WhatsApp order, or null when it does not apply. This base has NO refund
+ * path for web orders (the refund ceiling is the till's tenders, and a web
+ * order has none), so a web order paid partly with a balance would otherwise
+ * keep the customer's credit and points when the goods come back (spec §7).
+ *
+ * Applies to an order that is cancelled or rejected (normally already settled
+ * by the transition — offered only if something is left) or completed (goods
+ * returned), was not rung at a till (no tenders: a till sale refunds through
+ * `issueRefund`), and has something left to give back.
+ */
+async function webOrderReturnTx(tx: Tx, orderId: string, lock: boolean): Promise<WebOrderReturn | null> {
+  const query = tx.select({ id: orders.id, status: orders.status, channel: orders.channel }).from(orders).where(eq(orders.id, orderId)).limit(1);
+  const [order] = lock ? await query.for("update") : await query;
+  if (!order || order.channel === "pos") return null;
+  if (order.status !== "completed" && order.status !== "cancelled" && order.status !== "rejected") return null;
+  const [tender] = await tx.select({ id: orderPayments.id }).from(orderPayments).where(eq(orderPayments.orderId, orderId)).limit(1);
+  if (tender) return null;
+  const o = await orderLoyaltyTx(tx, orderId);
+  if (!o.walletId) return null;
+  const credit = Math.max(0, o.creditSpentMinor - o.creditReturnedMinor);
+  const points = Math.max(0, o.pointsSpent - o.pointsReturned);
+  const value = Math.max(0, o.pointsValueSpentMinor - o.pointsValueReturnedMinor);
+  const reverse = Math.max(0, o.pointsEarned - o.pointsReversed);
+  if (credit === 0 && points === 0) return null;
+  return { credit: fromMinor(credit), points, pointsValue: fromMinor(value), pointsToReverse: reverse };
+}
+
+/** The dashboard order page's preview of the return (review #4). */
+export async function previewWebOrderReturn(tenantId: string, orderId: string): Promise<WebOrderReturn | null> {
+  return withTenant(tenantId, (tx) => webOrderReturnTx(tx, orderId, false));
+}
+
+/**
+ * Gives a cancelled, rejected or returned web order's credit and points back
+ * to the customer's wallet and reverses the points it earned — `return` and
+ * `reverse` ledger entries linked to the order, audited `loyalty.returned`
+ * with the reason. `loyalty:manage`. Lock order: order row, then the tenant
+ * lock and the wallet (spec §4). Refused when nothing is left (no double return).
+ */
+export async function returnWebOrderLoyalty(actor: LoyaltyActor, orderId: string, reason: string, now = new Date()): Promise<WebOrderReturn> {
+  if (!actor.permissions.includes("loyalty:manage")) throw new LoyaltyValidationError("you need the loyalty:manage permission");
+  const why = reason?.trim();
+  if (!why) throw new LoyaltyValidationError("a reason is required");
+  const ctx: LoyaltyCtx = { tenantId: actor.tenantId, actorUserId: actor.actorUserId, actorType: "user", fingerprint: actor.fingerprint ?? emptyFingerprint() };
+  return withTenant(actor.tenantId, async (tx) => {
+    const due = await webOrderReturnTx(tx, orderId, true);
+    if (!due) throw new LoyaltyValidationError("this order has no credit or points left to give back");
+    await releaseOrderLoyaltyTx(tx, ctx, { orderId, now, reason: why });
+    return due;
+  });
 }
 
 // ---------------------------------------------------------------------------
