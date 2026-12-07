@@ -15,6 +15,12 @@ const MAP: Record<OrderStatus, OrderStatusMeta> = {
   completed: { label: "Completed", badgeClass: badge("completed") },
   rejected: { label: "Rejected", badgeClass: badge("danger") },
   cancelled: { label: "Cancelled", badgeClass: badge("danger") },
+  // S6 courier states — moved by the courier, never by a button.
+  awaiting_pickup: { label: "Awaiting courier pickup", badgeClass: badge("ready") },
+  in_delivery: { label: "With courier", badgeClass: badge("delivery") },
+  delivered: { label: "Delivered", badgeClass: badge("completed") },
+  returning: { label: "Returning", badgeClass: badge("danger") },
+  returned: { label: "Returned", badgeClass: badge("danger") },
 };
 
 export type StatusLabelOverrides = { preparing?: string; ready?: string };

@@ -261,6 +261,11 @@ export const en = {
   "status.completed": "Completed",
   "status.rejected": "Rejected",
   "status.cancelled": "Cancelled",
+  "status.awaiting_pickup": "Waiting for the courier",
+  "status.in_delivery": "With the courier",
+  "status.delivered": "Delivered",
+  "status.returning": "Being returned",
+  "status.returned": "Returned",
 
   "paymentMethod.cash": "Cash",
   "paymentMethod.instapay": "InstaPay",

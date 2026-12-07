@@ -3,8 +3,12 @@ import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
 import type { ShippingAddress } from "@/server/shipping/schema";
 
+/** The last five (S6) are courier states: reachable only by a `shipping` order
+ *  that has a courier shipment, and moved only by courier updates (see
+ *  `./state-machine`). Appended, never inserted: `ADD VALUE` order is permanent. */
 export const orderStatusEnum = pgEnum("order_status", [
   "pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed", "rejected", "cancelled",
+  "awaiting_pickup", "in_delivery", "delivered", "returning", "returned",
 ]);
 /** `shipping` (S1): to an address through one of the tenant's shipping zones —
  *  offered when the vertical has the `shipping` capability and a zone exists. */

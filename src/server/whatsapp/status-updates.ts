@@ -9,6 +9,11 @@ const STATUS_COPY: Record<string, (orderNumber: number) => string> = {
   confirmed: (n) => `Order #${n} is confirmed — we're on it! 👨‍🍳`,
   ready: (n) => `Order #${n} is ready for pickup. See you soon!`,
   out_for_delivery: (n) => `Order #${n} is on its way to you. 🛵`,
+  // S6 courier milestones, each sent at most once per shipment by the courier
+  // sync (`src/server/shipping/couriers/progress.ts`).
+  "shipment.shipped": (n) => `Order #${n} has been shipped. 📦`,
+  "shipment.out_for_delivery": (n) => `Order #${n} is out for delivery today. 🚚`,
+  "shipment.delivered": (n) => `Order #${n} has been delivered. Thank you!`,
 };
 
 /**

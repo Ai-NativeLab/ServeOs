@@ -288,6 +288,11 @@ export const ar: ArabicMessages = {
   "status.completed": "مكتمل",
   "status.rejected": "مرفوض",
   "status.cancelled": "ملغي",
+  "status.awaiting_pickup": "في انتظار شركة الشحن",
+  "status.in_delivery": "مع شركة الشحن",
+  "status.delivered": "تم التوصيل",
+  "status.returning": "جارٍ الإرجاع",
+  "status.returned": "تم الإرجاع",
 
   "paymentMethod.cash": "نقداً",
   "paymentMethod.instapay": "إنستاباي",

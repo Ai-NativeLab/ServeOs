@@ -456,6 +456,13 @@
       "when": 1796672802011,
       "tag": "0064_dashing_mimic",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796672935719,
+      "tag": "0065_steep_psynapse",
+      "breakpoints": true
     }
   ]
 }

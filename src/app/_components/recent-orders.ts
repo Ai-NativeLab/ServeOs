@@ -5,7 +5,7 @@ import type { MessageKey } from "@/lib/i18n";
 export type RecentOrder = { token: string; orderNumber: number; placedAt: string; status?: string; fulfillmentType?: string };
 
 const KEY = "serveos.recent-orders";
-const TERMINAL = new Set(["completed", "rejected", "cancelled"]);
+const TERMINAL = new Set(["completed", "rejected", "cancelled", "delivered", "returned"]);
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export function pruneRecentOrders(list: RecentOrder[], now: Date): RecentOrder[] {

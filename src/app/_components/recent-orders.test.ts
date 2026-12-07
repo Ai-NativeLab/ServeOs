@@ -36,3 +36,10 @@ describe("recentOrderStatusKey", () => {
   });
 });
 
+
+describe("recent orders — courier end states (S6)", () => {
+  it("drop delivered and returned orders like completed ones, keep in-flight courier states", () => {
+    const list = [entry({ token: "d", status: "delivered" }), entry({ token: "r", status: "returned" }), entry({ token: "i", status: "in_delivery" })];
+    expect(pruneRecentOrders(list, now).map((o) => o.token)).toEqual(["i"]);
+  });
+});
