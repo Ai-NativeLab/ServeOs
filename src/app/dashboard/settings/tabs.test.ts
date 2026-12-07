@@ -23,3 +23,12 @@ describe("settings tabs — Shipping (S1)", () => {
     expect(hrefs(["owner"])).toEqual(hrefs(["owner"], getCapabilities("restaurant")));
   });
 });
+
+describe("settings tabs — Couriers (S6)", () => {
+  it("shows Couriers to the owner of a vertical that ships, and to nobody else", () => {
+    expect(hrefs(["owner"], getCapabilities("online_store"))).toContain("/dashboard/settings/couriers");
+    expect(hrefs(["manager"], getCapabilities("online_store"))).not.toContain("/dashboard/settings/couriers");
+    expect(hrefs(["staff"], getCapabilities("online_store"))).not.toContain("/dashboard/settings/couriers");
+    expect(hrefs(["owner"], getCapabilities("restaurant"))).not.toContain("/dashboard/settings/couriers");
+  });
+});

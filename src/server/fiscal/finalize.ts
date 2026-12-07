@@ -649,7 +649,7 @@ export async function enqueueAndFinalizeInvoice(
  * SCOPE — orders where money actually moved. `unpaid` and
  * `pending_verification` are excluded (no sale has occurred yet; a receipt
  * would be premature and its 24-hour submission clock would start early), as
- * are `cancelled`/`rejected` orders. What remains is every POS sale
+ * are `cancelled`/`rejected` orders and orders a courier `returned` (S6). What remains is every POS sale
  * (`recordSale`'s own enqueue is the fast path; this is its backstop) plus
  * paid online orders, which are equally a sale and equally reportable — those
  * have no POS device, which is what `eta_tenant_config.onlineDeviceId` exists
@@ -677,7 +677,9 @@ export async function reconcileMissingReceipts(
         // The back-submission floor: the horizon or the activation, whichever
         // is LATER — see RECONCILE_HORIZON_MS and `tenantActivatedAt`.
         gt(orders.placedAt, floor),
-        sql`${orders.status} not in ('cancelled','rejected')`,
+        // `returned` (S6): the courier brought the parcel back — no sale
+        // happened, exactly like a cancellation, so no receipt is adopted.
+        sql`${orders.status} not in ('cancelled','rejected','returned')`,
         sql`${orders.paymentStatus} not in ('unpaid','pending_verification')`,
         // ANY order-carrying document satisfies this, not just an `e_receipt`.
         // ONE SALE, ONE DOCUMENT FAMILY — a B2B sale (round 2, Task 5) enqueues

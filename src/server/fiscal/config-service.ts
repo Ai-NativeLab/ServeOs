@@ -1199,6 +1199,16 @@ export async function requestB2bInvoice(
         error: `Order ${order.orderNumber} is ${order.status} — a cancelled sale has nothing to invoice`,
       };
     }
+    // S6: a parcel the courier brought back is no sale either. A prepaid
+    // returned order is refunded through `issueRefund`, which files the return
+    // document for any receipt it already had; a new invoice is never issued.
+    if (order.status === "returned") {
+      return {
+        ok: false,
+        status: 409,
+        error: `Order ${order.orderNumber} was returned by the courier — a returned sale has nothing to invoice`,
+      };
+    }
 
     // ONLY A PAID SALE IS INVOICED. An unpaid (or `pending_verification`)
     // order has not been sold yet — it may still be voided — and a filed tax

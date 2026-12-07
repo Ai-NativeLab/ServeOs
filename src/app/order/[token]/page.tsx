@@ -17,6 +17,8 @@ import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { orderFiscalView } from "./order-fiscal";
 import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
+import { courierSteps, orderTrackingView, ORDER_PAGE_TERMINAL } from "./order-tracking";
+import { getOrderShipment } from "@/server/shipping/couriers/send";
 
 const STEPS_DELIVERY = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed"];
 const STEPS_PICKUP = ["pending", "confirmed", "preparing", "ready", "completed"];
@@ -74,7 +76,11 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const shipped = order.fulfillmentType === "shipping";
   // A shipped order walks the delivery path; its out_for_delivery reads "Shipped".
-  const steps = order.fulfillmentType === "pickup" ? STEPS_PICKUP : STEPS_DELIVERY;
+  // S6: an order handed to a courier follows the courier's states instead.
+  // The token in the URL is the whole authorisation, as for the order itself.
+  const shipment = shipped ? await getOrderShipment(tenant.id, order.id) : null;
+  const tracking = orderTrackingView({ t }, shipment);
+  const steps = courierSteps(order, shipment) ?? (order.fulfillmentType === "pickup" ? STEPS_PICKUP : STEPS_DELIVERY);
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
@@ -120,13 +126,28 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           slug={slug}
           initialStatus={order.status}
           steps={steps}
-          terminal={["completed", "rejected", "cancelled"]}
+          terminal={ORDER_PAGE_TERMINAL}
           cancellable={order.status === "pending"}
           statusLabels={statusLabels}
           // Scoped to the tenant whose storefront host served this page — a
           // customer cannot ask to listen anywhere else.
           realtime={tenantRealtimeConfig(tenant.id)}
         />
+
+        {tracking && (
+          <section className="card-lift mt-4 rounded-2xl border border-border bg-card p-5 text-sm" data-testid="order-tracking">
+            <div className="flex justify-between gap-3"><span className="text-muted-foreground">{t("order.courier")}</span><span className="text-ink">{tracking.courier}</span></div>
+            <div className="mt-1.5 flex justify-between gap-3">
+              <span className="text-muted-foreground">{t("order.trackingNumber")}</span>
+              <span className="font-mono text-ink" dir="ltr">{tracking.trackingNumber}</span>
+            </div>
+            {tracking.trackingUrl && (
+              <a href={tracking.trackingUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block font-semibold text-primary-ink underline">
+                {t("order.trackParcel")}
+              </a>
+            )}
+          </section>
+        )}
 
         <section className="card-lift mt-6 rounded-2xl border border-border bg-card p-5">
           <div className="eyebrow text-muted-foreground">{t("order.receipt")}</div>

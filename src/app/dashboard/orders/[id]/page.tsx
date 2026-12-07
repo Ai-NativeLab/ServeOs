@@ -5,7 +5,7 @@ import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
 import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
-import { transitionOrderAction, markPaidAction } from "./actions";
+import { transitionOrderAction, markPaidAction, markPaidCourierWillNotCollectAction } from "./actions";
 import { RefundForm } from "./RefundForm";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
 import { can } from "@/server/rbac/authorize";
@@ -23,7 +23,19 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { refundOwedFor } from "@/server/shipping/couriers/returns";
+import { getOrderShipment, SENDABLE_STATUSES } from "@/server/shipping/couriers/send";
+import { listCourierAccounts, COURIER_NAMES } from "@/server/shipping/couriers";
+import { sendToCourierAction, cancelShipmentAction, cancelShipmentLocallyAction } from "./courier-actions";
 
+
+/**
+ * Server Actions on this page include sending to a courier — up to two courier
+ * calls at a 15 s timeout each — so the page declares its own limit rather
+ * than the platform default (S6 review item 5). A send killed mid-way is still
+ * recoverable: its pending booking is resolved by the courier worker.
+ */
+export const maxDuration = 60;
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -45,10 +57,30 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     : nextStatuses(order.status, order.fulfillmentType);
   const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected");
   const danger = actions.filter((to) => to === "cancelled" || to === "rejected");
+  // S6: a prepaid online order the courier returned has no tender rows; its
+  // refundable base is the order total (mirrors `issueRefund`'s ceiling).
+  const returnedPrepaid = sale.tenders.length === 0 && order.status === "returned" && order.paymentStatus === "paid";
+  const paidBase = returnedPrepaid ? Number(order.total) : sale.tenders.reduce((s, t) => s + Number(t.amount), 0);
   const netPaidRemaining = Math.round(
-    (sale.tenders.reduce((s, t) => s + Number(t.amount), 0) -
-      sale.refunds.reduce((s, r) => s + r.payments.reduce((x, p) => x + Number(p.amount), 0), 0)) * 100,
+    (paidBase - sale.refunds.reduce((s, r) => s + r.payments.reduce((x, p) => x + Number(p.amount), 0), 0)) * 100,
   ) / 100;
+  const refundOwed = refundOwedFor(order);
+  // S6 courier card: only for shipped orders.
+  const shipment = order.fulfillmentType === "shipping" ? await getOrderShipment(tenantId, id) : null;
+  const activeShipment = shipment?.state === "active" ? shipment : null;
+  const pendingShipment = shipment?.state === "pending" ? shipment : null;
+  const canSend = order.fulfillmentType === "shipping" && !activeShipment && !pendingShipment
+    && (SENDABLE_STATUSES as readonly string[]).includes(order.status)
+    && (order.paymentStatus === "unpaid" || order.paymentStatus === "paid");
+  const courierAccounts = canSend || activeShipment ? await listCourierAccounts(tenantId) : [];
+  // The shipment's courier account was disconnected: ServeOS cannot reach the
+  // booking any more, so the only way out is a local cancel the merchant
+  // confirms they also make at the courier (review item 1).
+  const courierGone = activeShipment ? !courierAccounts.some((a) => a.courier === activeShipment.courier) : false;
+  // Review item 6: the courier is to collect cash on delivery for this order.
+  const courierCollects = (activeShipment ?? pendingShipment) && Number((activeShipment ?? pendingShipment)!.codAmount) > 0
+    && ["confirmed", "preparing", "ready", "awaiting_pickup", "in_delivery"].includes(order.status)
+    ? Number((activeShipment ?? pendingShipment)!.codAmount).toFixed(2) : null;
   const priorLineQtys = sale.refunds.flatMap((r) =>
     r.lines.map((l) => ({ orderItemId: l.orderItemId, quantity: l.quantity })),
   );
@@ -168,10 +200,21 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             Resolve the payment in the <Link href="/dashboard/payments" className="underline">payments queue</Link> before handing over.
           </span>
         )}
-        {order.paymentStatus === "unpaid" && (
+        {order.paymentStatus === "unpaid" && !courierCollects && (
           <ToastForm action={markPaidAction.bind(null, id)} successMessage="Order marked paid">
             <SubmitButton variant="outline">Mark paid</SubmitButton>
           </ToastForm>
+        )}
+        {order.paymentStatus === "unpaid" && courierCollects && (
+          <ConfirmActionButton
+            action={markPaidCourierWillNotCollectAction.bind(null, id)}
+            label="Mark paid"
+            variant="outline"
+            title="The courier is set to collect this cash"
+            description={`The courier will collect ${courierCollects} at the door. Mark this order paid only after removing or changing the cash on delivery with the courier — otherwise the customer pays twice.`}
+            confirmLabel="The courier will not collect it — mark paid"
+            successMessage="Order marked paid"
+          />
         )}
         {danger.map((to) => (
           <ConfirmActionButton
@@ -184,6 +227,87 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           />
         ))}
       </div>
+
+      {(activeShipment || pendingShipment || canSend) && (
+        <Card className="p-5 mb-4" data-testid="courier-card">
+          <h2 className="eyebrow text-primary mb-3">Courier</h2>
+          {activeShipment ? (
+            <div className="text-sm space-y-1.5">
+              <div>
+                {COURIER_NAMES[activeShipment.courier]} · tracking <span className="font-mono" data-testid="tracking-number">{activeShipment.trackingNumber}</span>
+                {activeShipment.trackingUrl && (
+                  <> · <a href={activeShipment.trackingUrl} target="_blank" rel="noopener noreferrer" className="underline">track</a></>
+                )}
+              </div>
+              <div className="text-muted-foreground">
+                Courier status: <span className="font-mono">{activeShipment.courierStatusText ?? activeShipment.courierStatus ?? "—"}</span>
+                {activeShipment.milestone === null && activeShipment.courierStatus && " (shown as the courier reported it)"}
+                {activeShipment.courierStatusAt && ` · ${activeShipment.courierStatusAt.toLocaleString()}`}
+              </div>
+              <div>Cash on delivery: <span className="font-mono">{Number(activeShipment.codAmount).toFixed(2)}</span>
+                {activeShipment.codCollected === true && " · collected by the courier"}
+                {activeShipment.codCollected === false && " · not collected"}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <a href={`/dashboard/orders/${id}/label`} target="_blank" rel="noopener" className="inline-flex h-8 items-center rounded-md border border-input px-3 text-sm font-medium hover:bg-muted">Print label</a>
+                {order.status === "awaiting_pickup" && courierGone && (
+                  <ConfirmActionButton
+                    action={cancelShipmentLocallyAction.bind(null, id)}
+                    label="Cancel here only"
+                    size="sm"
+                    variant="ghost"
+                    title={`${COURIER_NAMES[activeShipment.courier]} is disconnected`}
+                    description={`ServeOS can no longer reach this booking. Cancelling here closes the shipment and cancels the order (its stock comes back), but you must ALSO cancel shipment ${activeShipment.trackingNumber} in ${COURIER_NAMES[activeShipment.courier]}'s own dashboard, or the courier may still collect the parcel.`}
+                    confirmLabel="I will cancel it at the courier too"
+                    successMessage="Shipment closed and order cancelled"
+                  />
+                )}
+                {order.status === "awaiting_pickup" && !courierGone && (
+                  <ConfirmActionButton
+                    action={cancelShipmentAction.bind(null, id)}
+                    label="Cancel shipment and order"
+                    size="sm"
+                    variant="ghost"
+                    title="Cancel the courier shipment and the order?"
+                    description="The courier booking is cancelled first, then the order; its stock comes back."
+                    successMessage="Shipment and order cancelled"
+                  />
+                )}
+              </div>
+            </div>
+          ) : pendingShipment ? (
+            <p className="text-sm text-muted-foreground" data-testid="courier-pending">
+              A booking with {COURIER_NAMES[pendingShipment.courier]} is waiting for the courier&apos;s confirmation. If it is not confirmed, ServeOS cancels any booking the courier made within the hour; you can then send this order again.
+            </p>
+          ) : courierAccounts.length === 0 ? (
+            <p className="text-sm text-muted-foreground">Connect a courier in <Link href="/dashboard/settings/couriers" className="underline">Settings → Couriers</Link> to send this order.</p>
+          ) : (
+            <ToastForm action={sendToCourierAction.bind(null, id)} successMessage="Sent to the courier" className="flex flex-wrap items-center gap-2">
+              <select name="courier" aria-label="Courier" className="h-9 rounded-md border border-input bg-background px-2 text-sm" defaultValue={courierAccounts[0].courier}>
+                {courierAccounts.map((a) => <option key={a.courier} value={a.courier}>{a.name}</option>)}
+              </select>
+              <SubmitButton>Send to courier</SubmitButton>
+              <span className="text-xs text-muted-foreground">
+                Cash on delivery: {order.paymentStatus === "paid" ? "0.00 (paid in advance)" : Number(order.total).toFixed(2)}
+              </span>
+            </ToastForm>
+          )}
+        </Card>
+      )}
+
+      {order.status === "returned" && (
+        <Card className="p-5 mb-4 border-status-danger-fg/30" data-testid="returned-notice">
+          <h2 className="eyebrow text-status-danger-fg mb-2">Returned by the courier</h2>
+          <p className="text-sm">
+            The stock is back in inventory.{" "}
+            {refundOwed
+              ? <>This order was paid in advance: <strong>refund owed {refundOwed}</strong>. Send the money back to the customer, then record it below (leave Restock unticked — the stock already came back).</>
+              : order.paymentStatus === "unpaid"
+              ? "No cash was collected, and the order is excluded from revenue."
+              : `Payment: ${order.paymentStatus}.`}
+          </p>
+        </Card>
+      )}
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">
         {sale.tenders.length > 0 && (

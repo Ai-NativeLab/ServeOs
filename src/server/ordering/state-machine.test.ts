@@ -38,3 +38,47 @@ describe("shipping orders (S1)", () => {
     }
   });
 });
+
+describe("courier states (S6) — only a shipped order with a shipment reaches them", () => {
+  const ship = { hasShipment: true };
+
+  it("sending to the courier: confirmed, preparing or ready → awaiting_pickup", () => {
+    for (const s of ["confirmed", "preparing", "ready"] as const) {
+      expect(canTransition(s, "awaiting_pickup", "shipping", ship), s).toBe(true);
+      expect(canTransition(s, "awaiting_pickup", "shipping"), `${s} without shipment`).toBe(false);
+    }
+    expect(canTransition("pending", "awaiting_pickup", "shipping", ship)).toBe(false);
+  });
+
+  it("the courier path: awaiting_pickup → in_delivery → delivered, or returning → returned", () => {
+    expect(nextStatuses("awaiting_pickup", "shipping", ship).sort()).toEqual(["cancelled", "delivered", "in_delivery", "returning"]);
+    expect(nextStatuses("in_delivery", "shipping", ship).sort()).toEqual(["delivered", "returning"]);
+    expect(nextStatuses("returning", "shipping", ship)).toEqual(["returned"]);
+    expect(nextStatuses("delivered", "shipping", ship)).toEqual([]);
+    expect(nextStatuses("returned", "shipping", ship)).toEqual([]);
+  });
+
+  it("an order sent to a courier can no longer be shipped by hand", () => {
+    expect(nextStatuses("ready", "shipping", ship)).not.toContain("out_for_delivery");
+    expect(canTransition("in_delivery", "cancelled", "shipping", ship)).toBe(false);
+  });
+
+  it("pickup, delivery and restaurant orders never reach a courier state, shipment or not", () => {
+    const courierStates = ["awaiting_pickup", "in_delivery", "delivered", "returning", "returned"] as const;
+    const all = ["pending", "confirmed", "preparing", "ready", "out_for_delivery", "completed", "rejected", "cancelled", ...courierStates] as const;
+    for (const f of ["pickup", "delivery"] as const) {
+      for (const from of all) {
+        for (const to of courierStates) {
+          expect(canTransition(from, to, f, ship), `${f} ${from}→${to}`).toBe(false);
+        }
+        expect(nextStatuses(from, f, ship), `${f} ${from}`).toEqual(nextStatuses(from, f));
+      }
+    }
+  });
+
+  it("without a shipment, courier states are dead ends for every fulfilment", () => {
+    for (const s of ["awaiting_pickup", "in_delivery", "delivered", "returning", "returned"] as const) {
+      expect(nextStatuses(s, "shipping")).toEqual([]);
+    }
+  });
+});

@@ -1759,6 +1759,14 @@ describe("requestB2bInvoice — the fiscal and payment gates (enforced in the se
     expect(await invoiceRows(nonEg.tenantId)).toEqual([]);
   });
 
+  it("409s an order the courier returned, exactly like a cancelled one (S6 review item 3)", async () => {
+    const s = await seedInvoiceableSale();
+    await withTenant(s.tenantId, (tx) => tx.update(orders).set({ status: "returned" }).where(eq(orders.id, s.receipt.orderId)));
+    expect(await requestB2bInvoice(s.tenantId, s.receipt.orderId, B2B_BUYER()))
+      .toMatchObject({ ok: false, status: 409, error: expect.stringMatching(/returned/) });
+    expect(await invoiceRows(s.tenantId)).toEqual([]);
+  });
+
   it("409s an unpaid or pending_verification order — only a paid sale is invoiced", async () => {
     const s = await seedInvoiceableSale();
     for (const paymentStatus of ["unpaid", "pending_verification"] as const) {

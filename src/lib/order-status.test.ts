@@ -47,3 +47,15 @@ describe("a shipped order that has left the store (S1)", () => {
   });
 });
 
+
+describe("courier states (S6)", () => {
+  it("have dashboard labels and shopper keys in both dictionaries", () => {
+    expect(orderStatusMeta("awaiting_pickup").label).toBe("Awaiting courier pickup");
+    expect(orderStatusMeta("in_delivery").label).toBe("With courier");
+    expect(orderStatusMeta("delivered").badgeClass).toContain("status-completed");
+    expect(orderStatusMeta("returned").badgeClass).toContain("status-danger");
+    for (const s of ["awaiting_pickup", "in_delivery", "delivered", "returning", "returned"]) {
+      expect(shopperStatusKey(s, "shipping")).toBe(`status.${s}`);
+    }
+  });
+});

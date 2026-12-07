@@ -37,3 +37,15 @@ describe("orders queue — next action", () => {
     expect(queueNextAction("completed", "pickup")).toBeUndefined();
   });
 });
+
+describe("orders queue — courier states (S6)", () => {
+  it("names them and offers no move: the courier advances them", () => {
+    expect(queueStatusLabel("awaiting_pickup", "shipping")).toBe("Awaiting courier");
+    expect(queueStatusLabel("in_delivery", "shipping")).toBe("With courier");
+    expect(queueStatusLabel("delivered", "shipping")).toBe("Delivered");
+    expect(queueStatusLabel("returned", "shipping")).toBe("Returned");
+    for (const s of ["awaiting_pickup", "in_delivery", "delivered", "returning", "returned"]) {
+      expect(queueNextAction(s, "shipping"), s).toBeUndefined();
+    }
+  });
+});

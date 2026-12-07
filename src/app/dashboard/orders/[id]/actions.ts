@@ -29,3 +29,19 @@ export async function markPaidAction(orderId: string) {
     return domainErrorValue(e);
   }
 }
+
+/**
+ * S6 review item 6: mark paid an order a courier is set to collect cash for,
+ * after the merchant confirmed (in the dialog) the courier will not collect
+ * it. A separate action — never a flag read from the form — so a plain
+ * "Mark paid" can never carry the confirmation by accident.
+ */
+export async function markPaidCourierWillNotCollectAction(orderId: string) {
+  try {
+    const { tenantId, user } = await requireOrdersPermission();
+    await markPaid(tenantId, orderId, user.id, { fingerprint: headersFingerprint(await headers()) }, { courierWillNotCollect: true });
+    revalidatePath(`/dashboard/orders/${orderId}`);
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+}

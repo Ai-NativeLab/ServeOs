@@ -11,6 +11,9 @@ const STATUS_LABEL: Record<string, string> = {
   pending: "Pending", confirmed: "Confirmed", preparing: "Preparing",
   ready: "Ready", out_for_delivery: "Out for delivery", completed: "Completed",
   rejected: "Rejected", cancelled: "Cancelled",
+  // S6 courier states: shown, never advanced from the till (the courier moves them).
+  awaiting_pickup: "Awaiting courier", in_delivery: "With courier", delivered: "Delivered",
+  returning: "Returning", returned: "Returned",
 };
 
 // Next status offered per current status (POS-manageable flow).
