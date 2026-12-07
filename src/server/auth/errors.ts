@@ -61,7 +61,7 @@ export function adminAuthRedirectPath(e: unknown): string | null {
 export class StaffRoleError extends DomainError {
   readonly code = "staff_role";
   constructor(
-    readonly reason: "unknown_role" | "role_exceeds_granter" | "owner_role_fixed" | "own_role",
+    readonly reason: "unknown_role" | "role_exceeds_granter" | "owner_only_role" | "owner_role_fixed" | "own_role",
     /** The display name of the role concerned, where there is one. */
     readonly roleName?: string,
   ) {
@@ -77,6 +77,10 @@ export class StaffRoleError extends DomainError {
         return ar
           ? `لا يمكنك منح دور ${this.roleName ?? ""}: يتضمن صلاحيات لا تملكها. اطلب ذلك من مالك الحساب.`
           : `You can't assign the ${this.roleName ?? "requested"} role: it carries permissions you don't hold yourself. Ask the account owner.`;
+      case "owner_only_role":
+        return ar
+          ? `مالك الحساب وحده يمكنه تعيين دور ${this.roleName ?? ""}.`
+          : `Only the account owner can assign the ${this.roleName ?? "requested"} role.`;
       case "owner_role_fixed":
         return ar ? "لا يمكن تغيير دور المالك." : "The owner's role can't be changed.";
       case "own_role":

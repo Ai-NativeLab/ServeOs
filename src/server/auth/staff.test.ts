@@ -191,6 +191,20 @@ describe("who may hand out which role", () => {
       .rejects.toMatchObject({ reason: "role_exceeds_granter" });
   });
 
+  it("appointing a pharmacist is the owner's alone, even for someone who holds every permission the role carries", async () => {
+    const { tenantId, manager, staff } = await pharmacyTeam("grant-owner-only");
+    // A manager who is also a pharmacist holds rx:review and staff:invite, but is not the owner.
+    const asManagerPharmacist: StaffActor = { userId: manager.id, roleKeys: ["manager", "pharmacist"] };
+
+    await expect(createStaff(tenantId, { name: "Y", email: "y@x.com", password: "pass1234", roleKey: "pharmacist" }, undefined, asManagerPharmacist))
+      .rejects.toMatchObject({ code: "staff_role", reason: "owner_only_role" });
+    await expect(setStaffRole(tenantId, staff.id, "pharmacist", undefined, asManagerPharmacist))
+      .rejects.toMatchObject({ code: "staff_role", reason: "owner_only_role" });
+
+    expect(await roleOf(tenantId, staff.id)).toBe("staff");
+    expect(grantableStaffRoles("pharmacy", ["manager", "pharmacist"])).toEqual(["manager", "staff"]);
+  });
+
   it("offers each person only the roles they may grant", () => {
     expect(grantableStaffRoles("pharmacy", ["owner"])).toEqual(["manager", "staff", "pharmacist"]);
     expect(grantableStaffRoles("pharmacy", ["manager"])).toEqual(["manager", "staff"]);

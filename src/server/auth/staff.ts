@@ -51,9 +51,22 @@ export function assignableStaffRoles(vertical: VerticalId): StaffRoleKey[] {
   return getCapabilities(vertical).pharmacistReview ? ["manager", "staff", "pharmacist"] : ["manager", "staff"];
 }
 
+/**
+ * Roles only the owner hands out. A pharmacist's sign-off is a licensed,
+ * compliance-recorded act, so who holds it is the owner's decision — even for
+ * someone who happens to hold every permission the role carries (a manager who
+ * is also a pharmacist would otherwise pass the rule below).
+ */
+const OWNER_ONLY_ROLES: ReadonlySet<StaffRoleKey> = new Set(["pharmacist"]);
+
 /** True when every permission the role carries is one the granter already holds. */
-function mayGrant(granterRoleKeys: RoleKey[], role: StaffRoleKey): boolean {
+function holdsEverything(granterRoleKeys: RoleKey[], role: StaffRoleKey): boolean {
   return ROLE_PERMISSIONS[role].every((permission) => can(granterRoleKeys, permission));
+}
+
+function mayGrant(granterRoleKeys: RoleKey[], role: StaffRoleKey): boolean {
+  if (OWNER_ONLY_ROLES.has(role) && !granterRoleKeys.includes("owner")) return false;
+  return holdsEverything(granterRoleKeys, role);
 }
 
 /**
@@ -61,14 +74,13 @@ function mayGrant(granterRoleKeys: RoleKey[], role: StaffRoleKey): boolean {
  *
  * Without this, `staff:invite` is every permission in disguise: a manager, who
  * does not hold `rx:review`, could create a pharmacist with a password of their
- * own choosing and sign in as one. So appointing a pharmacist is the owner's to
- * do — not by a special case, but because only the owner holds what the role
- * carries.
+ * own choosing and sign in as one. The pharmacist role is additionally the
+ * owner's alone (OWNER_ONLY_ROLES), whatever else the granter holds.
  */
 function assertMayGrant(actor: StaffActor | undefined, role: StaffRoleKey): void {
-  if (actor && !mayGrant(actor.roleKeys, role)) {
-    throw new StaffRoleError("role_exceeds_granter", STAFF_ROLE_LABELS[role]);
-  }
+  if (!actor) return;
+  if (!holdsEverything(actor.roleKeys, role)) throw new StaffRoleError("role_exceeds_granter", STAFF_ROLE_LABELS[role]);
+  if (!mayGrant(actor.roleKeys, role)) throw new StaffRoleError("owner_only_role", STAFF_ROLE_LABELS[role]);
 }
 
 /** The roles this person may hand out in this vertical: what the staff screen offers them. */
