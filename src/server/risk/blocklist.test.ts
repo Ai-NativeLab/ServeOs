@@ -89,3 +89,24 @@ describe("placeOrder with a blocked number", () => {
     await expect(placeOrder(t.id, order({ customerPhone: "01112345678" }))).resolves.toMatchObject({ orderNumber: 1 });
   });
 });
+
+describe("the blocklist reveals nothing to a junk order (review fix)", () => {
+  it("a junk cart gets the same validation error whether or not the number is blocked", async () => {
+    const { t, audit, order } = await seedProtectionStore("bl-junk");
+    await blockPhone(t.id, { phone: "01012345678" }, audit);
+    const junk = { lines: [{ productId: "00000000-0000-4000-8000-0000000000ff", quantity: 1, selectedOptionIds: [] }] };
+    const blocked = await placeOrder(t.id, order({ ...junk })).catch((e) => e);
+    const open = await placeOrder(t.id, order({ ...junk, customerPhone: "01112345678" })).catch((e) => e);
+    expect(blocked.constructor).toBe(open.constructor);
+    expect(blocked.code).toBe(open.code);
+    expect(blocked.message).toBe(open.message);
+    expect(blocked).not.toBeInstanceOf(OrderNotAcceptedError);
+    // An unknown branch and an empty cart too.
+    for (const over of [{ branchId: "00000000-0000-4000-8000-0000000000fe" }, { lines: [] }]) {
+      const a = await placeOrder(t.id, order(over)).catch((e) => e);
+      const b = await placeOrder(t.id, order({ ...over, customerPhone: "01112345678" })).catch((e) => e);
+      expect(a).not.toBeInstanceOf(OrderNotAcceptedError);
+      expect(a.code).toBe(b.code);
+    }
+  });
+});

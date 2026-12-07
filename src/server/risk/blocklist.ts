@@ -1,11 +1,11 @@
 import { and, desc, eq } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { isValidCustomerPhone, normalizePhone, phoneKey } from "@/lib/phone";
 import { getTenantById } from "@/server/tenancy";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { blockedPhones, type BlockedPhone } from "./schema";
-import { OrderProtectionConfigError } from "./errors";
+import { OrderNotAcceptedError, OrderProtectionConfigError } from "./errors";
 
 /**
  * The store's phone blocklist (G6, #236, spec §3). Keyed by `phoneKey`, so a
@@ -75,6 +75,20 @@ export async function findBlockedPhone(tenantId: string, phone: string): Promise
   const [row] = await withTenant(tenantId, (tx) =>
     tx.select().from(blockedPhones).where(and(eq(blockedPhones.tenantId, tenantId), eq(blockedPhones.phoneKey, key))).limit(1));
   return row ?? null;
+}
+
+/**
+ * Refuses a shopper's order from a blocked number (spec §3), on the order's
+ * own transaction. `placeOrder` calls it only AFTER the cart, prices, stock,
+ * area and minimum are validated (review fix): a junk order gets the same
+ * validation error whether or not its number is blocked, so the refusal never
+ * tells a stranger which numbers a store blocks.
+ */
+export async function assertPhoneNotBlocked(tx: Tx, phone: string): Promise<void> {
+  const key = phoneKey(phone);
+  if (!key) return;
+  const [row] = await tx.select({ id: blockedPhones.id }).from(blockedPhones).where(eq(blockedPhones.phoneKey, key)).limit(1);
+  if (row) throw new OrderNotAcceptedError("blocked_phone");
 }
 
 export async function isPhoneBlocked(tenantId: string, phone: string): Promise<boolean> {

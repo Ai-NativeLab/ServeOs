@@ -39,6 +39,7 @@ import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
 import { assertShopperMayOrder, assertUnderDailyLimit, isProtectedShopperOrder, type StorefrontContext } from "@/server/risk/enforce";
+import { assertPhoneNotBlocked } from "@/server/risk/blocklist";
 import { getOrderProtection } from "@/server/risk/settings";
 
 export type PlaceOrderLine = {
@@ -311,7 +312,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
 
   // Order protection (G6, #236): the store's own rules for a shopper's order
   // on the storefront or WhatsApp — never a POS sale, a replay, or an order
-  // the merchant's staff placed. Checked before any stock or totals work.
+  // the merchant's staff placed. The bot check runs here, first; the
+  // blocklist and the daily limit run on the transaction below, after the
+  // order is validated (review fix).
   const protection = isProtectedShopperOrder(input) ? await getOrderProtection(tenantId) : null;
   if (protection) {
     await assertShopperMayOrder(tenantId, {
@@ -650,6 +653,10 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     if (!input.replay && input.expectedTotal !== undefined && Math.abs(input.expectedTotal - totals.total) > 0.001) {
       throw new TotalMismatchError(input.expectedTotal, totals.total);
     }
+
+    // G6 (#236): the blocklist, only now that the cart, prices, stock, area
+    // and minimum have passed — so it never answers a junk order (review fix).
+    if (protection) await assertPhoneNotBlocked(tx, input.customerPhone);
 
     // 5. Order number (per-tenant max+1). Acquire the per-tenant advisory lock
     // only now — after all validation I/O — so concurrent checkouts serialize

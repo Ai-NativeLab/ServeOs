@@ -5,7 +5,6 @@ import { localDateKey } from "@/server/branches/slots";
 import { orders } from "@/server/ordering/schema";
 import type { Locale } from "@/lib/i18n";
 import { canIssueCheckoutTokens } from "@/server/missed-orders/checkout-token";
-import { findBlockedPhone } from "./blocklist";
 import { requirePhoneConfirmation } from "./phone-confirmation";
 import type { OrderProtection } from "./settings";
 import { OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
@@ -48,11 +47,11 @@ export function isProtectedShopperOrder(input: {
 }
 
 /**
- * The checks that run before `placeOrder` opens its transaction, cheapest and
- * most decisive first: the bot check (storefront only; before the blocklist,
- * so an automated client never learns whether a number is blocked), the
- * blocklist (neutral `OrderNotAcceptedError`), then — storefront only — the
- * phone code.
+ * The checks that run before `placeOrder` opens its transaction: the bot
+ * check (storefront only), then — storefront only — the phone code. The
+ * blocklist and the daily limit are NOT here (review fix): they run inside
+ * the order's transaction after the cart is validated, so a junk order is
+ * answered by validation whatever the number.
  */
 export async function assertShopperMayOrder(tenantId: string, input: {
   phone: string;
@@ -64,7 +63,6 @@ export async function assertShopperMayOrder(tenantId: string, input: {
   if (input.protection.botCheck && input.storefront && looksAutomated(input.storefront, input.protection.minSecondsOnPage, input.now)) {
     throw new OrderNotAcceptedError("bot_suspected");
   }
-  if (await findBlockedPhone(tenantId, input.phone)) throw new OrderNotAcceptedError("blocked_phone");
   if (input.protection.phoneConfirmation && input.storefront) {
     await requirePhoneConfirmation(tenantId, { phone: input.phone, storefront: input.storefront, locale: input.locale, now: input.now });
   }
