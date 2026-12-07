@@ -6,6 +6,9 @@ import {
 } from "@/server/ordering/search";
 import { listBranches } from "@/server/branches/service";
 import { listAssignableStaff } from "@/server/ordering/assignment";
+import { EXPORT_ROW_CAP } from "@/server/ordering/export";
+import { can } from "@/server/rbac/authorize";
+import { Download } from "lucide-react";
 import { tenantRealtimeConfig } from "@/server/realtime/token";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { cn } from "@/lib/utils";
@@ -33,7 +36,7 @@ export default async function OrdersPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { tenantId, tenant } = await requireOrdersPermission();
+  const { tenantId, tenant, roleKeys } = await requireOrdersPermission();
   const sp = await searchParams;
   const filters = parseOrderSearchParams(sp);
   const rawCursor = Array.isArray(sp.cursor) ? sp.cursor[0] : sp.cursor;
@@ -86,6 +89,23 @@ export default async function OrdersPage({
         </nav>
 
         <OrderFilters filters={filters} branches={branches.map((b) => ({ id: b.id, name: b.name }))} staff={staff} />
+
+        {/* Offered only to roles that may export; the route checks again. A
+            plain link, not a fetch: the browser streams the download itself. */}
+        {can(roleKeys, "orders:export") && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <a
+              href={`/api/dashboard/orders/export${currentQs ? `?${currentQs}` : ""}`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 font-medium text-ink hover:bg-muted"
+            >
+              <Download className="size-4" strokeWidth={1.5} /> Export {filtered ? "these orders" : "all orders"} (CSV)
+            </a>
+            <span className="text-xs text-muted-foreground">
+              Up to {EXPORT_ROW_CAP.toLocaleString("en")} orders per file — a longer result is cut there and says so in its
+              file name and last row. Every export is recorded in the audit log.
+            </span>
+          </div>
+        )}
 
         <OrdersTable
           rows={page.rows}

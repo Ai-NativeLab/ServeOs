@@ -1,6 +1,7 @@
 import { and, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { users } from "@/server/auth/schema";
+import { branches } from "@/server/branches/schema";
 import { normalizePhone } from "@/lib/phone";
 import {
   orders, orderStatusEnum, orderChannelEnum, paymentStatusEnum, paymentMethodEnum, fulfillmentTypeEnum,
@@ -151,9 +152,24 @@ export type OrderSearchOptions = {
   timezone: string;
 };
 
-export async function searchOrders(
+/** A full order row plus what the list and the export both need beside it. */
+export type OrderRecord = {
+  order: Order;
+  assigneeName: string | null;
+  branchName: string | null;
+  noteCount: number;
+  /** `YYYY-MM-DD HH:MM` in the tenant's timezone. */
+  placedAtLocal: string;
+};
+
+/**
+ * One keyset page of full order rows. The list (`searchOrders`) and the CSV
+ * export both read through this, so "the filtered list" and "the export of the
+ * filtered list" cannot disagree about which orders match.
+ */
+export async function searchOrderRecords(
   tenantId: string, filters: OrderSearchFilters, opts: OrderSearchOptions,
-): Promise<OrderSearchPage> {
+): Promise<{ records: OrderRecord[]; nextCursor: string | null }> {
   const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? ORDER_PAGE_SIZE)), MAX_PAGE_SIZE);
   const conds = conditions(filters, opts.timezone);
   // A cursor that does not decode is ignored (first page), not an error: it is
@@ -165,18 +181,17 @@ export async function searchOrders(
 
   const rows = await withTenant(tenantId, (tx) =>
     tx.select({
-      id: orders.id, orderNumber: orders.orderNumber, customerName: orders.customerName,
-      customerPhone: orders.customerPhone, fulfillmentType: orders.fulfillmentType, channel: orders.channel,
-      total: orders.total, status: orders.status, paymentStatus: orders.paymentStatus,
-      paymentMethod: orders.paymentMethod, branchId: orders.branchId, assignedUserId: orders.assignedUserId,
-      placedAt: orders.placedAt, scheduledFor: orders.scheduledFor,
+      order: orders,
       placedAtMicros: sql<string>`to_char(${orders.placedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')`,
+      placedAtLocal: sql<string>`to_char(${orders.placedAt} AT TIME ZONE ${opts.timezone}, 'YYYY-MM-DD HH24:MI')`,
       assigneeName: users.name,
+      branchName: branches.name,
       // Correlated count on `order_notes_order`; evaluated for the page's rows only.
       noteCount: sql<number>`(SELECT COUNT(*) FROM order_notes n WHERE n.order_id = ${orders.id})`.mapWith(Number),
     })
       .from(orders)
       .leftJoin(users, eq(users.id, orders.assignedUserId))
+      .leftJoin(branches, eq(branches.id, orders.branchId))
       .where(conds.length > 0 ? and(...conds) : undefined)
       .orderBy(desc(orders.placedAt), desc(orders.id))
       // One extra row answers "is there an older page?" without a COUNT.
@@ -186,13 +201,43 @@ export async function searchOrders(
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return {
-    rows: page.map(({ placedAtMicros: _micros, placedAt, scheduledFor, ...r }) => ({
-      ...r,
-      placedAt: placedAt.toISOString(),
-      scheduledFor: scheduledFor ? scheduledFor.toISOString() : null,
-    })),
-    nextCursor: rows.length > limit && last ? encodeCursor(last.placedAtMicros, last.id) : null,
+    records: page.map(({ placedAtMicros: _micros, ...r }) => r),
+    nextCursor: rows.length > limit && last ? encodeCursor(last.placedAtMicros, last.order.id) : null,
   };
+}
+
+export async function searchOrders(
+  tenantId: string, filters: OrderSearchFilters, opts: OrderSearchOptions,
+): Promise<OrderSearchPage> {
+  const { records, nextCursor } = await searchOrderRecords(tenantId, filters, opts);
+  return {
+    rows: records.map(({ order: o, assigneeName, noteCount }) => ({
+      id: o.id, orderNumber: o.orderNumber, customerName: o.customerName, customerPhone: o.customerPhone,
+      fulfillmentType: o.fulfillmentType, channel: o.channel, total: o.total, status: o.status,
+      paymentStatus: o.paymentStatus, paymentMethod: o.paymentMethod, branchId: o.branchId,
+      assignedUserId: o.assignedUserId,
+      placedAt: o.placedAt.toISOString(),
+      scheduledFor: o.scheduledFor ? o.scheduledFor.toISOString() : null,
+      assigneeName, noteCount,
+    })),
+    nextCursor,
+  };
+}
+
+/**
+ * Whether MORE THAN `max` orders match — answered by counting at most
+ * `max + 1` rows, never the whole match set. The export uses it to know,
+ * before the first byte is sent, whether it is about to hit its row cap.
+ */
+export async function matchesMoreThan(
+  tenantId: string, filters: OrderSearchFilters, opts: { timezone: string; max: number },
+): Promise<boolean> {
+  const conds = conditions(filters, opts.timezone);
+  const rows = await withTenant(tenantId, (tx) =>
+    tx.select({ id: orders.id }).from(orders)
+      .where(conds.length > 0 ? and(...conds) : undefined)
+      .limit(opts.max + 1));
+  return rows.length > opts.max;
 }
 
 type RawParams = Record<string, string | string[] | undefined>;
