@@ -1,5 +1,5 @@
 export { COURIER_CODES, MILESTONES, isCourierCode, type CourierCode, type Milestone, type CourierProvider, type CourierTransport } from "./types";
-export { courierAccounts, courierWebhookEndpoints, courierCodeEnum, type CourierAccount } from "./schema";
+export { courierAccounts, courierWebhookEndpoints, courierCodeEnum, shipments, shipmentEvents, type CourierAccount, type Shipment, type ShipmentEvent } from "./schema";
 export {
   listCourierAccounts, connectCourier, testCourierAccount, disconnectCourier, getCourierAccount,
   resolveWebhookEndpoint, accountForEndpoint, providerForAccount, webhookUrlFor, appBaseUrl,

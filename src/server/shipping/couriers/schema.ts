@@ -1,6 +1,8 @@
-import { pgTable, pgEnum, uuid, text, timestamp, boolean, jsonb, uniqueIndex } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { pgTable, pgEnum, uuid, text, timestamp, boolean, jsonb, numeric, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { orders } from "@/server/ordering/schema";
 import { tenants } from "@/server/tenancy/schema";
-import { COURIER_CODES } from "./types";
+import { COURIER_CODES, type Milestone } from "./types";
 import type { CourierAccountSettings } from "./registry";
 
 export const courierCodeEnum = pgEnum("courier_code", COURIER_CODES);
@@ -51,4 +53,77 @@ export const courierWebhookEndpoints = pgTable("courier_webhook_endpoints", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * An order handed to a courier (S6, D3). FORCE RLS. At most one ACTIVE
+ * shipment per order; a cancelled one stays as history.
+ *
+ * `courier_status` / `courier_status_text` are the courier's own code and
+ * words, verbatim — what the dashboard shows when `milestone` is null (a status
+ * the provider's documented mapping does not cover is never guessed).
+ * `courier_status_at` is the time of the newest event applied: an older event
+ * is stored in `shipment_events` but changes nothing here.
+ */
+export const shipments = pgTable("shipments", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
+  courierAccountId: uuid("courier_account_id").references(() => courierAccounts.id, { onDelete: "set null" }),
+  courier: courierCodeEnum("courier").notNull(),
+  courierShipmentId: text("courier_shipment_id").notNull(),
+  trackingNumber: text("tracking_number").notNull(),
+  trackingUrl: text("tracking_url"),
+  /** Cash the courier collects on delivery: the order's server total when unpaid, "0.00" when prepaid. */
+  codAmount: numeric("cod_amount").notNull(),
+  /** Null until the parcel is delivered (true) or returned (false). */
+  codCollected: boolean("cod_collected"),
+  courierStatus: text("courier_status"),
+  courierStatusText: text("courier_status_text"),
+  courierStatusAt: timestamp("courier_status_at", { withTimezone: true }),
+  milestone: text("milestone").$type<Milestone>(),
+  state: text("state").$type<"active" | "cancelled">().notNull().default("active"),
+  pickedUpAt: timestamp("picked_up_at", { withTimezone: true }),
+  outForDeliveryAt: timestamp("out_for_delivery_at", { withTimezone: true }),
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  returnedAt: timestamp("returned_at", { withTimezone: true }),
+  /** Customer messages already sent, milestone → ISO time; each is sent once. */
+  notified: jsonb("notified").$type<Record<string, string>>().notNull().default({}),
+  lastPolledAt: timestamp("last_polled_at", { withTimezone: true }),
+  createdByUserId: uuid("created_by_user_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("shipments_one_active_per_order").on(t.orderId).where(sql`state = 'active'`),
+  uniqueIndex("shipments_tenant_courier_tracking").on(t.tenantId, t.courier, t.trackingNumber),
+  index("shipments_tenant_order").on(t.tenantId, t.orderId),
+  index("shipments_active_poll").on(t.state, t.courierStatusAt),
+]);
+
+/**
+ * Every courier event as received — webhook or poll — raw. FORCE RLS. Unique
+ * per (tenant, courier, dedupe key): a redelivered webhook inserts nothing.
+ * `shipment_id` is null for an event about a tracking number this tenant does
+ * not own; it is kept (for support) and applies to nothing.
+ */
+export const shipmentEvents = pgTable("shipment_events", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  shipmentId: uuid("shipment_id").references(() => shipments.id, { onDelete: "cascade" }),
+  courier: courierCodeEnum("courier").notNull(),
+  source: text("source").$type<"webhook" | "poll" | "api">().notNull(),
+  dedupeKey: text("dedupe_key").notNull(),
+  trackingNumber: text("tracking_number").notNull(),
+  courierStatus: text("courier_status").notNull(),
+  courierStatusText: text("courier_status_text"),
+  milestone: text("milestone").$type<Milestone>(),
+  raw: jsonb("raw").notNull(),
+  occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+  receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
+  applied: boolean("applied").notNull().default(false),
+}, (t) => [
+  uniqueIndex("shipment_events_dedupe").on(t.tenantId, t.courier, t.dedupeKey),
+  index("shipment_events_shipment").on(t.shipmentId, t.occurredAt),
+]);
+
 export type CourierAccount = typeof courierAccounts.$inferSelect;
+export type Shipment = typeof shipments.$inferSelect;
+export type ShipmentEvent = typeof shipmentEvents.$inferSelect;
