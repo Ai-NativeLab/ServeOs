@@ -3,7 +3,8 @@ export { backInStockRequests, backInStockOptouts, backInStockStatusEnum, type Ba
 export {
   requestBackInStock, processBackInStock, processBackInStockAllTenants, unsubscribeBackInStock,
   isUnsubscribeTokenUsable, listBackInStockDemand, backInStockEmail, normalizeEmail,
-  MAX_OPEN_PER_ADDRESS, BACK_IN_STOCK_TEMPLATE,
+  purgeClosedBackInStockRequests, optOutHash,
+  MAX_OPEN_PER_ADDRESS, BACK_IN_STOCK_TEMPLATE, BACK_IN_STOCK_BATCH, CLOSED_REQUEST_RETENTION_DAYS,
   type BackInStockRequestInput, type BackInStockResult, type DemandRow,
 } from "./service";
 export { notifyBackInStockNow } from "./trigger";

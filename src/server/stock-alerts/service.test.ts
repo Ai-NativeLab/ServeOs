@@ -14,8 +14,10 @@ import { seedCatalogTenant, seedProduct } from "@/server/catalog/test-fixtures";
 import { backInStockRequests, backInStockOptouts } from "./schema";
 import {
   requestBackInStock, processBackInStock, unsubscribeBackInStock, listBackInStockDemand,
-  isUnsubscribeTokenUsable, backInStockEmail, MAX_OPEN_PER_ADDRESS,
+  isUnsubscribeTokenUsable, backInStockEmail, purgeClosedBackInStockRequests, optOutHash,
+  MAX_OPEN_PER_ADDRESS, BACK_IN_STOCK_BATCH, CLOSED_REQUEST_RETENTION_DAYS,
 } from "./service";
+import { hashTarget } from "@/server/customers/rate-limits";
 
 const origin = { ip: "203.0.113.7", userAgent: "vitest" };
 
@@ -172,6 +174,87 @@ describe("back in stock — sending", () => {
     expect(await processBackInStock(tenantId)).toEqual({ notified: 0 });
     await archiveProduct(tenantId, p.id);
     expect(await processBackInStock(tenantId)).toEqual({ notified: 0 });
+  });
+});
+
+/** Open requests written straight to the table (the request path's limits would get in the way of volume). */
+async function seedOpenRequests(tenantId: string, productId: string, n: number, createdAt: Date) {
+  const rows = Array.from({ length: n }, (_, i) => ({ tenantId, productId, email: `bulk${i}-${productId.slice(0, 6)}@x.co`, locale: "en", createdAt }));
+  await withTenant(tenantId, async (tx) => {
+    for (let i = 0; i < rows.length; i += 500) await tx.insert(backInStockRequests).values(rows.slice(i, i + 500));
+  });
+}
+
+describe("back in stock — the sweep is driven by products that came back (review #3)", () => {
+  it("more than a batch of older requests for still-sold-out products never starves a restocked one", async () => {
+    const { tenantId, category, p } = await soldOut();
+    const old = new Date(Date.now() - 7 * 24 * 3600_000);
+    // 1,200 open requests, all older and all for products still sold out —
+    // more than the 1,000 rows the old sweep read before giving up.
+    for (let i = 0; i < 6; i++) {
+      const q = await seedProduct(tenantId, category.id, { nameEn: `Out ${i}` });
+      await updateProduct(tenantId, q.id, { isPublished: true });
+      await setProductStock(tenantId, q.id, 0);
+      await seedOpenRequests(tenantId, q.id, 200, old);
+    }
+    await requestBackInStock(tenantId, { productId: p.id, email: "newest@x.co", locale: "en" }, origin);
+    await setProductStock(tenantId, p.id, 4);
+
+    expect(await processBackInStock(tenantId)).toEqual({ notified: 1 });
+    expect((await outbox(tenantId)).map((m) => m.toEmail)).toEqual(["newest@x.co"]);
+    expect(await openRequests(tenantId)).toHaveLength(1200);
+  });
+
+  it("pages through every due request in batches, one transaction each", async () => {
+    const { tenantId, p } = await soldOut();
+    await seedOpenRequests(tenantId, p.id, BACK_IN_STOCK_BATCH * 2 + 7, new Date());
+    await setProductStock(tenantId, p.id, 9);
+    expect(await processBackInStock(tenantId)).toEqual({ notified: BACK_IN_STOCK_BATCH * 2 + 7 });
+    expect(await openRequests(tenantId)).toHaveLength(0);
+  });
+
+  it("stops at its time budget and leaves the rest for the next sweep", async () => {
+    const { tenantId, p } = await soldOut();
+    await seedOpenRequests(tenantId, p.id, BACK_IN_STOCK_BATCH + 5, new Date());
+    await setProductStock(tenantId, p.id, 9);
+    expect(await processBackInStock(tenantId, new Date(), { budgetMs: 0 })).toEqual({ notified: BACK_IN_STOCK_BATCH });
+    expect(await processBackInStock(tenantId)).toEqual({ notified: 5 });
+  });
+});
+
+describe("back in stock — retention and opt-out hashing (review #12)", () => {
+  it(`deletes closed requests (they hold the shopper's address) ${CLOSED_REQUEST_RETENTION_DAYS} days after they closed; open and recent ones stay`, async () => {
+    const { tenantId, p } = await soldOut();
+    const now = new Date();
+    const daysAgo = (d: number) => new Date(now.getTime() - d * 24 * 3600_000);
+    await withTenant(tenantId, (tx) => tx.insert(backInStockRequests).values([
+      { tenantId, productId: p.id, email: "old-sent@x.co", status: "notified", createdAt: daysAgo(60), notifiedAt: daysAgo(31), closedAt: daysAgo(31) },
+      { tenantId, productId: p.id, email: "old-cancelled@x.co", status: "cancelled", createdAt: daysAgo(60), closedAt: daysAgo(40) },
+      { tenantId, productId: p.id, email: "recent@x.co", status: "notified", createdAt: daysAgo(20), notifiedAt: daysAgo(10), closedAt: daysAgo(10) },
+      { tenantId, productId: p.id, email: "waiting@x.co", status: "open", createdAt: daysAgo(90) },
+    ]));
+    expect(await purgeClosedBackInStockRequests(now)).toEqual({ requests: 2 });
+    const left = await withTenant(tenantId, (tx) => tx.select().from(backInStockRequests));
+    expect(left.map((r) => r.email).sort()).toEqual(["recent@x.co", "waiting@x.co"]);
+    const evs = await events(tenantId, "stock_alert.requests_purged");
+    expect(evs).toHaveLength(1);
+    expect(JSON.stringify(evs[0])).not.toContain("@x.co");
+    expect(await purgeClosedBackInStockRequests(now)).toEqual({ requests: 0 });
+  });
+
+  it("stores opt-outs under a salted, per-store hash — not the plain sha256 the limit ledger uses", async () => {
+    const a = await soldOut();
+    const b = await seedCatalogTenant();
+    expect(optOutHash(a.tenantId, "Same@X.co")).toBe(optOutHash(a.tenantId, "same@x.co"));
+    expect(optOutHash(a.tenantId, "same@x.co")).not.toBe(optOutHash(b.tenantId, "same@x.co"));
+    expect(optOutHash(a.tenantId, "same@x.co")).not.toBe(hashTarget("same@x.co"));
+
+    await requestBackInStock(a.tenantId, { productId: a.p.id, email: "salt@x.co", locale: "en" }, origin);
+    await setProductStock(a.tenantId, a.p.id, 1);
+    await processBackInStock(a.tenantId);
+    await unsubscribeBackInStock(a.tenantId, unsubscribeTokenFrom(String((await outbox(a.tenantId))[0].payload.html)), origin);
+    const [row] = await withTenant(a.tenantId, (tx) => tx.select().from(backInStockOptouts));
+    expect(row.emailHash).toBe(optOutHash(a.tenantId, "salt@x.co"));
   });
 });
 

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { and, asc, count, eq, inArray, isNull, min, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNull, lt, min, ne, sql } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { createI18n, type Locale } from "@/lib/i18n";
@@ -12,7 +12,7 @@ import { tenants } from "@/server/tenancy/schema";
 import { products, productVariants } from "@/server/catalog/schema";
 import { isProductInStock } from "@/server/catalog/stock-rule";
 import { customerAudit, type RequestOrigin } from "@/server/customers/self-audit";
-import { hashTarget, isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "@/server/customers/rate-limits";
+import { isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "@/server/customers/rate-limits";
 import { RATE_RULES } from "@/server/customers/limits";
 import { backInStockOptouts, backInStockRequests } from "./schema";
 
@@ -30,8 +30,14 @@ import { backInStockOptouts, backInStockRequests } from "./schema";
 
 /** Open requests one address may hold at one store. */
 export const MAX_OPEN_PER_ADDRESS = 10;
-/** Requests one sweep closes per store; the next sweep picks up the rest. */
-const SWEEP_LIMIT = 200;
+/** Requests one sweep transaction closes; a sweep runs batches until done or out of time. */
+export const BACK_IN_STOCK_BATCH = 200;
+/** How long one store's sweep may keep starting new batches. */
+const SWEEP_BUDGET_MS = 20_000;
+/** Product ids per query when checking which products came back. */
+const PRODUCT_CHUNK = 1000;
+/** Closed requests (notified or cancelled) still hold the shopper's address; they are deleted this long after closing. */
+export const CLOSED_REQUEST_RETENTION_DAYS = 30;
 export const BACK_IN_STOCK_TEMPLATE = "back_in_stock";
 
 const EMAIL_RE = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]{2,}$/;
@@ -42,6 +48,17 @@ export function normalizeEmail(raw: string): string | null {
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+
+/**
+ * The opt-out key for an address at one store: sha256 over a purpose label,
+ * the store id and the normalised address. Salted per store and per purpose, so
+ * it matches neither the same address at another store nor the plain sha256
+ * the customer limit ledger keeps — the opt-out table cannot be joined to
+ * either, or looked up with a precomputed table of hashed addresses.
+ */
+export function optOutHash(tenantId: string, email: string): string {
+  return sha256(`serveos:back_in_stock_optout:v1:${tenantId}:${email.trim().toLowerCase()}`);
+}
 
 // ── requests ─────────────────────────────────────────────────────────────────
 
@@ -85,7 +102,7 @@ export async function requestBackInStock(
     if (!(await isWithinLimits(tx, attempt, RATE_RULES.back_in_stock))) return { ok: false, code: "rate_limited" } as const;
     await recordRateEvent(tx, attempt);
 
-    const emailHash = hashTarget(email);
+    const emailHash = optOutHash(tenantId, email);
     const [optout] = await tx.select().from(backInStockOptouts)
       .where(and(eq(backInStockOptouts.tenantId, tenantId), eq(backInStockOptouts.emailHash, emailHash))).limit(1);
     if (optout) {
@@ -140,31 +157,62 @@ export function backInStockEmail(
 
 /**
  * Queues one email for every open request whose product is published, not
- * archived and in stock, and closes those requests — all on one transaction,
- * so a request is never closed without its email or emailed twice.
+ * archived and in stock, and closes those requests — a request is never
+ * closed without its email or emailed twice, because both happen on one
+ * transaction.
+ *
+ * Driven by the PRODUCTS that came back, not by the oldest requests: a store
+ * with thousands of requests for products still sold out must not starve the
+ * one shopper whose product returned. Each batch is its own short
+ * transaction; batches continue until nothing is due or the time budget is
+ * spent (the next sweep picks up the rest).
  */
-export async function processBackInStock(tenantId: string, now: Date = new Date()): Promise<{ notified: number }> {
+export async function processBackInStock(
+  tenantId: string, now: Date = new Date(), opts: { budgetMs?: number } = {},
+): Promise<{ notified: number }> {
+  const budget = opts.budgetMs ?? SWEEP_BUDGET_MS;
+  const started = Date.now();
+  let notified = 0;
+  for (;;) {
+    const batch = await sweepBatch(tenantId, now);
+    notified += batch.notified;
+    if (!batch.more || Date.now() - started >= budget) break;
+  }
+  return { notified };
+}
+
+/** Products (ids) with open requests that the storefront would now show as in stock. */
+async function restockedProductsWithRequests(tx: Tx, tenantId: string) {
+  const waiting = await tx.selectDistinct({ productId: backInStockRequests.productId }).from(backInStockRequests)
+    .where(and(eq(backInStockRequests.tenantId, tenantId), eq(backInStockRequests.status, "open")));
+  const back = new Map<string, typeof products.$inferSelect>();
+  for (let i = 0; i < waiting.length; i += PRODUCT_CHUNK) {
+    const ids = waiting.slice(i, i + PRODUCT_CHUNK).map((w) => w.productId);
+    const prods = await tx.select().from(products)
+      .where(and(inArray(products.id, ids), eq(products.isPublished, true), isNull(products.archivedAt)));
+    if (prods.length === 0) continue;
+    const vars = await tx.select({ productId: productVariants.productId, stockQuantity: productVariants.stockQuantity })
+      .from(productVariants).where(and(inArray(productVariants.productId, prods.map((p) => p.id)), eq(productVariants.isActive, true)));
+    for (const p of prods) if (isProductInStock(p, vars.filter((v) => v.productId === p.id))) back.set(p.id, p);
+  }
+  return back;
+}
+
+async function sweepBatch(tenantId: string, now: Date): Promise<{ notified: number; more: boolean }> {
   return withTenant(tenantId, async (tx) => {
     const [tenant] = await tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-    if (!tenant) return { notified: 0 };
-    // Lock the open rows we look at, so two sweeps never both email one request.
-    const open = await tx.select().from(backInStockRequests)
-      .where(and(eq(backInStockRequests.tenantId, tenantId), eq(backInStockRequests.status, "open")))
-      .orderBy(asc(backInStockRequests.createdAt)).limit(SWEEP_LIMIT * 5).for("update", { skipLocked: true });
-    if (open.length === 0) return { notified: 0 };
+    if (!tenant) return { notified: 0, more: false };
+    const back = await restockedProductsWithRequests(tx, tenantId);
+    if (back.size === 0) return { notified: 0, more: false };
 
-    const productIds = [...new Set(open.map((r) => r.productId))];
-    const prods = await tx.select().from(products)
-      .where(and(inArray(products.id, productIds), eq(products.isPublished, true), isNull(products.archivedAt)));
-    const vars = await tx.select({ productId: productVariants.productId, stockQuantity: productVariants.stockQuantity })
-      .from(productVariants).where(and(inArray(productVariants.productId, productIds), eq(productVariants.isActive, true)));
-    const back = new Map(prods.filter((p) => isProductInStock(p, vars.filter((v) => v.productId === p.id))).map((p) => [p.id, p]));
+    // Lock the rows we close, so two sweeps never both email one request.
+    const due = await tx.select().from(backInStockRequests)
+      .where(and(eq(backInStockRequests.tenantId, tenantId), eq(backInStockRequests.status, "open"), inArray(backInStockRequests.productId, [...back.keys()])))
+      .orderBy(asc(backInStockRequests.createdAt)).limit(BACK_IN_STOCK_BATCH).for("update", { skipLocked: true });
 
     let notified = 0;
-    for (const req of open) {
-      if (notified >= SWEEP_LIMIT) break;
-      const product = back.get(req.productId);
-      if (!product) continue;
+    for (const req of due) {
+      const product = back.get(req.productId)!;
       const secret = randomBytes(24).toString("base64url");
       await tx.update(backInStockRequests)
         .set({ status: "notified", notifiedAt: now, closedAt: now, unsubscribeHash: sha256(secret) })
@@ -187,7 +235,7 @@ export async function processBackInStock(tenantId: string, now: Date = new Date(
       }, tx);
       notified++;
     }
-    return { notified };
+    return { notified, more: due.length === BACK_IN_STOCK_BATCH };
   });
 }
 
@@ -197,6 +245,36 @@ export async function processBackInStockAllTenants(now: Date = new Date()): Prom
   let notified = 0;
   for (const t of all) notified += (await processBackInStock(t.id, now)).notified;
   return { notified };
+}
+
+/**
+ * Housekeeping on the daily tick: deletes requests that closed (emailed or
+ * cancelled) more than CLOSED_REQUEST_RETENTION_DAYS ago — once closed, the
+ * shopper's address serves nothing but the unsubscribe link in an email
+ * already sent, and an old link failing only means "already unsubscribed".
+ * Opt-outs are kept (they hold no address, only a salted hash). FORCE RLS,
+ * so store by store, with one summary event where something was removed.
+ */
+export async function purgeClosedBackInStockRequests(now: Date = new Date()): Promise<{ requests: number }> {
+  const before = new Date(now.getTime() - CLOSED_REQUEST_RETENTION_DAYS * 24 * 60 * 60_000);
+  const stores = await db.select({ id: tenants.id }).from(tenants);
+  let total = 0;
+  for (const store of stores) {
+    total += await withTenant(store.id, async (tx) => {
+      const removed = await tx.delete(backInStockRequests)
+        .where(and(eq(backInStockRequests.tenantId, store.id), ne(backInStockRequests.status, "open"), lt(backInStockRequests.closedAt, before)))
+        .returning({ id: backInStockRequests.id });
+      if (removed.length > 0) {
+        await recordAuditEvent({ tenantId: store.id, actorUserId: null, fingerprint: emptyFingerprint() }, {
+          action: "stock_alert.requests_purged", entityType: "back_in_stock_request", entityId: "closed_requests",
+          summary: `Deleted ${removed.length} back-in-stock requests closed more than ${CLOSED_REQUEST_RETENTION_DAYS} days ago`,
+          metadata: { requests: removed.length, closedBefore: before.toISOString() }, actorType: "system",
+        }, tx);
+      }
+      return removed.length;
+    });
+  }
+  return { requests: total };
 }
 
 // ── unsubscribe ──────────────────────────────────────────────────────────────
@@ -224,7 +302,7 @@ export async function unsubscribeBackInStock(tenantId: string, token: string, or
       .set({ status: "cancelled", closedAt: now })
       .where(and(eq(backInStockRequests.tenantId, tenantId), eq(backInStockRequests.email, row.email), eq(backInStockRequests.status, "open")))
       .returning({ id: backInStockRequests.id });
-    await tx.insert(backInStockOptouts).values({ tenantId, emailHash: hashTarget(row.email) }).onConflictDoNothing();
+    await tx.insert(backInStockOptouts).values({ tenantId, emailHash: optOutHash(tenantId, row.email) }).onConflictDoNothing();
     await recordAuditEvent(customerAudit(tenantId, origin), {
       action: "stock_alert.unsubscribed", entityType: "back_in_stock_request", entityId: row.id,
       summary: "Back-in-stock emails unsubscribed", metadata: { cancelledOpen: cancelled.length },
