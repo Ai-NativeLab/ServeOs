@@ -42,6 +42,7 @@
 - **Unit of Measure (UoM)**: How a product is measured/priced — each, g, kg, ml, l, m, m², bf (board feet). Platform-wide enumeration covering both sellable and stockable units.
 - **Catalog Version**: A per-tenant counter bumped by catalog and pricing changes. The POS caches it with its offline catalog and sends it with replayed sales, so price drift can be detected.
 - **Product Feed**: A per-store catalog file that Meta, Google Merchant Center or TikTok fetches from `{slug}.<root>/feeds/<key>/<vendor file>`. The key is random per store and rotatable; the feed is cached per catalog version for at most an hour.
+- **Funnel Event**: A first-party record of a storefront step (visit, product view, add to cart, checkout start, order placed, order completed) keyed by the random visitor id and a 30-minute session id; never personal data. Kept raw 90 days, then only as daily totals.
 
 ## Ordering
 

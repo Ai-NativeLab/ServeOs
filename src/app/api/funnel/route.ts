@@ -30,7 +30,13 @@ export async function POST(req: NextRequest) {
 
   const declared = Number(req.headers.get("content-length") ?? "0");
   if (declared > BEACON_MAX_BYTES) return done();
-  const raw = await req.text();
+  let raw: string;
+  try {
+    raw = await req.text();
+  } catch {
+    // The page went away mid-request (a beacon sent on navigation): nothing to record.
+    return done();
+  }
   if (raw.length > BEACON_MAX_BYTES) return done();
   const input = parseBeaconBody(raw);
   if (!input) return done();

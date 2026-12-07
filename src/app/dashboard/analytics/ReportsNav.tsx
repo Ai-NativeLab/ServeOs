@@ -5,6 +5,7 @@ import { RANGES } from "./range";
 const SECTIONS = [
   { href: "/dashboard/analytics", label: "Overview" },
   { href: "/dashboard/analytics/sales", label: "Sales" },
+  { href: "/dashboard/analytics/funnel", label: "Funnel" },
   { href: "/dashboard/analytics/financial", label: "Financial" },
   { href: "/dashboard/analytics/inventory", label: "Inventory" },
   { href: "/dashboard/analytics/purchasing", label: "Purchasing" },

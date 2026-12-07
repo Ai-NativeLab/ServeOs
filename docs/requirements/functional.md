@@ -118,6 +118,11 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 - Entitlements: `checkQuota` / `requireFeature` (`src/server/entitlements/service.ts`); e.g. advanced reports require the `advanced_analytics` feature (Growth and Professional).
 - Billing is manual behind the `BillingProvider` interface: the tenant uploads payment proof for an invoice; a platform admin confirms (invoice `paid`, subscription activated) or rejects it (invoice `void`).
 
+### 3.10a Funnel analytics (G14)
+- First-party funnel events per store (`funnel_events`, FORCE RLS): visit (one per 30-minute session), product view, add to cart, checkout start from a storefront beacon (`POST /api/funnel`); order placed / completed recorded server-side for web orders. No personal data; runs without advertising consent as first-party measurement (an assumption for the owner to confirm — spec A3).
+- Daily rollups of closed days; raw events deleted after 90 days.
+- Analytics → Funnel (`reports:view`): sessions per step, conversion, delivered share, net revenue, per product, per day, and sources/campaigns with completed orders, in the store's time zone. A/B testing is deferred to the landing-pages package (`docs/moai/specs/2026-12-08-funnel-analytics-design.md`).
+
 ### 3.11 Not built
 - Fiscal e-invoicing (ETA — Spec 11; ZATCA) — specified, not implemented.
 - Card payment gateway / settlement (Specs 6–7) — parked.
