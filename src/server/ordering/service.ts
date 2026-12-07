@@ -38,7 +38,8 @@ import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
-import { assertShopperMayOrder, isProtectedShopperOrder, type StorefrontContext } from "@/server/risk/enforce";
+import { assertShopperMayOrder, assertUnderDailyLimit, isProtectedShopperOrder, type StorefrontContext } from "@/server/risk/enforce";
+import { getOrderProtection } from "@/server/risk/settings";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -311,8 +312,8 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // Order protection (G6, #236): the store's own rules for a shopper's order
   // on the storefront or WhatsApp — never a POS sale, a replay, or an order
   // the merchant's staff placed. Checked before any stock or totals work.
-  const protectedShopper = isProtectedShopperOrder(input);
-  if (protectedShopper) await assertShopperMayOrder(tenantId, { phone: input.customerPhone });
+  const protection = isProtectedShopperOrder(input) ? await getOrderProtection(tenantId) : null;
+  if (protection) await assertShopperMayOrder(tenantId, { phone: input.customerPhone });
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {
@@ -651,6 +652,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // explicit tenant filter needed: FORCE RLS scopes this MAX to the tenant
     // via app.tenant_id (set by withTenant), same as every other query here.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId})::bigint)`);
+    // G6 (#236): the per-phone daily limit, counted under that same lock so
+    // the count and this order's insert are one atomic step.
+    if (protection?.maxOrdersPerPhonePerDay) {
+      await assertUnderDailyLimit(tx, { phone: input.customerPhone, limit: protection.maxOrdersPerPhonePerDay, timeZone: tz, now });
+    }
     const [{ next }] = await tx.select({ next: sql<number>`COALESCE(MAX(${orders.orderNumber}), 0) + 1` }).from(orders);
     const orderNumber = Number(next);
     const statusToken = randomUUID();

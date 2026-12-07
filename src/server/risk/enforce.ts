@@ -1,5 +1,10 @@
+import { and, count, gt, notInArray, sql } from "drizzle-orm";
+import type { Tx } from "@/db/with-tenant";
+import { phoneKey } from "@/lib/phone";
+import { localDateKey } from "@/server/branches/slots";
+import { orders } from "@/server/ordering/schema";
 import { findBlockedPhone } from "./blocklist";
-import { OrderNotAcceptedError } from "./errors";
+import { OrderNotAcceptedError, PhoneOrderLimitError } from "./errors";
 
 /**
  * What the storefront's order route knows about the request, for the phone
@@ -44,4 +49,31 @@ export function isProtectedShopperOrder(input: {
  */
 export async function assertShopperMayOrder(tenantId: string, input: { phone: string }): Promise<void> {
   if (await findBlockedPhone(tenantId, input.phone)) throw new OrderNotAcceptedError("blocked_phone");
+}
+
+/**
+ * The per-phone daily limit (spec §4). Runs on `placeOrder`'s transaction
+ * AFTER its per-tenant advisory lock, which already serialises every order
+ * insert of the store — so the count and the insert are one atomic step and
+ * two concurrent orders from one number cannot both pass.
+ *
+ * Counts this store's orders from the same phone key placed on the
+ * store-local day of `now` that were not cancelled or rejected (a completed
+ * order still counts toward the day). POS sales are not counted.
+ */
+export async function assertUnderDailyLimit(
+  tx: Tx, input: { phone: string; limit: number; timeZone: string; now: Date },
+): Promise<void> {
+  const key = phoneKey(input.phone);
+  if (!key) return;
+  const day = localDateKey(input.now, input.timeZone);
+  const [row] = await tx.select({ n: count() }).from(orders).where(and(
+    // Index-friendly prefilter: no store-local day spans more than this.
+    gt(orders.placedAt, new Date(input.now.getTime() - 2 * 24 * 60 * 60 * 1000)),
+    sql`(${orders.placedAt} AT TIME ZONE ${input.timeZone})::date = ${day}::date`,
+    sql`customer_phone_key(${orders.customerPhone}) = ${key}`,
+    notInArray(orders.status, ["cancelled", "rejected"]),
+    notInArray(orders.channel, ["pos"]),
+  ));
+  if ((row?.n ?? 0) >= input.limit) throw new PhoneOrderLimitError(input.limit);
 }
