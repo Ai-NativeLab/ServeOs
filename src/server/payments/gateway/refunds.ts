@@ -5,8 +5,12 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { orders } from "@/server/ordering/schema";
 import { money } from "@/server/ordering/service";
 import { orderPayments, type OrderPayment } from "@/server/pos/tender-schema";
-import { refunds, refundPayments } from "@/server/pos/refund-schema";
-import { issueRefund, type RefundActor, type RefundInput, type RefundResult } from "@/server/pos/refund";
+import { refunds } from "@/server/pos/refund-schema";
+import {
+  issueRefund, checkRefundRequest, lockRefundableOrder, checkRefundAgainstOrder,
+  type RefundActor, type RefundInput, type RefundLineInput, type RefundResult,
+} from "@/server/pos/refund";
+import { notify } from "@/server/notifications/service";
 import { PosRefundError } from "@/server/pos/errors";
 import { resolveAuthorizer } from "@/server/pos/grants";
 import { gatewayRefundAttempts, type GatewayRefundAttempt } from "./schema";
@@ -83,65 +87,148 @@ export async function voidGatewayPayment(
   return runGatewayReversal(actor, { ...input, kind: "full", lines: [], payments: [{ method: "card", amount: total }] }, tender, "void", total);
 }
 
-async function runGatewayReversal(actor: RefundActor, input: RefundInput, tender: OrderPayment, kind: "refund" | "void", total: number): Promise<RefundResult> {
-  // Authorize BEFORE money moves at the gateway — issueRefund re-checks, but by
-  // then the refund would already have happened.
-  const authorizer = await resolveAuthorizer({ tenantId: actor.tenantId, cashierUserId: actor.actorUserId, permissions: actor.permissions }, "pos:refund", input.grantToken);
+/** What `reserve` validated, stored on the attempt and recorded verbatim once the gateway confirms. */
+export type StoredRefundRequest = {
+  kind: RefundInput["kind"];
+  lines: RefundLineInput[];
+  reasonCode: RefundInput["reasonCode"];
+  reasonText: string | null;
+  shiftId: string | null;
+  method: "card" | "wallet";
+  /** Resolved BEFORE the money moved; a manager grant is single-use, so it is never resolved twice. */
+  authorizer: string;
+  allowClosedOrder: boolean;
+};
+
+export type ReversalOptions = {
+  /** Set by the cancel/reject path only: the order is already closed and its money goes back automatically. */
+  allowClosedOrder?: boolean;
+  /** Already resolved by a caller that authorized the action another way (the cancel path: the user who cancelled). */
+  authorizer?: string;
+};
+
+async function findAttempt(tenantId: string, orderId: string, clientRefundId: string): Promise<GatewayRefundAttempt | null> {
+  const [a] = await withTenant(tenantId, (tx) => tx.select().from(gatewayRefundAttempts)
+    .where(and(eq(gatewayRefundAttempts.orderId, orderId), eq(gatewayRefundAttempts.clientRefundId, clientRefundId))).limit(1));
+  return a ?? null;
+}
+
+function refuseExisting(existing: GatewayRefundAttempt): never {
+  if (existing.status === "declined") throw new GatewayRefundError("Paymob already declined this refund. Start a new refund if you want to try again.", "declined");
+  if (existing.status === "released") throw new GatewayRefundError("This refund was checked with Paymob and did not go through. Start a new refund if you want to try again.", "declined");
+  throw new GatewayRefundError("This refund's outcome at Paymob is still unknown. Check the payment in your Paymob dashboard.", "pending");
+}
+
+async function runGatewayReversal(
+  actor: RefundActor, input: RefundInput, tender: OrderPayment, kind: "refund" | "void", total: number, opts: ReversalOptions = {},
+): Promise<RefundResult> {
+  const method: "card" | "wallet" = tender.method === "wallet" ? "wallet" : "card";
+
+  // 0. A resubmission of a refund the gateway already answered: finish or
+  //    replay it from what was validated then — no new validation of the
+  //    resubmitted body, no second authorization (its grant was spent on the
+  //    first submission), and no second gateway call.
+  const existing = await findAttempt(actor.tenantId, input.orderId, input.clientRefundId);
+  if (existing?.status === "recorded") return recordedResult(actor.tenantId, existing);
+  if (existing?.status === "confirmed") return recordConfirmed(actor, existing, tender, input);
+  if (existing) refuseExisting(existing);
+
+  // 1. Everything `issueRefund` would refuse, refused NOW — before any money
+  //    moves. The request-only checks here, the order-dependent ones under the
+  //    order lock in `reserve`.
+  checkRefundRequest(input, method);
 
   const conn = await loadTenantGateway(actor.tenantId);
   if (!conn || conn.config.provider !== tender.gatewayProvider) {
     throw new GatewayRefundError("Paymob is not connected, so this online payment can't be refunded from here. Reconnect Paymob in Settings → Online payments, or refund it in Paymob directly.", "unavailable");
   }
+  // Authorize BEFORE money moves at the gateway (and after the cheap refusals,
+  // so a single-use manager grant is not spent on a request that was never
+  // going to be sent).
+  const authorizer = opts.authorizer ?? await resolveAuthorizer({ tenantId: actor.tenantId, cashierUserId: actor.actorUserId, permissions: actor.permissions }, "pos:refund", input.grantToken);
   const amountMinor = toMinorUnits(money(total));
-  const method: "card" | "wallet" = tender.method === "wallet" ? "wallet" : "card";
 
-  // 1. Reserve (or resume) under the order's row lock.
-  const attempt = await reserve(actor, input, tender, kind, total, amountMinor);
+  // 2. Validate against the order and reserve, under the order's row lock.
+  const attempt = await reserve(actor, input, tender, kind, total, amountMinor, {
+    kind: input.kind, lines: input.lines ?? [], reasonCode: input.reasonCode, reasonText: input.reasonText ?? null,
+    shiftId: input.shiftId ?? null, method, authorizer, allowClosedOrder: opts.allowClosedOrder === true,
+  });
+  if (attempt.status === "recorded") return recordedResult(actor.tenantId, attempt);
+  if (attempt.status === "confirmed") return recordConfirmed(actor, attempt, tender, input);
 
-  if (attempt.status === "requested") {
-    // 2. The gateway call — outside every transaction.
-    const result: GatewayActionResult = kind === "void"
-      ? await conn.gateway.void({ processorTxnId: tender.processorTxnId as string })
-      : await conn.gateway.refund({ processorTxnId: tender.processorTxnId as string, amountMinor });
-    await settleAttempt(actor, attempt, result);
-    if (result.outcome === "declined") {
-      throw new GatewayRefundError(
-        kind === "void"
-          ? "Paymob declined the void — it is only possible before the payment settles. Refund it instead."
-          : `Paymob declined the refund (${result.reason}). Nothing was refunded or recorded.`,
-        "declined",
-      );
-    }
-    if (result.outcome === "unknown") {
-      throw new GatewayRefundError("Paymob did not confirm the refund (no answer). It may or may not have gone through — check the payment in your Paymob dashboard before trying again. Nothing was recorded here.", "unknown");
-    }
-    attempt.status = "confirmed";
-    attempt.processorTxnId = result.processorTxnId;
+  // 3. The gateway call — outside every transaction.
+  const result: GatewayActionResult = kind === "void"
+    ? await conn.gateway.void({ processorTxnId: tender.processorTxnId as string })
+    : await conn.gateway.refund({ processorTxnId: tender.processorTxnId as string, amountMinor });
+  await settleAttempt(actor, attempt, result);
+  if (result.outcome === "declined") {
+    throw new GatewayRefundError(
+      kind === "void"
+        ? "Paymob declined the void — it is only possible before the payment settles. Refund it instead."
+        : `Paymob declined the refund (${result.reason}). Nothing was refunded or recorded.`,
+      "declined",
+    );
   }
+  if (result.outcome === "unknown") {
+    await alertUnknownRefund(actor.tenantId, attempt);
+    throw new GatewayRefundError("Paymob did not confirm the refund (no answer). It may or may not have gone through — ServeOS will check with Paymob automatically, or check the payment in your Paymob dashboard and mark it resolved on the order page. Nothing was recorded here.", "unknown");
+  }
+  return recordConfirmed(actor, { ...attempt, status: "confirmed", processorTxnId: result.processorTxnId }, tender, input);
+}
 
-  // 3. Confirmed by the gateway: record it. Idempotent on the clientRefundId,
-  //    so a crash here is finished by submitting the same refund again.
+async function recordedResult(tenantId: string, attempt: GatewayRefundAttempt): Promise<RefundResult> {
+  return withTenant(tenantId, async (tx) => {
+    const [r] = await tx.select().from(refunds).where(eq(refunds.id, attempt.refundId as string)).limit(1);
+    const [o] = await tx.select({ paymentStatus: orders.paymentStatus }).from(orders).where(eq(orders.id, attempt.orderId)).limit(1);
+    return { refundId: attempt.refundId as string, totalAmount: Number(r?.totalAmount ?? attempt.amount), paymentStatus: o.paymentStatus, idempotent: true };
+  });
+}
+
+/**
+ * Records a refund the gateway CONFIRMED. Writes what `reserve` validated (the
+ * stored request), under the attempt's own id as the refund's clientRefundId
+ * (addendum §A7), so a crash between the two writes is finished by submitting
+ * again — or by the payments worker — and never records twice.
+ */
+export async function recordConfirmed(
+  actor: RefundActor, attempt: GatewayRefundAttempt, tender: OrderPayment, fallback?: RefundInput,
+): Promise<RefundResult> {
+  const stored = attempt.request as StoredRefundRequest | null;
+  const method: "card" | "wallet" = stored?.method ?? (tender.method === "wallet" ? "wallet" : "card");
+  const amount = Number(attempt.amount);
+  // An attempt reserved before requests were stored (none in production) is recorded from the resubmission.
+  const base: Pick<RefundInput, "kind" | "lines" | "reasonCode" | "reasonText" | "shiftId"> = stored
+    ? { kind: stored.kind, lines: stored.lines, reasonCode: stored.reasonCode, reasonText: stored.reasonText ?? undefined, shiftId: stored.shiftId }
+    : { kind: fallback?.kind ?? "full", lines: fallback?.lines ?? [], reasonCode: fallback?.reasonCode ?? "other", reasonText: fallback?.reasonText, shiftId: fallback?.shiftId ?? null };
+  const authorizer = stored?.authorizer ?? actor.actorUserId;
+  const reference = attempt.processorTxnId ? `${tender.gatewayProvider}:${attempt.processorTxnId}` : `${tender.gatewayProvider}:inquiry`;
+
   let recorded: RefundResult;
   try {
     recorded = await issueRefund(actor, {
-      ...input,
-      payments: [{ method: method as "card", amount: total, reference: `${tender.gatewayProvider}:${attempt.processorTxnId}` }],
-    }, { provider: tender.gatewayProvider as string, processorTxnId: attempt.processorTxnId as string, method, authorizer });
+      ...base,
+      orderId: attempt.orderId,
+      clientRefundId: attempt.id,
+      payments: [{ method: method as "card", amount, reference }],
+    }, {
+      provider: tender.gatewayProvider as string, processorTxnId: attempt.processorTxnId ?? "", method, authorizer,
+      allowClosedOrder: stored?.allowClosedOrder === true,
+    });
   } catch (e) {
-    console.error(`[payments] gateway ${kind} ${attempt.id} confirmed by the gateway but not recorded`, e instanceof Error ? e.name : "error");
-    throw new GatewayRefundError(`Paymob confirmed the ${kind}, but it could not be recorded here (${e instanceof Error ? e.message : "error"}). Submit the same refund again to finish recording it — Paymob will not be asked twice.`, "unrecorded");
+    console.error(`[payments] gateway ${attempt.kind} ${attempt.id} confirmed by the gateway but not recorded`, e instanceof Error ? e.name : "error");
+    throw new GatewayRefundError(`Paymob confirmed the ${attempt.kind}, but it could not be recorded here (${e instanceof Error ? e.message : "error"}). Submit the same refund again to finish recording it — Paymob will not be asked twice.`, "unrecorded");
   }
 
   await withTenant(actor.tenantId, async (tx) => {
     await tx.update(gatewayRefundAttempts).set({ status: "recorded", refundId: recorded.refundId, updatedAt: new Date() })
       .where(eq(gatewayRefundAttempts.id, attempt.id));
-    if (kind === "void") await tx.update(orderPayments).set({ status: "voided" }).where(eq(orderPayments.id, tender.id));
+    if (attempt.kind === "void") await tx.update(orderPayments).set({ status: "voided" }).where(eq(orderPayments.id, tender.id));
     await recordAuditEvent(
       { tenantId: actor.tenantId, branchId: actor.branchId, actorUserId: actor.actorUserId, fingerprint: emptyFingerprint() },
       {
-        action: "payment.gateway_refund_recorded", entityType: "order", entityId: input.orderId,
-        summary: `${kind === "void" ? "Void" : "Refund"} ${money(total)} confirmed by ${tender.gatewayProvider} and recorded`,
-        metadata: { attemptId: attempt.id, kind, amount: money(total), refundId: recorded.refundId, processorTxnId: attempt.processorTxnId, originalTxnId: tender.processorTxnId },
+        action: "payment.gateway_refund_recorded", entityType: "order", entityId: attempt.orderId,
+        summary: `${attempt.kind === "void" ? "Void" : "Refund"} ${money(amount)} confirmed by ${tender.gatewayProvider} and recorded`,
+        metadata: { attemptId: attempt.id, kind: attempt.kind, amount: money(amount), refundId: recorded.refundId, processorTxnId: attempt.processorTxnId, originalTxnId: tender.processorTxnId },
       },
       tx,
     );
@@ -150,41 +237,42 @@ async function runGatewayReversal(actor: RefundActor, input: RefundInput, tender
 }
 
 async function reserve(
-  actor: RefundActor, input: RefundInput, tender: OrderPayment, kind: "refund" | "void", total: number, amountMinor: number,
+  actor: RefundActor, input: RefundInput, tender: OrderPayment, kind: "refund" | "void", total: number, amountMinor: number, request: StoredRefundRequest,
 ): Promise<GatewayRefundAttempt> {
   return withTenant(actor.tenantId, async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.id, input.orderId)).for("update").limit(1);
-    if (!order) throw new PosRefundError("Unknown order");
+    const order = await lockRefundableOrder(tx, actor, input.orderId, { allowClosedOrder: request.allowClosedOrder });
 
     const [existing] = await tx.select().from(gatewayRefundAttempts)
       .where(and(eq(gatewayRefundAttempts.orderId, order.id), eq(gatewayRefundAttempts.clientRefundId, input.clientRefundId))).limit(1);
     if (existing) {
       if (existing.status === "confirmed" || existing.status === "recorded") return existing;
-      if (existing.status === "declined") throw new GatewayRefundError("Paymob already declined this refund. Start a new refund if you want to try again.", "declined");
-      throw new GatewayRefundError("This refund's outcome at Paymob is still unknown. Check the payment in your Paymob dashboard.", "pending");
+      refuseExisting(existing);
     }
 
-    if (order.status === "cancelled" || order.status === "rejected") throw new PosRefundError("A voided order has no settled money to refund");
-    if (order.paymentStatus === "unpaid" || order.paymentStatus === "pending_verification") throw new PosRefundError("An unpaid order has nothing to refund — void it instead");
-
+    // One gateway refund in flight per order: requested (being sent), unknown
+    // (may have moved money) and confirmed-not-yet-recorded all block the next
+    // one, so the next one is validated against everything that has happened.
     const open = await tx.select().from(gatewayRefundAttempts)
       .where(and(eq(gatewayRefundAttempts.orderId, order.id), inArray(gatewayRefundAttempts.status, ["requested", "confirmed", "unknown"])));
-    if (open.some((a) => a.status === "unknown" || a.status === "requested")) {
+    if (open.some((a) => a.status === "confirmed")) {
+      throw new GatewayRefundError("An earlier refund on this order was confirmed by Paymob but is not recorded yet. Submit that refund again to finish recording it first.", "pending");
+    }
+    if (open.length > 0) {
       throw new GatewayRefundError("Another refund on this order is still unconfirmed at Paymob. Check it in your Paymob dashboard first.", "pending");
     }
-    // Ceiling: what was paid, minus what is already refunded, minus what the
-    // gateway confirmed but this system has not yet recorded.
-    const tenders = await tx.select({ amount: orderPayments.amount }).from(orderPayments).where(eq(orderPayments.orderId, order.id));
-    const prior = await tx.select({ amount: refundPayments.amount }).from(refundPayments)
-      .innerJoin(refunds, eq(refundPayments.refundId, refunds.id)).where(eq(refunds.orderId, order.id));
-    const inFlight = open.filter((a) => a.status === "confirmed").reduce((s, a) => s + Number(a.amount), 0);
-    const refundable = round2(tenders.reduce((s, t) => s + Number(t.amount), 0) - prior.reduce((s, r) => s + Number(r.amount), 0) - inFlight);
-    if (total > refundable + 0.001) throw new PosRefundError("Refund exceeds the amount still refundable");
-    if (kind === "void" && (prior.length > 0 || inFlight > 0)) throw new GatewayRefundError("A payment that has been partly refunded can't be voided.", "void_not_allowed");
+
+    // Ceiling, line ownership and quantities, partial lines = payments: the
+    // same function `issueRefund` will run when it records this.
+    await checkRefundAgainstOrder(tx, { orderId: order.id, kind: request.kind, lines: request.lines, thisTotal: round2(total) });
+    if (kind === "void") {
+      const prior = await tx.select({ id: refunds.id }).from(refunds).where(eq(refunds.orderId, order.id)).limit(1);
+      if (prior.length > 0) throw new GatewayRefundError("A payment that has been partly refunded can't be voided.", "void_not_allowed");
+    }
 
     const [attempt] = await tx.insert(gatewayRefundAttempts).values({
       tenantId: actor.tenantId, orderId: order.id, clientRefundId: input.clientRefundId, kind,
       provider: tender.gatewayProvider as string, amount: money(total), amountMinor, requestedByUserId: actor.actorUserId,
+      request,
     }).returning();
     await recordAuditEvent(
       { tenantId: actor.tenantId, branchId: actor.branchId, actorUserId: actor.actorUserId, fingerprint: emptyFingerprint() },
@@ -199,6 +287,22 @@ async function reserve(
   });
 }
 
+async function alertUnknownRefund(tenantId: string, attempt: GatewayRefundAttempt): Promise<void> {
+  try {
+    await withTenant(tenantId, async (tx) => {
+      const [o] = await tx.select({ orderNumber: orders.orderNumber, branchId: orders.branchId }).from(orders).where(eq(orders.id, attempt.orderId)).limit(1);
+      await notify({ tenantId }, {
+        type: "system_alert", severity: "warning",
+        title: `Refund outcome unknown — order #${o?.orderNumber ?? ""}`,
+        body: `Paymob did not answer a ${attempt.kind} of ${attempt.amount}. ServeOS checks with Paymob automatically; until then no other refund can be made on this order. You can also check it in your Paymob dashboard and mark it resolved on the order page.`,
+        entityType: "order", entityId: attempt.orderId, branchId: o?.branchId,
+        targets: [{ role: "owner" }], channels: ["in_app"],
+      }, tx);
+    });
+  } catch (e) {
+    console.error(`[payments] unknown-refund alert failed for attempt ${attempt.id}`, e instanceof Error ? e.name : "error");
+  }
+}
 async function settleAttempt(actor: RefundActor, attempt: GatewayRefundAttempt, result: GatewayActionResult): Promise<void> {
   await withTenant(actor.tenantId, async (tx) => {
     const status = result.outcome === "succeeded" ? "confirmed" : result.outcome;

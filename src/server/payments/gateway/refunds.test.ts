@@ -192,3 +192,99 @@ describe("voidGatewayPayment", () => {
     await expect(voidGatewayPayment(actorFor(s, c.branchId), { orderId: c.orderId, clientRefundId: "v-3", reasonCode: "customer_changed_mind" })).rejects.toThrow(/Refund it instead/);
   });
 });
+
+describe("refundOrder validates everything BEFORE money moves at Paymob", () => {
+  it("a refund with an unknown reason code is refused and Paymob is never called", async () => {
+    const s = await seedGatewayTenant();
+    const o = await paidOnlineOrder(s);
+    await expect(refundOrder(actorFor(s, o.branchId), {
+      orderId: o.orderId, kind: "full", lines: [], payments: [{ method: "card", amount: o.total }],
+      reasonCode: "not_a_reason" as "other", clientRefundId: "bad-reason",
+    })).rejects.toThrow(/reason code/i);
+    expect(refundCalls(s)).toHaveLength(0);
+    expect((await money(s, o.orderId)).attempts).toHaveLength(0);
+  });
+
+  it("a partial refund whose lines do not add up to its payments is refused and Paymob is never called", async () => {
+    const s = await seedGatewayTenant();
+    const o = await paidOnlineOrder(s);
+    const [item] = await withTenant(s.tenantId, (tx) => tx.select().from(orderItems).where(eq(orderItems.orderId, o.orderId)));
+    await expect(refundOrder(actorFor(s, o.branchId), {
+      orderId: o.orderId, kind: "partial", lines: [{ orderItemId: item.id, quantity: 1, amount: 1 }].map((l) => ({ ...l, restock: false })),
+      payments: [{ method: "card", amount: 5 }], reasonCode: "customer_changed_mind", clientRefundId: "bad-sum",
+    })).rejects.toThrow(/line amounts must equal/i);
+    expect(refundCalls(s)).toHaveLength(0);
+    expect((await money(s, o.orderId)).attempts).toHaveLength(0);
+  });
+
+  it("a line from another order, or more than was sold, is refused and Paymob is never called", async () => {
+    const s = await seedGatewayTenant();
+    const o = await paidOnlineOrder(s);
+    const other = await paidOnlineOrder(s);
+    const [foreign] = await withTenant(s.tenantId, (tx) => tx.select().from(orderItems).where(eq(orderItems.orderId, other.orderId)));
+    const [mine] = await withTenant(s.tenantId, (tx) => tx.select().from(orderItems).where(eq(orderItems.orderId, o.orderId)));
+    const actor = actorFor(s, o.branchId);
+    await expect(refundOrder(actor, {
+      orderId: o.orderId, kind: "partial", lines: [{ orderItemId: foreign.id, quantity: 1, amount: 2, restock: false }],
+      payments: [{ method: "card", amount: 2 }], reasonCode: "customer_changed_mind", clientRefundId: "foreign",
+    })).rejects.toThrow(/does not belong/i);
+    await expect(refundOrder(actor, {
+      orderId: o.orderId, kind: "partial", lines: [{ orderItemId: mine.id, quantity: mine.quantity + 1, amount: 2, restock: false }],
+      payments: [{ method: "card", amount: 2 }], reasonCode: "customer_changed_mind", clientRefundId: "too-many",
+    })).rejects.toThrow(/more than was sold/i);
+    expect(refundCalls(s)).toHaveLength(0);
+  });
+
+  it("the recorded refund carries the attempt's id as its clientRefundId (design A7)", async () => {
+    const s = await seedGatewayTenant();
+    const o = await paidOnlineOrder(s);
+    const res = await refundOrder(actorFor(s, o.branchId), {
+      orderId: o.orderId, kind: "full", lines: [], payments: [{ method: "card", amount: o.total }], reasonCode: "customer_changed_mind", clientRefundId: "form-key-1",
+    });
+    const m = await money(s, o.orderId);
+    expect(m.refunds[0].id).toBe(res.refundId);
+    expect(m.refunds[0].clientRefundId).toBe(m.attempts[0].id);
+    expect(m.attempts[0].clientRefundId).toBe("form-key-1");
+  });
+
+  it("finishing a confirmed refund records what was validated, not what the resubmission says", async () => {
+    const s = await seedGatewayTenant();
+    const o = await paidOnlineOrder(s);
+    const actor = actorFor(s, o.branchId);
+    const [item] = await withTenant(s.tenantId, (tx) => tx.select().from(orderItems).where(eq(orderItems.orderId, o.orderId)));
+    const half = Math.round((o.total / 2) * 100) / 100;
+    // The record step fails once after Paymob confirmed (simulated crash in the window).
+    s.paymob.action = "ok";
+    const input = {
+      orderId: o.orderId, kind: "partial" as const, lines: [{ orderItemId: item.id, quantity: 1, amount: half, restock: false }],
+      payments: [{ method: "card" as const, amount: half }], reasonCode: "customer_changed_mind" as const, clientRefundId: "resume-1",
+    };
+    await refundOrder(actor, input);
+    // Resubmitting the same key with different (invalid) contents is an idempotent replay of what was validated.
+    const again = await refundOrder(actor, { ...input, reasonCode: "nonsense" as "other", payments: [{ method: "card", amount: 999 }] });
+    expect(again.idempotent).toBe(true);
+    expect(refundCalls(s)).toHaveLength(1);
+    const m = await money(s, o.orderId);
+    expect(m.refunds).toHaveLength(1);
+    expect(m.refunds[0].totalAmount).toBe(half.toFixed(2));
+  });
+});
+
+describe("a POS resubmission of a grant-authorised gateway refund", () => {
+  it("finishes recording without a fresh grant — the first submission spent it", async () => {
+    const s = await seedGatewayTenant();
+    const o = await paidOnlineOrder(s);
+    // A cashier who holds pos:sell but not pos:refund; a manager's grant authorised the first submission.
+    const cashier: RefundActor = { tenantId: s.tenantId, branchId: o.branchId, actorUserId: s.ownerId, permissions: ["pos:sell"] };
+    await withTenant(s.tenantId, (tx) => tx.insert(gatewayRefundAttempts).values({
+      tenantId: s.tenantId, orderId: o.orderId, clientRefundId: "grant-1", kind: "refund", provider: "paymob",
+      amount: o.total.toFixed(2), amountMinor: Math.round(o.total * 100), status: "confirmed", processorTxnId: "4242", requestedByUserId: s.ownerId,
+      request: { kind: "full", lines: [], reasonCode: "customer_changed_mind", reasonText: null, shiftId: null, method: "card", authorizer: s.ownerId, allowClosedOrder: false },
+    }));
+    const res = await refundOrder(cashier, {
+      orderId: o.orderId, kind: "full", lines: [], payments: [{ method: "card", amount: o.total }], reasonCode: "customer_changed_mind", clientRefundId: "grant-1",
+    });
+    expect(res.paymentStatus).toBe("refunded");
+    expect(refundCalls(s)).toHaveLength(0);
+  });
+});

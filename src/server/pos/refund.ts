@@ -73,7 +73,156 @@ export type GatewayRefundRecord = {
    * would refuse a refund the gateway has already made.
    */
   authorizer: string;
+  /**
+   * The order was cancelled or rejected AFTER its online payment was captured
+   * (#49): the money is refunded automatically, so the "a voided order has no
+   * settled money" rule — true for every till sale — does not apply.
+   */
+  allowClosedOrder?: boolean;
 };
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * The checks that need nothing but the request: reason code, kind, refund
+ * payment methods and amounts. Shared with the gateway path
+ * (`@/server/payments/gateway/refunds`), which must refuse a bad request
+ * BEFORE the gateway is asked to move money.
+ */
+export function checkRefundRequest(
+  input: RefundInput,
+  gatewayMethod?: "card" | "wallet",
+): { payments: RefundPaymentInput[]; lines: RefundLineInput[]; thisTotal: number } {
+  if (!REASON_CODES.includes(input.reasonCode))
+    throw new PosRefundError("Unknown reason code");
+  if (input.kind !== "full" && input.kind !== "partial")
+    throw new PosRefundError("Invalid refund kind");
+  const payments = input.payments ?? [];
+  const lines = input.lines ?? [];
+  if (!payments.length)
+    throw new PosRefundError("A refund needs at least one refund payment");
+  for (const p of payments) {
+    // `wallet` exists only for a gateway refund of an online wallet payment.
+    const walletViaGateway = (p.method as string) === "wallet" && gatewayMethod === "wallet";
+    if (!REFUND_METHODS.some((m) => m === p.method) && !walletViaGateway)
+      throw new PosRefundError("Unknown refund payment method");
+    if (!(typeof p.amount === "number" && Number.isFinite(p.amount) && p.amount > 0)) {
+      throw new PosRefundError("A refund payment must be a positive number");
+    }
+  }
+  return { payments, lines, thisTotal: round2(payments.reduce((s, p) => s + p.amount, 0)) };
+}
+
+/**
+ * 1–2 of a refund, inside the caller's transaction: lock the order row (see
+ * issueRefund step 1 for why), refuse an order with no settled money, and
+ * check the refund's branch belongs to this tenant.
+ */
+export async function lockRefundableOrder(
+  tx: Tx,
+  actor: RefundActor,
+  orderId: string,
+  policy: { allowClosedOrder?: boolean } = {},
+): Promise<Order> {
+  // 1. SERIALIZE refunds per order. The net-paid ceiling is a read-then-write
+  //    under READ COMMITTED; without a row lock two concurrent refunds on the
+  //    same order (e.g. a dashboard manager and a POS cashier at the same
+  //    moment, with different clientRefundIds) could both read the same
+  //    "still refundable" number, both pass the ceiling, and BOTH commit —
+  //    over-refunding a sale. Locking the order row first makes the loser
+  //    wait, then re-read fresh paid data and reject. It also serializes a
+  //    concurrent duplicate clientRefundId onto the refunds_order_client
+  //    unique index — the loser becomes an idempotent replay, not a 500.
+  const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for("update").limit(1);
+  if (!order) throw new PosRefundError("Unknown order");
+  if ((order.status === "cancelled" || order.status === "rejected") && !policy.allowClosedOrder)
+    throw new PosRefundError("A voided order has no settled money to refund");
+  if (order.paymentStatus === "unpaid" || order.paymentStatus === "pending_verification") {
+    throw new PosRefundError("An unpaid order has nothing to refund — void it instead");
+  }
+
+  // 2. Branch attribution is owned server-side: the refund's branch must be a
+  //    branch of THIS tenant (the FK only proves it exists, which is why a
+  //    client-supplied branchId on the dashboard was a hole).
+  const [branch] = await tx
+    .select({ id: branches.id })
+    .from(branches)
+    .where(and(eq(branches.id, actor.branchId), eq(branches.tenantId, actor.tenantId)))
+    .limit(1);
+  if (!branch) throw new PosRefundError("Refund branch does not belong to this tenant");
+  return order;
+}
+
+/**
+ * 4–5 of a refund, inside the caller's transaction and after
+ * `lockRefundableOrder`: the net-paid ceiling, every line's ownership and
+ * quantity, and a partial refund's lines equal to its payments. Returns the
+ * facts the VAT split needs. The gateway path runs this before reserving, so
+ * a request it accepts is one `issueRefund` will record.
+ */
+export async function checkRefundAgainstOrder(
+  tx: Tx,
+  req: { orderId: string; kind: RefundInput["kind"]; lines: RefundLineInput[]; thisTotal: number },
+): Promise<{ netPaid: number; items: (typeof orderItems.$inferSelect)[]; alreadyReturned: Map<string, number> }> {
+  const { orderId, kind, lines, thisTotal } = req;
+  // 4. Net-paid ceiling. order_payments.amount is the APPLIED amount (change
+  //    is a separate column, never subtracted here), so gross = Σ amount.
+  //    Net-paid = Σ order_payments − Σ prior refund_payments. This refund's
+  //    payments may never push cumulative refunds past it.
+  const tenders = await tx.select().from(orderPayments).where(eq(orderPayments.orderId, orderId));
+  const prior = await tx
+    .select({ refundPayment: refundPayments })
+    .from(refundPayments)
+    .innerJoin(refunds, eq(refundPayments.refundId, refunds.id))
+    .where(eq(refunds.orderId, orderId));
+  const netPaid = round2(
+    tenders.reduce((s, t) => s + Number(t.amount), 0) -
+      prior.reduce((s, r) => s + Number(r.refundPayment.amount), 0),
+  );
+  if (thisTotal > netPaid + 0.001)
+    throw new PosRefundError("Refund exceeds the amount still refundable");
+
+  // 5. Per-line quantity bounds. Applied to ANY refund that names lines (an
+  //    itemised full refund included) — "return three of two" is wrong in
+  //    every kind. Already-refunded quantities count against the remaining.
+  //    Both reads are hoisted out of the loop because step 5b needs the same
+  //    two facts — what was sold and what has come back — to split the VAT.
+  const items = lines.length
+    ? await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId))
+    : [];
+  const priorLines = lines.length
+    ? await tx
+        .select({ refundLine: refundLines })
+        .from(refundLines)
+        .innerJoin(refunds, eq(refundLines.refundId, refunds.id))
+        .where(eq(refunds.orderId, orderId))
+    : [];
+  const alreadyReturned = new Map<string, number>();
+  for (const p of priorLines) {
+    alreadyReturned.set(
+      p.refundLine.orderItemId,
+      (alreadyReturned.get(p.refundLine.orderItemId) ?? 0) + p.refundLine.quantity,
+    );
+  }
+  for (const l of lines) {
+    const item = items.find((i) => i.id === l.orderItemId);
+    if (!item) throw new PosRefundError("Refund line does not belong to this order");
+    const already = alreadyReturned.get(l.orderItemId) ?? 0;
+    if (l.quantity < 1 || l.quantity > item.quantity - already)
+      throw new PosRefundError("Cannot return more than was sold");
+  }
+
+  // A partial refund must be line-itemised and its line amounts must equal the
+  // tenders (R8). A full refund may be headerless (goodwill) or itemised; the
+  // net-paid ceiling above already bounds the money either way.
+  if (kind === "partial") {
+    if (!lines.length) throw new PosRefundError("A partial refund needs at least one line");
+    const lineTotal = round2(lines.reduce((s, l) => s + l.amount, 0));
+    if (Math.abs(lineTotal - thisTotal) > 0.001)
+      throw new PosRefundError("Refund line amounts must equal the refund payments");
+  }
+  return { netPaid, items, alreadyReturned };
+}
 
 export type RefundResult = {
   refundId: string;
@@ -102,32 +251,9 @@ export async function issueRefund(
   input: RefundInput,
   gatewayRefund?: GatewayRefundRecord,
 ): Promise<RefundResult> {
-  if (!REASON_CODES.includes(input.reasonCode))
-    throw new PosRefundError("Unknown reason code");
-  if (input.kind !== "full" && input.kind !== "partial")
-    throw new PosRefundError("Invalid refund kind");
-
   // Malformed body: a caller that omitted lines/payments gets a clean
   // PosRefundError here — the refund route maps it to 400, never a 500.
-  const payments = input.payments ?? [];
-  const lines = input.lines ?? [];
-  if (!payments.length)
-    throw new PosRefundError("A refund needs at least one refund payment");
-  for (const p of payments) {
-    // `wallet` exists only for a gateway refund of an online wallet payment.
-    const walletViaGateway = (p.method as string) === "wallet" && gatewayRefund?.method === "wallet";
-    if (!REFUND_METHODS.some((m) => m === p.method) && !walletViaGateway)
-      throw new PosRefundError("Unknown refund payment method");
-    if (
-      !(
-        typeof p.amount === "number" &&
-        Number.isFinite(p.amount) &&
-        p.amount > 0
-      )
-    ) {
-      throw new PosRefundError("A refund payment must be a positive number");
-    }
-  }
+  const { payments, lines, thisTotal } = checkRefundRequest(input, gatewayRefund?.method);
 
   // Authorize BEFORE the transaction. resolveAuthorizer throws PosForbiddenError
   // when the actor lacks pos:refund and has no (valid) grant. RefundActor is
@@ -182,48 +308,11 @@ export async function issueRefund(
   const restockCaps = await resolveRestockCapabilities(actor.tenantId);
 
   const result = await withTenant(actor.tenantId, async (tx) => {
-    // 1. SERIALIZE refunds per order. The net-paid ceiling is a read-then-write
-    //    under READ COMMITTED; without a row lock two concurrent refunds on the
-    //    same order (e.g. a dashboard manager and a POS cashier at the same
-    //    moment, with different clientRefundIds) could both read the same
-    //    "still refundable" number, both pass the ceiling, and BOTH commit —
-    //    over-refunding a sale. Locking the order row first makes the loser
-    //    wait, then re-read fresh paid data and reject. It also serializes a
-    //    concurrent duplicate clientRefundId onto the refunds_order_client
-    //    unique index — the loser becomes an idempotent replay, not a 500.
-    const [order] = await tx
-      .select()
-      .from(orders)
-      .where(eq(orders.id, input.orderId))
-      .for("update")
-      .limit(1);
-    if (!order) throw new PosRefundError("Unknown order");
-    if (order.status === "cancelled" || order.status === "rejected")
-      throw new PosRefundError("A voided order has no settled money to refund");
-    if (
-      order.paymentStatus === "unpaid" ||
-      order.paymentStatus === "pending_verification"
-    ) {
-      throw new PosRefundError(
-        "An unpaid order has nothing to refund — void it instead",
-      );
-    }
-
-    // 2. Branch attribution is owned server-side: the refund's branch must be a
-    //    branch of THIS tenant (the FK only proves it exists, which is why a
-    //    client-supplied branchId on the dashboard was a hole).
-    const [branch] = await tx
-      .select({ id: branches.id })
-      .from(branches)
-      .where(
-        and(
-          eq(branches.id, actor.branchId),
-          eq(branches.tenantId, actor.tenantId),
-        ),
-      )
-      .limit(1);
-    if (!branch)
-      throw new PosRefundError("Refund branch does not belong to this tenant");
+    // 1–2. Lock the order row and check it and the branch — see
+    //      `lockRefundableOrder`.
+    const order = await lockRefundableOrder(tx, actor, input.orderId, {
+      allowClosedOrder: gatewayRefund?.allowClosedOrder,
+    });
 
     // 3. Idempotency — INSIDE withTenant because refunds is RLS-scoped (unlike
     //    pos_order_receipts, which has no RLS and is checked outside). The order
@@ -248,72 +337,13 @@ export async function issueRefund(
       };
     }
 
-    // 4. Net-paid ceiling. order_payments.amount is the APPLIED amount (change
-    //    is a separate column, never subtracted here), so gross = Σ amount.
-    //    Net-paid = Σ order_payments − Σ prior refund_payments. This refund's
-    //    payments may never push cumulative refunds past it.
-    const tenders = await tx
-      .select()
-      .from(orderPayments)
-      .where(eq(orderPayments.orderId, input.orderId));
-    const prior = await tx
-      .select({ refundPayment: refundPayments })
-      .from(refundPayments)
-      .innerJoin(refunds, eq(refundPayments.refundId, refunds.id))
-      .where(eq(refunds.orderId, input.orderId));
-    const netPaid = round2(
-      tenders.reduce((s, t) => s + Number(t.amount), 0) -
-        prior.reduce((s, r) => s + Number(r.refundPayment.amount), 0),
-    );
-    const thisTotal = round2(payments.reduce((s, p) => s + p.amount, 0));
-    if (thisTotal > netPaid + 0.001)
-      throw new PosRefundError("Refund exceeds the amount still refundable");
-
-    // 5. Per-line quantity bounds. Applied to ANY refund that names lines (an
-    //    itemised full refund included) — "return three of two" is wrong in
-    //    every kind. Already-refunded quantities count against the remaining.
-    //    Both reads are hoisted out of the loop because step 5b needs the same
-    //    two facts — what was sold and what has come back — to split the VAT.
-    const items = lines.length
-      ? await tx.select().from(orderItems).where(eq(orderItems.orderId, input.orderId))
-      : [];
-    const priorLines = lines.length
-      ? await tx
-          .select({ refundLine: refundLines })
-          .from(refundLines)
-          .innerJoin(refunds, eq(refundLines.refundId, refunds.id))
-          .where(eq(refunds.orderId, input.orderId))
-      : [];
-    const alreadyReturned = new Map<string, number>();
-    for (const p of priorLines) {
-      alreadyReturned.set(
-        p.refundLine.orderItemId,
-        (alreadyReturned.get(p.refundLine.orderItemId) ?? 0) + p.refundLine.quantity,
-      );
-    }
-    if (lines.length > 0) {
-      for (const l of lines) {
-        const item = items.find((i) => i.id === l.orderItemId);
-        if (!item)
-          throw new PosRefundError("Refund line does not belong to this order");
-        const already = alreadyReturned.get(l.orderItemId) ?? 0;
-        if (l.quantity < 1 || l.quantity > item.quantity - already)
-          throw new PosRefundError("Cannot return more than was sold");
-      }
-    }
-
-    // A partial refund must be line-itemised and its line amounts must equal the
-    // tenders (R8). A full refund may be headerless (goodwill) or itemised; the
-    // net-paid ceiling above already bounds the money either way.
-    if (input.kind === "partial") {
-      if (!lines.length)
-        throw new PosRefundError("A partial refund needs at least one line");
-      const lineTotal = round2(lines.reduce((s, l) => s + l.amount, 0));
-      if (Math.abs(lineTotal - thisTotal) > 0.001)
-        throw new PosRefundError(
-          "Refund line amounts must equal the refund payments",
-        );
-    }
+// 4–5. Net-paid ceiling, per-line ownership and quantity bounds, and a
+    //      partial refund's lines equal to its payments — see
+    //      `checkRefundAgainstOrder`, which the gateway path also runs BEFORE
+    //      any money moves at the gateway.
+    const { netPaid, items, alreadyReturned } = await checkRefundAgainstOrder(tx, {
+      orderId: input.orderId, kind: input.kind, lines, thisTotal,
+    });
 
     // 5b. The VAT this refund takes back, computed from the order's STORED
     //     figures now that the line amounts are settled. The math itself lives
@@ -515,8 +545,6 @@ export async function issueRefund(
     idempotent: result.idempotent,
   };
 }
-
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** What a fiscal tenant's refund owes ETA — see `issueRefund` step 10. */
 type RefundFiscalFollowUp = "return_receipt" | "credit_note_required" | "none";

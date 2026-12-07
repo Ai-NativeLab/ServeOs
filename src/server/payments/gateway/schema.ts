@@ -54,6 +54,13 @@ export const paymentGatewayAccounts = pgTable("payment_gateway_accounts", {
   provider: text("provider").notNull(),
   merchantAccountId: text("merchant_account_id").notNull(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  /**
+   * Set when the tenant disconnected. The row stays so a callback for a payment
+   * that was already in progress still reaches the right tenant — stored and
+   * alerted, never applied (there is no secret left to verify it with). A
+   * disconnected row is removed when the account is connected again anywhere.
+   */
+  disconnectedAt: timestamp("disconnected_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("payment_gateway_accounts_provider_account").on(t.provider, t.merchantAccountId),
@@ -71,12 +78,22 @@ export const paymentAttempts = pgTable("payment_attempts", {
   orderId: uuid("order_id").notNull().references(() => orders.id, { onDelete: "cascade" }),
   provider: text("provider").notNull(),
   method: text("method").notNull(), // "card" | "wallet"
+  /**
+   * The connection's mode when this attempt was created. A `test` attempt can
+   * only exist for an owner preview (shoppers are never offered a test-mode
+   * gateway), so only a `test` attempt may be paid by a not-live transaction.
+   */
+  mode: text("mode").notNull().default("live"), // "test" | "live"
   amount: numeric("amount").notNull(),
   amountMinor: integer("amount_minor").notNull(),
   currency: text("currency").notNull(),
   /** The gateway's order id: inside the signed callback string, so it is how a callback finds its order. */
   gatewayOrderId: text("gateway_order_id"),
   intentionId: text("intention_id"),
+  /** The hosted checkout page for this attempt — reused while the attempt is still open, so two tabs share one payable session. */
+  checkoutUrl: text("checkout_url"),
+  /** When the gateway's own payment window for this attempt ends (the `expiration` we sent). Always before the order's `payment_due_at`. */
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
   /**
    * PAYMENT PROCESSING ONLY. Paymob requires a billing email on every payment;
    * this is the address the shopper gave for that, kept so a retry can resend
@@ -110,8 +127,10 @@ export const paymentGatewayEvents = pgTable("payment_gateway_events", {
   orderId: uuid("order_id"),
   kind: text("kind").notNull(), // payment | reversal | child | invalid
   signatureValid: boolean("signature_valid").notNull(),
-  /** applied | duplicate | ignored | failed_attempt | flagged:<code> */
+  /** applied | duplicate | ignored | failed_attempt | unverified | flagged:<code> */
   outcome: text("outcome"),
+  /** How many times the payments worker asked the gateway to confirm an `unverified` event. */
+  verificationAttempts: integer("verification_attempts").notNull().default(0),
   rawPayload: jsonb("raw_payload").notNull(),
   processedAt: timestamp("processed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -135,8 +154,18 @@ export const gatewayRefundAttempts = pgTable("gateway_refund_attempts", {
   provider: text("provider").notNull(),
   amount: numeric("amount").notNull(),
   amountMinor: integer("amount_minor").notNull(),
-  /** requested | confirmed | recorded | declined | unknown */
+  /** requested | confirmed | recorded | declined | unknown | released */
   status: text("status").notNull().default("requested"),
+  /**
+   * The validated request — kind, lines, reason, shift, who authorized it —
+   * recorded verbatim once the gateway confirms. Recording reads THIS, never a
+   * resubmitted body, so what was validated before the money moved is what is
+   * written after.
+   */
+  request: jsonb("request"),
+  /** An owner settled an `unknown` attempt by hand after checking the gateway. */
+  resolvedByUserId: uuid("resolved_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   processorTxnId: text("processor_txn_id"),
   refundId: uuid("refund_id"),
   failureReason: text("failure_reason"),
