@@ -50,6 +50,11 @@ export default async function CheckoutSettingsPage() {
                 <label className="flex items-center gap-1.5">
                   <input type="checkbox" name="required" defaultChecked={f.required} disabled={f.locked} className="size-4" /> Required
                 </label>
+                {f.key === "email" && (
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" name="receiptEmail" defaultChecked={f.receiptEmail === true} className="size-4" /> Send the tax receipt to this address
+                  </label>
+                )}
                 {/* A disabled checkbox is not submitted: locked fields post their fixed values. */}
                 {f.locked && <><input type="hidden" name="active" value="on" /><input type="hidden" name="required" value="on" /></>}
               </div>
@@ -71,6 +76,14 @@ export default async function CheckoutSettingsPage() {
                   <Input id={`${f.key}-placeholderAr`} name="placeholderAr" dir="rtl" defaultValue={f.placeholderAr ?? ""} maxLength={80} />
                 </div>
               </div>
+              {f.key === "email" && (
+                <p className="text-xs text-muted-foreground" data-testid="receipt-email-rule">
+                  Tax receipts (ETA) go only to an address the shopper gives for that purpose. Tick &ldquo;Send the tax receipt to this
+                  address&rdquo; only if this field asks for the buyer&rsquo;s own email; your checkout then asks for one email instead of two.
+                  If you relabel this field for anything else (a gift recipient, a company contact), leave it unticked: the checkout keeps
+                  its own tax-receipt email input and this address is stored with the order only.
+                </p>
+              )}
               <div><SubmitButton variant="outline" size="sm">Save</SubmitButton></div>
             </ToastForm>
           </Card>

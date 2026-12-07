@@ -1,0 +1,1 @@
+ALTER TABLE "checkout_fields" ADD COLUMN "receipt_email" boolean DEFAULT false NOT NULL;

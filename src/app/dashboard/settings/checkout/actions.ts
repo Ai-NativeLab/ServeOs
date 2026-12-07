@@ -15,6 +15,7 @@ export async function saveCheckoutFieldAction(formData: FormData): Promise<void 
       key: String(formData.get("key") ?? ""),
       active: formData.get("active") === "on",
       required: formData.get("required") === "on",
+      receiptEmail: formData.get("receiptEmail") === "on",
       labelEn: str("labelEn"), labelAr: str("labelAr"),
       placeholderEn: str("placeholderEn"), placeholderAr: str("placeholderAr"),
     }, await actionAudit(ctx));

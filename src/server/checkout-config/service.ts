@@ -50,7 +50,10 @@ export async function saveCheckoutField(
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "checkout_config.updated", entityType: "checkout_field", entityId: row.id,
       summary: `Checkout field "${cfg.key}" updated`,
-      metadata: { key: cfg.key, active: cfg.active, required: cfg.required, labelEn: cfg.labelEn, labelAr: cfg.labelAr, roleKey: audit?.roleKey ?? null },
+      metadata: {
+        key: cfg.key, active: cfg.active, required: cfg.required, labelEn: cfg.labelEn, labelAr: cfg.labelAr,
+        receiptEmail: cfg.receiptEmail, roleKey: audit?.roleKey ?? null,
+      },
       actorType: audit?.actorType,
     }, tx);
   });
@@ -75,8 +78,9 @@ export async function moveCheckoutField(
     let movedId = "";
     for (const [n, f] of fields.entries()) {
       const { key: k, labelEn, labelAr, placeholderEn, placeholderAr, required, active } = f;
+      const receiptEmail = f.receiptEmail === true;
       const [row] = await tx.insert(checkoutFields)
-        .values({ tenantId, key: k, labelEn, labelAr, placeholderEn, placeholderAr, required, active, position: n + 1 })
+        .values({ tenantId, key: k, labelEn, labelAr, placeholderEn, placeholderAr, required, active, receiptEmail, position: n + 1 })
         .onConflictDoUpdate({ target: [checkoutFields.tenantId, checkoutFields.key], set: { position: n + 1, updatedAt: new Date() } })
         .returning({ id: checkoutFields.id });
       if (k === key) movedId = row.id;

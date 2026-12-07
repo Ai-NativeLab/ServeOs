@@ -10,7 +10,7 @@ import { isUuid } from "@/lib/uuid";
 import { paymentMethodEnum } from "@/server/ordering/schema";
 import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
 import { CheckoutFieldError } from "@/server/checkout-config/errors";
-import { validateCheckoutAnswers, checkoutFieldLabel } from "@/lib/checkout-fields";
+import { validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail } from "@/lib/checkout-fields";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -76,7 +76,9 @@ export async function POST(req: NextRequest) {
     // it: a non-string is absent rather than the literal "undefined" that
     // `String(...)` would produce. The address itself is validated in
     // `placeOrder`, with the other order-shape rules.
-    customerEmail: typeof body.customerEmail === "string" ? body.customerEmail : undefined,
+    // Spec §2: the store's own email field is the receipt address only when
+    // the merchant designated it so; otherwise only the fixed receipt input.
+    customerEmail: taxReceiptEmail(fields, checked.values, typeof body.customerEmail === "string" ? body.customerEmail : undefined).value,
     notes: checked.values.notes,
     checkoutAnswers: checked.answers,
     // Recorded on the order. Only a supported locale is passed on — the

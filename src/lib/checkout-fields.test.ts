@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  resolveCheckoutFields, validateCheckoutAnswers, normalizeFieldConfig, checkoutFieldLabel,
+  resolveCheckoutFields, validateCheckoutAnswers, normalizeFieldConfig, checkoutFieldLabel, taxReceiptEmail,
   CHECKOUT_FIELD_LIMITS, type CheckoutFieldRow,
 } from "./checkout-fields";
 
@@ -46,6 +46,25 @@ describe("resolveCheckoutFields", () => {
     ], "EG");
     expect(fields.find((f) => f.key === "custom_1")?.active).toBe(false);
     expect(fields.find((f) => f.key === "custom_2")?.active).toBe(true);
+  });
+});
+
+describe("the tax-receipt email (spec §2)", () => {
+  const answers = { email: "gift@friend.co" };
+  it("never comes from the store's email field unless the merchant designated it the receipt email", () => {
+    const relabelled = resolveCheckoutFields([row({ key: "email", active: true, labelEn: "Gift recipient's email", labelAr: "بريد المستلم" })], "EG");
+    expect(taxReceiptEmail(relabelled, answers, "me@shopper.co")).toEqual({ source: "fixed", value: "me@shopper.co" });
+  });
+  it("comes from the store's email field when designated and shown", () => {
+    const designated = resolveCheckoutFields([row({ key: "email", active: true, receiptEmail: true })], "EG");
+    expect(taxReceiptEmail(designated, answers, "ignored@x.co")).toEqual({ source: "registry", value: "gift@friend.co" });
+    const hidden = resolveCheckoutFields([row({ key: "email", active: false, receiptEmail: true })], "EG");
+    expect(taxReceiptEmail(hidden, answers, "me@shopper.co")).toEqual({ source: "fixed", value: "me@shopper.co" });
+  });
+  it("can only be designated on the email field", () => {
+    expect(() => normalizeFieldConfig({ key: "custom_1", active: true, labelEn: "A", labelAr: "ب", receiptEmail: true }, "EG")).toThrow(/email field/);
+    expect(normalizeFieldConfig({ key: "email", active: true, receiptEmail: true }, "EG").receiptEmail).toBe(true);
+    expect(normalizeFieldConfig({ key: "email", active: true }, "EG").receiptEmail).toBe(false);
   });
 });
 
@@ -114,6 +133,12 @@ describe("validateCheckoutAnswers", () => {
   it("drops answers to fields that are switched off and ignores non-string values", () => {
     const r = validateCheckoutAnswers(fields, { ...base, custom_2: "sneaky", email: 42 }, "EG");
     expect(r.ok && r.answers.map((a) => a.key)).toEqual(["phone2"]);
+  });
+
+  it("stores the second phone normalised the way the main phone is (spaces, dashes, Arabic digits)", () => {
+    const r = validateCheckoutAnswers(fields, { ...base, phone2: "٠١١ ١٢٣٤-٥٦٧٨" }, "EG");
+    expect(r.ok && r.answers.find((a) => a.key === "phone2")?.value).toBe("01112345678");
+    expect(r.ok && r.values.phone2).toBe("01112345678");
   });
 
   it("checks the Saudi national address shape and stores it upper-cased", () => {

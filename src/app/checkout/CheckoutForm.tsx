@@ -18,7 +18,7 @@ import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
 import { groupAreas, OTHER_AREAS, type CheckoutArea } from "./area-choice";
 import {
-  resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, COLUMN_FIELDS,
+  resolveCheckoutFields, validateCheckoutAnswers, checkoutFieldLabel, taxReceiptEmail, COLUMN_FIELDS,
   type ResolvedCheckoutField, type CheckoutFieldKey,
 } from "@/lib/checkout-fields";
 
@@ -125,7 +125,9 @@ export function CheckoutForm({
     [checkoutFields, country],
   );
   const [extra, setExtra] = useState<Partial<Record<CheckoutFieldKey, string>>>({});
-  const registryEmail = fields.some((f) => f.key === "email");
+  // The store's email field doubles as the tax-receipt input ONLY when the
+  // merchant designated it so (spec §2); a relabelled one is just a contact field.
+  const registryEmail = taxReceiptEmail(fields, {}, undefined).source === "registry";
   const [payMethod, setPayMethod] = useState<string>(initialPayMethod);
   const [payRef, setPayRef] = useState("");
   // Payment receipt (optional): the prepared file, its preview, and the id an
@@ -338,9 +340,9 @@ export function CheckoutForm({
           checkoutFields: Object.fromEntries(
             fields.filter((f) => !COLUMN_FIELDS.has(f.key)).map((f) => [f.key, extra[f.key] ?? ""]),
           ),
-          // One email input on a fiscal checkout: the store's own email field
-          // when it asks for one, else the tax-receipt field (spec §2).
-          ...checkoutEmailPayload(fiscalEnabled, registryEmail ? (extra.email ?? "") : email),
+          // The tax-receipt address (spec §2): the store's email field when the
+          // merchant designated it the receipt email, else the fixed receipt input.
+          ...checkoutEmailPayload(fiscalEnabled, taxReceiptEmail(fields, extra, email).value ?? ""),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
           scheduledFor: when === "scheduled" ? slotIso : undefined,
@@ -638,8 +640,9 @@ export function CheckoutForm({
             gate the order because the restaurant cannot deliver without them; a
             tax receipt is the seller's obligation to FILE, not the buyer's to
             receive, so a blank here costs the customer their emailed copy and
-            nothing else. When the store's own email field is on, that one input
-            serves both (spec §2), so this one is not shown twice. */}
+            nothing else. When the merchant designated the store's own email
+            field as the receipt email, that one input serves both (spec §2), so
+            this one is not shown twice; a merely relabelled field never does. */}
         {fiscalEnabled && !registryEmail && (
           <div className="grid gap-1.5">
             <Label htmlFor="co-email">{t("checkout.email")}</Label>

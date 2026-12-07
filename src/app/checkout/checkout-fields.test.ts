@@ -49,6 +49,24 @@ describe("CheckoutForm renders the store's checkout fields (G4, #226)", () => {
   });
 });
 
+describe("CheckoutForm's tax-receipt email on a fiscal store (spec §2)", () => {
+  const renderFiscal = (fields: ReturnType<typeof resolveCheckoutFields>) => renderToStaticMarkup(React.createElement(
+    LocaleProvider, { locale: "en" }, React.createElement(CheckoutForm, { ...props, initialCart: cart, checkoutFields: fields, fiscalEnabled: true }),
+  ));
+
+  it("keeps its own receipt input when the store's email field is only relabelled, not designated", () => {
+    const html = renderFiscal(resolveCheckoutFields([row({ key: "email", labelEn: "Gift recipient's email", labelAr: "بريد المستلم" })], "EG"));
+    expect(html).toContain('id="co-field-email"');
+    expect(html).toContain('id="co-email"');
+  });
+
+  it("asks once when the merchant designated the email field as the receipt email", () => {
+    const html = renderFiscal(resolveCheckoutFields([row({ key: "email", receiptEmail: true })], "EG"));
+    expect(html).toContain('id="co-field-email"');
+    expect(html).not.toContain('id="co-email"');
+  });
+});
+
 describe("CheckoutForm asks for the governorate, then the area (G4, #226)", () => {
   const gov = { id: "g-c", nameEn: "Cairo", nameAr: "القاهرة", sortOrder: 0 };
   const areas = [

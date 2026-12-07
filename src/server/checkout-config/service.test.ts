@@ -70,6 +70,17 @@ describe("checkout field registry", () => {
     expect(await actions(t.id)).toEqual([]);
   });
 
+  it("stores the merchant's tax-receipt designation on the email field, keeps it across a move, and audits it", async () => {
+    const t = await tenant("cf-receipt");
+    await saveCheckoutField(t.id, { key: "email", active: true, receiptEmail: true }, audit);
+    await moveCheckoutField(t.id, "email", "up", audit);
+    expect((await getCheckoutFields(t.id)).find((f) => f.key === "email")?.receiptEmail).toBe(true);
+    await saveCheckoutField(t.id, { key: "email", active: true, labelEn: "Gift recipient's email" }, audit);
+    expect((await getCheckoutFields(t.id)).find((f) => f.key === "email")?.receiptEmail).toBe(false);
+    const rows = await withTenant(t.id, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.tenantId, t.id)));
+    expect(rows.filter((r) => r.action === "checkout_config.updated").map((r) => (r.metadata as { receiptEmail?: boolean }).receiptEmail)).toEqual([true, false]);
+  });
+
   it("offers the national address to a Saudi store", async () => {
     const t = await tenant("cf-sa", "SA");
     await saveCheckoutField(t.id, { key: "national_address", active: true, required: true }, audit);

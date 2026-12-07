@@ -179,6 +179,17 @@ describe("/api/orders checkout fields (G4, #226)", () => {
     expect(sent.checkoutAnswers).toEqual([{ key: "phone2", labelEn: "Other number", labelAr: "رقم آخر", value: "01112345678" }]);
   });
 
+  it("sends the tax receipt to the store's email field only when the merchant designated it", async () => {
+    const email = (receiptEmail: boolean): CheckoutFieldRow => ({ ...phone2({ key: "email", required: false, labelEn: "Gift recipient's email" }), receiptEmail });
+    fieldRows.current = [email(false)];
+    await POST(req({ checkoutFields: { email: "friend@gift.co" }, customerEmail: "me@buyer.co" }));
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).customerEmail).toBe("me@buyer.co");
+    fieldRows.current = [email(true)];
+    await POST(req({ checkoutFields: { email: "me@buyer.co" }, customerEmail: "other@x.co" }));
+    expect((placeOrderMock.mock.lastCall?.[1] ?? {}).customerEmail).toBe("me@buyer.co");
+    fieldRows.current = [];
+  });
+
   it("drops the notes when the store switched the notes field off", async () => {
     fieldRows.current = [{ ...phone2({ key: "notes", required: false }), active: false }];
     await POST(req({ notes: "ring twice" }));

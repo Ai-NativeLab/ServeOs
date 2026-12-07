@@ -30,7 +30,7 @@ built-in defaults — no backfill, no seed.
 | `name` | active, required, 1st | Always active, always required (cannot be switched off). |
 | `phone` | active, required, 2nd | Always active, always required. Country mobile rule as today. |
 | `notes` | active, optional, 3rd | ≤ 500 characters. |
-| `phone2` | off | "Second phone". Same country mobile rule when filled. |
+| `phone2` | off | "Second phone". Same country mobile rule when filled; stored normalised like the main phone (`normalizePhone`). |
 | `email` | off | Shape check (`isEmailShaped`), ≤ 254. See §2. |
 | `national_address` | off, **SA stores only** | Saudi short national address: 4 letters + 4 digits (`RRRD2929`), spaces ignored, stored upper-case. |
 | `custom_1` … `custom_3` | off | Free text ≤ 200. Activating one needs both an English and an Arabic label. |
@@ -77,10 +77,22 @@ them to read.
 
 `orders.customer_email` is purpose-limited to the customer's own ETA document. The
 registry's `email` field is the order's contact address and is stored in
-`checkout_answers`. For a fiscal tenant (EG + ETA active) the checkout shows **one**
-email input: the registry field when active, otherwise the existing optional
-tax-receipt field; either way the same value is also sent as `customerEmail`, so
-the customer still gets their receipt. Neither copy may be used for marketing.
+`checkout_answers`. Neither copy may be used for marketing.
+
+**The tax-receipt address comes from one of two places only (review fix):**
+
+- the registry `email` field, **only when the merchant designated it** the receipt
+  email (`checkout_fields.receipt_email`, the "Send the tax receipt to this address"
+  box on Settings → Checkout; refused on any other key) and it is shown — then the
+  fiscal checkout shows that one input and its value is also `customerEmail`;
+- otherwise the checkout's fixed, optional tax-receipt input, shown beside any
+  registry email field.
+
+A field the merchant merely relabelled ("Gift recipient's email") is never sent a
+receipt. `taxReceiptEmail()` in `src/lib/checkout-fields.ts` decides for both the form
+and `/api/orders`; the route derives `customerEmail` from the registry answer when
+designated, ignoring the body's copy. The settings page states the rule under the
+email field.
 
 ## 3. Structured areas — governorate, then area (decided: extend, not replace)
 
@@ -106,7 +118,13 @@ snapshot (`delivery_area_name_snapshot`) and every report keep working unchanged
 - **Import:** on Settings → Fulfillment, per branch: choose governorates and a fee,
   minimum and ETA; the import creates the governorates (once per store, matched by
   `code`) and their areas in that branch, **active**, skipping any area name the
-  governorate already has in that branch. The merchant then edits each area's fee,
+  governorate already has in that branch. An area the branch already has **without**
+  a governorate and with the same name (English or Arabic; case and spaces ignored)
+  is attached to the governorate instead of duplicated, keeping its fee, minimum and
+  ETA; the result lists it (`areasMatched`) and the dashboard toast names it. Imports
+  of one store are serialised by a transaction advisory lock, so a double submit
+  skips instead of failing on the governorate unique index. The ETA is capped at
+  1,440 minutes on import, create and edit alike. The merchant then edits each area's fee,
   minimum, ETA, governorate and active flag inline. Audited as one
   `branch.delivery_areas.imported` event.
 

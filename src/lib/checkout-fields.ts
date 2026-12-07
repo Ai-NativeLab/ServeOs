@@ -6,7 +6,7 @@
  */
 import { en } from "./i18n/en";
 import { ar } from "./i18n/ar";
-import { isValidCustomerPhone, type CountryCode } from "./phone";
+import { isValidCustomerPhone, normalizePhone, type CountryCode } from "./phone";
 
 export const CHECKOUT_FIELD_KEYS = [
   "name", "phone", "notes", "phone2", "email", "national_address", "custom_1", "custom_2", "custom_3",
@@ -34,6 +34,9 @@ export type CheckoutFieldRow = {
   required: boolean;
   active: boolean;
   position: number;
+  /** `email` only: the merchant designated this field as the tax-receipt
+   *  address (spec §2). Absent/false = it is a contact address and nothing more. */
+  receiptEmail?: boolean;
 };
 
 export type ResolvedCheckoutField = CheckoutFieldRow & {
@@ -98,6 +101,7 @@ export function resolveCheckoutFields(rows: CheckoutFieldRow[], country: Country
         labelEn: r?.labelEn ?? null, labelAr: r?.labelAr ?? null,
         placeholderEn: r?.placeholderEn ?? null, placeholderAr: r?.placeholderAr ?? null,
         active: r?.active ?? d.active, required: r?.required ?? d.required, position: r?.position ?? d.position,
+        receiptEmail: key === "email" && r?.receiptEmail === true,
       };
       if (base.locked) return { ...base, active: true, required: true };
       if (isCustom(key) && (!base.labelEn || !base.labelAr)) return { ...base, active: false };
@@ -125,6 +129,7 @@ export type CheckoutFieldConfigInput = {
   labelEn?: string | null; labelAr?: string | null;
   placeholderEn?: string | null; placeholderAr?: string | null;
   required?: boolean; active?: boolean;
+  receiptEmail?: boolean;
 };
 
 /** What the dashboard may save for one field. Throws `CheckoutFieldConfigError` with a merchant-facing message. */
@@ -151,7 +156,30 @@ export function normalizeFieldConfig(input: CheckoutFieldConfigInput, country: C
   if (isCustom(key) && active && (!labelEn || !labelAr)) {
     throw new CheckoutFieldConfigError("A custom field needs an English and an Arabic label before it can be shown");
   }
-  return { key, labelEn, labelAr, placeholderEn, placeholderAr, active, required };
+  const receiptEmail = input.receiptEmail === true;
+  if (receiptEmail && key !== "email") {
+    throw new CheckoutFieldConfigError("Only the email field can be the tax-receipt email");
+  }
+  return { key, labelEn, labelAr, placeholderEn, placeholderAr, active, required, receiptEmail };
+}
+
+/**
+ * Where an ETA tax receipt is sent (spec §2). Only from the store's `email`
+ * field when the merchant DESIGNATED it the receipt email and it is shown;
+ * otherwise only from the checkout's own fixed tax-receipt input. A field the
+ * merchant merely relabelled ("Gift recipient's email") is never used: the
+ * address it holds may not be the buyer's. The form and the order route both
+ * decide with this.
+ */
+export function taxReceiptEmail(
+  fields: ResolvedCheckoutField[], answers: Partial<Record<string, unknown>>, fixedInput: string | undefined,
+): { source: "registry" | "fixed"; value: string | undefined } {
+  const designated = fields.find((f) => f.key === "email" && f.active && f.receiptEmail);
+  if (designated) {
+    const v = answers.email;
+    return { source: "registry", value: typeof v === "string" ? v : undefined };
+  }
+  return { source: "fixed", value: fixedInput };
 }
 
 const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -194,7 +222,11 @@ export function validateCheckoutAnswers(
     }
     if (v.length > limitFor(f.kind)) return { ok: false, key: f.key, reason: "too_long" };
     if (f.kind === "email" && !EMAIL_SHAPE.test(v)) return { ok: false, key: f.key, reason: "invalid" };
-    if (f.kind === "phone" && f.key !== "phone" && !isValidCustomerPhone(v, country)) return { ok: false, key: f.key, reason: "invalid" };
+    if (f.kind === "phone" && f.key !== "phone") {
+      if (!isValidCustomerPhone(v, country)) return { ok: false, key: f.key, reason: "invalid" };
+      // Stored like the main phone (`placeOrder` normalises that one).
+      v = normalizePhone(v);
+    }
     if (f.kind === "national_address") {
       v = v.replace(/\s+/g, "").toUpperCase();
       if (!NATIONAL_ADDRESS.test(v)) return { ok: false, key: f.key, reason: "invalid" };

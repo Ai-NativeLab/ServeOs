@@ -19,6 +19,9 @@ export const checkoutFields = pgTable("checkout_fields", {
   required: boolean("required").notNull().default(false),
   active: boolean("active").notNull().default(false),
   position: integer("position").notNull().default(0),
+  /** `email` only: the merchant designated this field as the ETA tax-receipt
+   *  address (spec §2). False = a contact address, never sent a receipt. */
+  receiptEmail: boolean("receipt_email").notNull().default(false),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [uniqueIndex("checkout_fields_tenant_key").on(t.tenantId, t.key)]);
 
