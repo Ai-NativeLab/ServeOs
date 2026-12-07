@@ -150,8 +150,9 @@ to fiscal documents.
 
 - `sendToCourier(tenantId, orderId, { courier }, actor)`: refuses unless the
   order is `shipping`, has no active shipment, is in `confirmed | preparing |
-  ready`, its payment is not `pending_verification`, and the courier is
-  connected. The cash-on-delivery amount is the order's **server** total when
+  ready`, its payment is `unpaid` or `paid` (not `pending_verification`,
+  `partially_paid` or refunded — the cash to collect would be unclear), no
+  prescription review is pending, and the courier is connected. The cash-on-delivery amount is the order's **server** total when
   `paymentStatus` is `unpaid`, and `0` when it is `paid` (a prepaid order is not
   collected twice). The courier call is made **outside** the database
   transaction; the shipment row and the `awaiting_pickup` transition then commit

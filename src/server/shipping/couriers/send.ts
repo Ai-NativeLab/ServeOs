@@ -102,7 +102,10 @@ export async function sendToCourier(tenantId: string, orderId: string, courier: 
         id: shipmentId, tenantId, orderId, courierAccountId: account.id, courier,
         courierShipmentId: created.courierShipmentId, trackingNumber: created.trackingNumber,
         trackingUrl: provider.trackingUrl(created.trackingNumber), codAmount,
-        courierStatus: "created", courierStatusAt: new Date(), milestone: "awaiting_pickup",
+        // `courier_status_at` stays null: it orders COURIER events, and our own
+        // clock must not outrank the courier's first one (clock skew would
+        // otherwise drop a real pickup as "stale").
+        courierStatus: "created", milestone: "awaiting_pickup",
         createdByUserId: audit?.actorUserId ?? null,
       });
       await tx.update(orders).set({ status: "awaiting_pickup", updatedAt: new Date() }).where(eq(orders.id, orderId));

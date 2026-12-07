@@ -63,6 +63,16 @@ describe("sendToCourier", () => {
     expect(evt.metadata).toMatchObject({ courier: "fake", trackingNumber: sent.trackingNumber, after: "awaiting_pickup" });
   });
 
+  it("does not let our own clock outrank the courier's: the first courier event applies even if stamped before the send", async () => {
+    const { applyCourierEvent } = await import("./progress");
+    const s = await confirmed("send-skew");
+    const sent = await sendToCourier(s.tenantId, s.orderId, "fake");
+    const before = new Date(Date.now() - 60_000); // courier clock a minute behind ours
+    const r = await applyCourierEvent(s.tenantId, "fake", { trackingNumber: sent.trackingNumber, code: "picked_up", text: null, milestone: "picked_up", occurredAt: before, dedupeKey: "skew-1", raw: {} }, "webhook");
+    expect(r.outcome).toBe("applied");
+    expect((await getOrder(s.tenantId, s.orderId)).status).toBe("in_delivery");
+  });
+
   it("collects nothing for a prepaid order", async () => {
     const s = await confirmed("send-prepaid");
     await withTenant(s.tenantId, (tx) => tx.update(orders).set({ paymentStatus: "paid" }).where(eq(orders.id, s.orderId)));
