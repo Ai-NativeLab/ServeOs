@@ -9,6 +9,8 @@ import { RestaurantStorefront } from "./templates/RestaurantStorefront";
 import { RetailStorefront } from "./templates/RetailStorefront";
 import { PharmacyStorefront } from "./templates/PharmacyStorefront";
 import { TimberStorefront } from "./templates/TimberStorefront";
+import { OnlineStoreStorefront } from "./templates/OnlineStoreStorefront";
+import { en as EN } from "@/lib/i18n/en";
 import { CartBar } from "./CartBar";
 import { CheckoutForm } from "@/app/checkout/CheckoutForm";
 import { AccountForms } from "@/app/account/AccountForms";
@@ -206,5 +208,69 @@ describe("Arabic checkout, account and order status render no English interface 
       }));
       expect(latinLeftovers(html), status).toEqual([]);
     }
+  });
+});
+
+describe("online store (S1): the store template and the shipping checkout", () => {
+  const implicit = { ...branch, name: "نايل ثريدز", address: null, openingHours: [] } as unknown as Branch;
+  const storeProps = (locale: Locale) => ({
+    ...shellProps(locale), branches: [implicit], activeBranch: implicit,
+    branchSummaries: [{ id: "b-1", name: "نايل ثريدز", open: true }],
+    openState: { open: true, closesAt: null } as never, openLabel: "Open", etaLabel: locale === "ar" ? "التوصيل خلال 2–4 أيام" : "Delivery in 2–4 days",
+  });
+
+  it("renders the store in Arabic with no English interface text", () => {
+    const html = render("ar", React.createElement(OnlineStoreStorefront, storeProps("ar")));
+    expect(latinLeftovers(html)).toEqual([]);
+    expect(html).toContain("المنتجات");
+    expect(html).toContain("التوصيل خلال 2–4 أيام");
+  });
+
+  it("says nothing about opening hours or branches", () => {
+    const html = render("en", React.createElement(OnlineStoreStorefront, storeProps("en")));
+    expect(html).toContain("Products");
+    expect(html).toContain("Delivery in 2–4 days");
+    // The shell would print the open label beside the hero; the store template drops it.
+    expect(html).not.toMatch(new RegExp(`>${EN["store.open"]}<`));
+    expect(html).not.toContain(EN["store.closedPreorder"]);
+  });
+
+  it("still tells shoppers when the store is paused", () => {
+    const html = render("ar", React.createElement(OnlineStoreStorefront, { ...storeProps("ar"), paused: true }));
+    expect(latinLeftovers(html)).toEqual([]);
+    expect(html).toContain("لا نستقبل طلبات حالياً.");
+  });
+
+  const zones = [{
+    id: "z-1", nameEn: "Cairo & Giza", nameAr: "القاهرة والجيزة", areas: ["القاهرة", "الجيزة"],
+    fee: 50, freeShippingThreshold: 1000, etaMinDays: 2, etaMaxDays: 4,
+  }];
+  const shippingCheckout = { ...checkoutProps, fulfilmentOptions: ["shipping" as const], shippingZones: zones };
+
+  it("the shipping checkout in Arabic: a full address, no slot picker, no pickup", () => {
+    const html = render("ar", React.createElement(CheckoutForm, shippingCheckout));
+    expect(latinLeftovers(html)).toEqual([]);
+    for (const label of ["عنوان الشحن", "المحافظة", "اختر المحافظة", "المدينة / الحي", "الشارع ورقم العقار", "علامة مميزة (اختياري)"]) {
+      expect(html, label).toContain(label);
+    }
+    expect(html).toMatch(/<optgroup label="القاهرة والجيزة">/);
+    expect(html).toContain('value="z-1|الجيزة"');
+    expect(html).not.toContain(">استلام<");   // no pickup segment (cash "عند الاستلام" is fine)
+    expect(html).not.toContain('data-testid="slot"');
+  });
+
+  it("the shipping checkout in English", () => {
+    const html = render("en", React.createElement(CheckoutForm, { ...shippingCheckout, shippingZones: [{ ...zones[0], areas: ["Cairo", "Giza"] }] }));
+    expect(html).toContain("Shipping address");
+    expect(html).toContain("Governorate");
+    expect(html).toMatch(/<optgroup label="Cairo &amp; Giza">/);
+    expect(html).not.toMatch(/>pickup</i);
+    expect(html).not.toContain("Schedule");
+  });
+
+  it("a retailer with a zone gets shipping as a third choice, delivery still first", () => {
+    const html = render("en", React.createElement(CheckoutForm, { ...checkoutProps, fulfilmentOptions: ["delivery", "pickup", "shipping"] as const, shippingZones: zones }));
+    const segments = [...html.matchAll(/<button type="button" class="[^"]*capitalize[^"]*">([^<]+)<\/button>/g)].map((m) => m[1]);
+    expect(segments).toEqual(["delivery", "pickup", "shipping"]);
   });
 });
