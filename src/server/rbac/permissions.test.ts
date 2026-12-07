@@ -122,3 +122,12 @@ describe("fiscal:manage (Spec 11)", () => {
     expect(PERMISSIONS).toContain("fiscal:manage");
   });
 });
+
+describe("promotions permissions", () => {
+  it("owners and managers manage promotions; staff do not", () => {
+    expect(ROLE_PERMISSIONS.owner).toContain("promotions:manage");
+    expect(ROLE_PERMISSIONS.manager).toContain("promotions:manage");
+    expect(ROLE_PERMISSIONS.staff).not.toContain("promotions:manage");
+    expect(ROLE_PERMISSIONS.pharmacist).not.toContain("promotions:manage");
+  });
+});

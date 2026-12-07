@@ -146,7 +146,10 @@ is recorded on `order_promotions.delivery_discount`, so every fiscal identity
 
 ## 7. Records
 
-- `orders.promotion_discount_amount` — Σ promotion money on the order (lines + delivery).
+- No new column on `orders`: an order's promotion total is Σ `order_promotions`
+  (line + delivery). (A column was tried and dropped — it changes the `Order` row
+  type that existing fiscal fixtures spell out literally, and those tests stay
+  unchanged.)
 - `order_promotions` — one row per order × promotion: the promotion id (nullable, see §9),
   code and names as applied, type, line amount, delivery discount, customer id/phone
   the use was counted against, and an `over_limit` flag.

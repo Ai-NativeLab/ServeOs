@@ -1,0 +1,367 @@
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { withTenant } from "@/db/with-tenant";
+import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
+import { emptyFingerprint } from "@/server/audit/fingerprint";
+import { products, categories } from "@/server/catalog/schema";
+import { branches } from "@/server/branches/schema";
+import { isUuid } from "@/lib/uuid";
+import {
+  COUPON_CODE_PATTERN, PROMOTION_CHANNELS, PROMOTION_TYPES, isValidTime, normalizeCouponCode, ruleUnavailability,
+  type PromotionChannel, type PromotionRule, type PromotionType, type WeeklyWindow,
+} from "@/lib/promotion-rules";
+import { promotions, type NewPromotion, type Promotion } from "./schema";
+import { DuplicateCouponCodeError, PromotionNotFoundError, PromotionValidationError, type CouponRejection } from "./errors";
+
+type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
+
+/** What the dashboard sends. Amounts may arrive as strings (form fields) or numbers. */
+export type PromotionInput = {
+  nameEn: string;
+  nameAr?: string;
+  /** Empty or null = an automatic offer. */
+  code?: string | null;
+  type: PromotionType;
+  value?: string | number | null;
+  buyQuantity?: number | null;
+  getQuantity?: number | null;
+  productIds?: string[];
+  categoryIds?: string[];
+  getProductIds?: string[];
+  getCategoryIds?: string[];
+  branchIds?: string[];
+  channels?: PromotionChannel[];
+  minSubtotal?: string | number | null;
+  startsAt?: Date | null;
+  endsAt?: Date | null;
+  schedule?: WeeklyWindow[] | null;
+  usageLimit?: number | null;
+  perCustomerLimit?: number | null;
+  status?: "active" | "paused";
+};
+
+function auditCtx(tenantId: string, audit?: AuditActorInput) {
+  return { tenantId, actorUserId: audit?.actorUserId ?? null, fingerprint: audit?.fingerprint ?? emptyFingerprint() };
+}
+
+/** A non-negative 2dp amount as a numeric string, or null for blank. */
+function amountOrNull(raw: string | number | null | undefined, field: string, { positive }: { positive: boolean }): string | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(String(raw).trim());
+  if (!Number.isFinite(n) || n < 0 || (positive && n === 0)) throw new PromotionValidationError(`${field} must be ${positive ? "greater than 0" : "0 or more"}`);
+  if (Math.abs(n * 100 - Math.round(n * 100)) > 1e-6) {
+    throw new PromotionValidationError(`${field} can have at most 2 decimals`);
+  }
+  return (Math.round(n * 100) / 100).toFixed(2);
+}
+
+function positiveIntOrNull(raw: number | null | undefined, field: string): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (!Number.isInteger(raw) || raw < 1) throw new PromotionValidationError(`${field} must be a whole number of 1 or more`);
+  return raw;
+}
+
+function uuidList(raw: string[] | undefined, field: string): string[] {
+  const list = [...new Set(raw ?? [])];
+  if (!list.every(isUuid)) throw new PromotionValidationError(`${field} contains an invalid id`);
+  return list;
+}
+
+/**
+ * Turns dashboard input into the row to store, or throws a
+ * PromotionValidationError naming the first problem. Pure — the ids are
+ * checked against the tenant's catalog separately (`assertIdsBelong`).
+ */
+export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotion, "tenantId"> {
+  const nameEn = input.nameEn?.trim() ?? "";
+  if (!nameEn || nameEn.length > 120) throw new PromotionValidationError("name is required (120 characters at most)");
+  const nameAr = (input.nameAr ?? "").trim().slice(0, 120);
+  if (!PROMOTION_TYPES.includes(input.type)) throw new PromotionValidationError("unknown type");
+
+  const code = input.code && input.code.trim() ? normalizeCouponCode(input.code) : null;
+  if (code !== null && !COUPON_CODE_PATTERN.test(code)) {
+    throw new PromotionValidationError("code must be 3–32 letters, digits, - or _");
+  }
+
+  let value: string | null = null;
+  let buyQuantity: number | null = null;
+  let getQuantity: number | null = null;
+  if (input.type === "percentage") {
+    value = amountOrNull(input.value, "percentage", { positive: true });
+    if (value === null || Number(value) > 100) throw new PromotionValidationError("percentage must be between 0 and 100");
+  } else if (input.type === "fixed") {
+    value = amountOrNull(input.value, "amount", { positive: true });
+    if (value === null) throw new PromotionValidationError("amount is required");
+  } else if (input.type === "buy_x_get_y") {
+    buyQuantity = positiveIntOrNull(input.buyQuantity, "buy quantity");
+    getQuantity = positiveIntOrNull(input.getQuantity, "get quantity");
+    if (buyQuantity === null || getQuantity === null) throw new PromotionValidationError("buy and get quantities are required");
+    value = amountOrNull(input.value ?? 100, "reward percentage", { positive: true });
+    if (value === null || Number(value) > 100) throw new PromotionValidationError("reward percentage must be between 0 and 100");
+  }
+
+  const channels = [...new Set(input.channels ?? [...PROMOTION_CHANNELS])];
+  if (channels.length === 0 || !channels.every((c) => PROMOTION_CHANNELS.includes(c))) {
+    throw new PromotionValidationError("choose at least one channel");
+  }
+
+  const startsAt = input.startsAt ?? null;
+  const endsAt = input.endsAt ?? null;
+  if (startsAt && Number.isNaN(startsAt.getTime())) throw new PromotionValidationError("start date is invalid");
+  if (endsAt && Number.isNaN(endsAt.getTime())) throw new PromotionValidationError("end date is invalid");
+  if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) throw new PromotionValidationError("end must be after start");
+
+  let schedule: WeeklyWindow[] | null = null;
+  if (input.schedule && input.schedule.length > 0) {
+    schedule = input.schedule.map((w) => {
+      const days = [...new Set(w.days)].sort();
+      if (days.length === 0 || !days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) {
+        throw new PromotionValidationError("each time window needs at least one day");
+      }
+      if (!isValidTime(w.start) || !isValidTime(w.end) || w.start === w.end) {
+        throw new PromotionValidationError("each time window needs a start and a different end (HH:MM)");
+      }
+      return { days, start: w.start, end: w.end };
+    });
+  }
+
+  return {
+    nameEn, nameAr, code, type: input.type, value, buyQuantity, getQuantity,
+    productIds: uuidList(input.productIds, "products"),
+    categoryIds: uuidList(input.categoryIds, "categories"),
+    getProductIds: input.type === "buy_x_get_y" ? uuidList(input.getProductIds, "reward products") : [],
+    getCategoryIds: input.type === "buy_x_get_y" ? uuidList(input.getCategoryIds, "reward categories") : [],
+    branchIds: uuidList(input.branchIds, "branches"),
+    channels,
+    minSubtotal: amountOrNull(input.minSubtotal, "minimum order", { positive: false }),
+    startsAt, endsAt, schedule,
+    usageLimit: positiveIntOrNull(input.usageLimit, "usage limit"),
+    perCustomerLimit: positiveIntOrNull(input.perCustomerLimit, "per-customer limit"),
+    status: input.status === "paused" ? "paused" : "active",
+  };
+}
+
+/** Every referenced id must exist in THIS tenant (RLS scopes the lookups). */
+async function assertIdsBelong(tx: Tx, row: Omit<NewPromotion, "tenantId">): Promise<void> {
+  const productIds = [...(row.productIds ?? []), ...(row.getProductIds ?? [])];
+  const categoryIds = [...(row.categoryIds ?? []), ...(row.getCategoryIds ?? [])];
+  const branchIds = row.branchIds ?? [];
+  const count = async (ids: string[], table: typeof products | typeof categories | typeof branches) => {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) return true;
+    const found = await tx.select({ id: table.id }).from(table).where(inArray(table.id, unique));
+    return found.length === unique.length;
+  };
+  if (!(await count(productIds, products))) throw new PromotionValidationError("a selected product does not exist");
+  if (!(await count(categoryIds, categories))) throw new PromotionValidationError("a selected category does not exist");
+  if (!(await count(branchIds, branches))) throw new PromotionValidationError("a selected branch does not exist");
+}
+
+async function assertCodeFree(tx: Tx, code: string | null, exceptId?: string): Promise<void> {
+  if (!code) return;
+  const [taken] = await tx.select({ id: promotions.id }).from(promotions)
+    .where(and(eq(promotions.code, code), isNull(promotions.deletedAt))).limit(1);
+  if (taken && taken.id !== exceptId) throw new DuplicateCouponCodeError(code);
+}
+
+/** Postgres unique violation on the live-code index: the precheck lost a race. */
+function isCodeConflict(e: unknown): boolean {
+  const err = e as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } };
+  const c = err?.cause ?? err;
+  return c?.code === "23505" && c?.constraint === "promotions_tenant_code_live";
+}
+
+export async function listPromotions(tenantId: string): Promise<Promotion[]> {
+  return withTenant(tenantId, (tx) =>
+    tx.select().from(promotions).where(isNull(promotions.deletedAt)).orderBy(asc(promotions.createdAt)),
+  );
+}
+
+export async function getPromotion(tenantId: string, id: string): Promise<Promotion> {
+  if (!isUuid(id)) throw new PromotionNotFoundError();
+  const [row] = await withTenant(tenantId, (tx) =>
+    tx.select().from(promotions).where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).limit(1),
+  );
+  if (!row) throw new PromotionNotFoundError();
+  return row;
+}
+
+export async function createPromotion(tenantId: string, input: PromotionInput, audit?: AuditActorInput): Promise<Promotion> {
+  const values = normalizePromotionInput(input);
+  try {
+    return await withTenant(tenantId, async (tx) => {
+      await assertIdsBelong(tx, values);
+      await assertCodeFree(tx, values.code ?? null);
+      const [row] = await tx.insert(promotions).values({ ...values, tenantId }).returning();
+      await recordAuditEvent(auditCtx(tenantId, audit), {
+        action: "promotion.created", entityType: "promotion", entityId: row.id,
+        summary: `Promotion "${row.nameEn}" created${row.code ? ` (code ${row.code})` : ""}`,
+        metadata: { type: row.type, code: row.code, value: row.value, roleKey: audit?.roleKey ?? null },
+        actorType: audit?.actorType,
+      }, tx);
+      return row;
+    });
+  } catch (e) {
+    if (isCodeConflict(e)) throw new DuplicateCouponCodeError(values.code ?? "");
+    throw e;
+  }
+}
+
+export async function updatePromotion(tenantId: string, id: string, input: PromotionInput, audit?: AuditActorInput): Promise<Promotion> {
+  if (!isUuid(id)) throw new PromotionNotFoundError();
+  const values = normalizePromotionInput(input);
+  try {
+    return await withTenant(tenantId, async (tx) => {
+      const [before] = await tx.select().from(promotions).where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).limit(1);
+      if (!before) throw new PromotionNotFoundError();
+      await assertIdsBelong(tx, values);
+      await assertCodeFree(tx, values.code ?? null, id);
+      // usageCount is never written from input — only placement moves it.
+      const [row] = await tx.update(promotions).set({ ...values, updatedAt: new Date() })
+        .where(eq(promotions.id, id)).returning();
+      await recordAuditEvent(auditCtx(tenantId, audit), {
+        action: "promotion.updated", entityType: "promotion", entityId: id,
+        summary: `Promotion "${row.nameEn}" updated`,
+        metadata: {
+          before: { type: before.type, code: before.code, value: before.value, status: before.status, usageLimit: before.usageLimit },
+          after: { type: row.type, code: row.code, value: row.value, status: row.status, usageLimit: row.usageLimit },
+          roleKey: audit?.roleKey ?? null,
+        },
+        actorType: audit?.actorType,
+      }, tx);
+      return row;
+    });
+  } catch (e) {
+    if (isCodeConflict(e)) throw new DuplicateCouponCodeError(values.code ?? "");
+    throw e;
+  }
+}
+
+export async function setPromotionStatus(
+  tenantId: string, id: string, status: "active" | "paused", audit?: AuditActorInput,
+): Promise<Promotion> {
+  if (!isUuid(id)) throw new PromotionNotFoundError();
+  return withTenant(tenantId, async (tx) => {
+    const [row] = await tx.update(promotions).set({ status, updatedAt: new Date() })
+      .where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).returning();
+    if (!row) throw new PromotionNotFoundError();
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: status === "paused" ? "promotion.paused" : "promotion.resumed", entityType: "promotion", entityId: id,
+      summary: `Promotion "${row.nameEn}" ${status === "paused" ? "paused" : "resumed"}`,
+      metadata: { roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+    return row;
+  });
+}
+
+/** Soft delete: past orders and reports keep their reference, and the code
+ *  becomes free to issue again. */
+export async function deletePromotion(tenantId: string, id: string, audit?: AuditActorInput): Promise<void> {
+  if (!isUuid(id)) throw new PromotionNotFoundError();
+  await withTenant(tenantId, async (tx) => {
+    const [row] = await tx.update(promotions).set({ deletedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).returning();
+    if (!row) throw new PromotionNotFoundError();
+    await recordAuditEvent(auditCtx(tenantId, audit), {
+      action: "promotion.deleted", entityType: "promotion", entityId: id,
+      summary: `Promotion "${row.nameEn}" deleted`,
+      metadata: { code: row.code, usageCount: row.usageCount, roleKey: audit?.roleKey ?? null }, actorType: audit?.actorType,
+    }, tx);
+  });
+}
+
+export type RuleFilter = {
+  channel?: PromotionChannel;
+  branchId?: string;
+  /** Coupons are left out unless asked for: the storefront is served
+   *  automatic offers only, and learns a coupon by its code. */
+  includeCoupons?: boolean;
+  /** One coupon by (normalised) code, in addition to the automatic offers. */
+  couponCode?: string;
+};
+
+function toRule(p: Promotion, productsByCategory: Map<string, string[]>): PromotionRule {
+  const expand = (productIds: string[], categoryIds: string[]): string[] | null => {
+    if (productIds.length === 0 && categoryIds.length === 0) return null;
+    return [...new Set([...productIds, ...categoryIds.flatMap((c) => productsByCategory.get(c) ?? [])])];
+  };
+  return {
+    id: p.id, nameEn: p.nameEn, nameAr: p.nameAr, code: p.code, type: p.type, value: p.value,
+    buyQuantity: p.buyQuantity, getQuantity: p.getQuantity,
+    productIds: expand(p.productIds, p.categoryIds),
+    getProductIds: expand(p.getProductIds, p.getCategoryIds),
+    branchIds: p.branchIds.length > 0 ? p.branchIds : null,
+    channels: p.channels,
+    minSubtotal: p.minSubtotal,
+    startsAt: p.startsAt ? p.startsAt.toISOString() : null,
+    endsAt: p.endsAt ? p.endsAt.toISOString() : null,
+    schedule: p.schedule && p.schedule.length > 0 ? p.schedule : null,
+    status: p.status,
+    usageLimit: p.usageLimit, usageCount: p.usageCount, perCustomerLimit: p.perCustomerLimit,
+  };
+}
+
+/**
+ * The rules every evaluator receives (spec §1): non-deleted promotions,
+ * optionally narrowed to a channel and branch, with category scope expanded
+ * into product ids. Paused and out-of-window rules are KEPT — the evaluator
+ * decides, so a coupon can be refused with the right reason. Runs on the
+ * caller's transaction, so `placeOrder` never takes a second connection.
+ */
+export async function loadPromotionRulesTx(tx: Tx, filter: RuleFilter = {}): Promise<PromotionRule[]> {
+  const rows = await tx.select().from(promotions).where(isNull(promotions.deletedAt)).orderBy(asc(promotions.id));
+  const code = filter.couponCode ? normalizeCouponCode(filter.couponCode) : null;
+  const wanted = rows.filter((p) => {
+    if (p.code !== null && !filter.includeCoupons && p.code !== code) return false;
+    if (filter.channel && !p.channels.includes(filter.channel)) return p.code !== null && p.code === code;
+    if (filter.branchId && p.branchIds.length > 0 && !p.branchIds.includes(filter.branchId)) return p.code !== null && p.code === code;
+    return true;
+  });
+  const categoryIds = [...new Set(wanted.flatMap((p) => [...p.categoryIds, ...p.getCategoryIds]))];
+  const productsByCategory = new Map<string, string[]>();
+  if (categoryIds.length > 0) {
+    const rowsByCat = await tx.select({ id: products.id, categoryId: products.categoryId }).from(products)
+      .where(inArray(products.categoryId, categoryIds));
+    for (const r of rowsByCat) productsByCategory.set(r.categoryId, [...(productsByCategory.get(r.categoryId) ?? []), r.id]);
+  }
+  return wanted.map((p) => toRule(p, productsByCategory));
+}
+
+export async function loadPromotionRules(tenantId: string, filter: RuleFilter = {}): Promise<PromotionRule[]> {
+  return withTenant(tenantId, (tx) => loadPromotionRulesTx(tx, filter));
+}
+
+export type CouponLookup = { ok: true; rule: PromotionRule } | { ok: false; reason: CouponRejection };
+
+/**
+ * The storefront's "Apply" button: finds the code and says whether it is
+ * live for this channel, branch and moment. The cart-dependent checks
+ * (minimum, scope) are the evaluator's, run in the browser with the returned
+ * rule and again at placement. Paused and unknown codes read the same —
+ * `invalid` — so a paused code does not advertise that it exists.
+ */
+export async function lookupCoupon(
+  tenantId: string, rawCode: string,
+  ctx: { channel: PromotionChannel; branchId: string; now?: Date; timeZone: string },
+): Promise<CouponLookup> {
+  const code = normalizeCouponCode(rawCode ?? "");
+  if (!COUPON_CODE_PATTERN.test(code)) return { ok: false, reason: "invalid" };
+  const rules = await loadPromotionRules(tenantId, { couponCode: code });
+  const rule = rules.find((r) => r.code === code);
+  if (!rule) return { ok: false, reason: "invalid" };
+  return couponAvailability(rule, { ...ctx, now: ctx.now ?? new Date() });
+}
+
+/** Maps a rule's unavailability onto the shopper-facing reasons (spec §11). */
+export function couponAvailability(
+  rule: PromotionRule, ctx: { channel: PromotionChannel; branchId: string; now: Date; timeZone: string },
+): CouponLookup {
+  const why = ruleUnavailability(rule, ctx);
+  switch (why) {
+    case null: return { ok: true, rule };
+    case "paused": return { ok: false, reason: "invalid" };
+    case "not_started": return { ok: false, reason: "not_started" };
+    case "expired": return { ok: false, reason: "expired" };
+    case "exhausted": return { ok: false, reason: "exhausted" };
+    default: return { ok: false, reason: "not_applicable" };
+  }
+}
