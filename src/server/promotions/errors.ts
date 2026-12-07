@@ -1,4 +1,5 @@
 import { DomainError, type Locale } from "@/shared/errors";
+import type { CouponRejection } from "@/lib/promotions";
 
 export class PromotionNotFoundError extends DomainError {
   readonly code = "promotion_not_found";
@@ -34,8 +35,8 @@ export class DuplicateCouponCodeError extends DomainError {
   }
 }
 
-/** Why a shopper's code was refused (spec §11). */
-export type CouponRejection = "invalid" | "expired" | "not_started" | "exhausted" | "not_applicable" | "minimum_not_met";
+/** Why a shopper's code was refused (spec §11) — defined with the evaluator. */
+export type { CouponRejection };
 
 const COUPON_MESSAGES: Record<CouponRejection, { en: string; ar: string }> = {
   invalid: { en: "That code isn't valid.", ar: "هذا الكود غير صالح." },

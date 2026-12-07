@@ -9,6 +9,7 @@ import {
   COUPON_CODE_PATTERN, PROMOTION_CHANNELS, PROMOTION_TYPES, isValidTime, normalizeCouponCode, ruleUnavailability,
   type PromotionChannel, type PromotionRule, type PromotionType, type WeeklyWindow,
 } from "@/lib/promotion-rules";
+import { couponRejectionFor } from "@/lib/promotions";
 import { promotions, type NewPromotion, type Promotion } from "./schema";
 import { DuplicateCouponCodeError, PromotionNotFoundError, PromotionValidationError, type CouponRejection } from "./errors";
 
@@ -356,12 +357,5 @@ export function couponAvailability(
   rule: PromotionRule, ctx: { channel: PromotionChannel; branchId: string; now: Date; timeZone: string },
 ): CouponLookup {
   const why = ruleUnavailability(rule, ctx);
-  switch (why) {
-    case null: return { ok: true, rule };
-    case "paused": return { ok: false, reason: "invalid" };
-    case "not_started": return { ok: false, reason: "not_started" };
-    case "expired": return { ok: false, reason: "expired" };
-    case "exhausted": return { ok: false, reason: "exhausted" };
-    default: return { ok: false, reason: "not_applicable" };
-  }
+  return why === null ? { ok: true, rule } : { ok: false, reason: couponRejectionFor(why) };
 }
