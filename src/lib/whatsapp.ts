@@ -2,7 +2,7 @@ import { createI18n, type I18n } from "./i18n";
 
 export type WhatsappOrderSummary = {
   orderNumber: number;
-  fulfillmentType: "pickup" | "delivery";
+  fulfillmentType: "pickup" | "delivery" | "shipping";
   items: { quantity: number; nameEn: string; nameAr?: string | null }[];
   total: string;
 };
@@ -27,7 +27,7 @@ export function buildOrderWhatsappMessage(
   const remaining = order.items.length - MAX_ITEMS;
   return [
     t("whatsapp.order", { number: order.orderNumber }),
-    t(order.fulfillmentType === "delivery" ? "whatsapp.delivery" : "whatsapp.pickup"),
+    t(order.fulfillmentType === "shipping" ? "whatsapp.shipping" : order.fulfillmentType === "delivery" ? "whatsapp.delivery" : "whatsapp.pickup"),
     ...lines,
     ...(remaining > 0 ? [tn("whatsapp.more", remaining)] : []),
     t("whatsapp.total", { total: order.total }),

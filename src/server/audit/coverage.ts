@@ -109,6 +109,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/purchasing/reorder.ts",
   "src/server/purchasing/variance.ts",
   "src/server/branches/service.ts",
+  // S1 shipping zones: create/update/delete each emit shipping.zone.*.
+  "src/server/shipping/service.ts",
   "src/server/tenancy/settings.ts",
   "src/server/tenancy/service.ts",
   "src/server/auth/staff.ts",

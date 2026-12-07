@@ -6,6 +6,7 @@ import { can } from "@/server/rbac/authorize";
 import { listBranches } from "@/server/branches/service";
 import { listProducts } from "@/server/catalog/service";
 import { listOrders } from "@/server/ordering/service";
+import { listActiveShippingZones } from "@/server/shipping";
 import { getTenantById } from "@/server/tenancy";
 import { buildTenantUrl } from "@/lib/urls";
 import { onboardingSteps } from "@/lib/onboarding";
@@ -25,16 +26,18 @@ export default async function DashboardHome() {
     redirect("/dashboard/orders");
   }
 
-  const [branches, products, orders, tenant] = await Promise.all([
+  const [branches, products, orders, tenant, shippingZones] = await Promise.all([
     listBranches(tenantId),
     listProducts(tenantId),
     listOrders(tenantId, { limit: 100 }),
     getTenantById(tenantId),
+    listActiveShippingZones(tenantId),
   ]);
 
   const caps = getCapabilities(selectStorefrontTemplate(tenant?.vertical as VerticalId));
   const steps = onboardingSteps({
     premises: caps.premises,
+    shippingZoneCount: shippingZones.length,
     branchCount: branches.length,
     publishedProductCount: products.filter((p) => p.isPublished).length,
     hasOpeningHours: branches.some((b) => (b.openingHours ?? []).length > 0),

@@ -6,7 +6,9 @@ export function nextStatuses(from: OrderStatus, fulfillment: FulfillmentType): O
     case "pending": return ["confirmed", "rejected", "cancelled"];
     case "confirmed": return ["preparing", "cancelled"];
     case "preparing": return ["ready", "cancelled"];
-    case "ready": return fulfillment === "delivery" ? ["out_for_delivery", "cancelled"] : ["completed", "cancelled"];
+    // A shipped order (S1) follows delivery: out_for_delivery reads as "shipped" until
+    // the courier states arrive with S6. Pickup alone completes from ready.
+    case "ready": return fulfillment === "pickup" ? ["completed", "cancelled"] : ["out_for_delivery", "cancelled"];
     case "out_for_delivery": return ["completed", "cancelled"];
     default: return []; // completed, rejected, cancelled are terminal
   }

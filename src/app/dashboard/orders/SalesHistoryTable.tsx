@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bike, ShoppingBag } from "lucide-react";
+import { Bike, ShoppingBag, Truck } from "lucide-react";
 import type { OrderRow } from "@/server/ordering/service";
 import { cn } from "@/lib/utils";
 import { formatDayTime } from "@/lib/datetime";
@@ -55,7 +55,9 @@ export function SalesHistoryTable({ initial, timezone }: { initial: SalesHistory
               </div>
               <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
-                  {r.fulfillmentType === "delivery"
+                  {r.fulfillmentType === "shipping"
+                    ? <Truck className="size-3.5" strokeWidth={1.5} />
+                    : r.fulfillmentType === "delivery"
                     ? <Bike className="size-3.5" strokeWidth={1.5} />
                     : <ShoppingBag className="size-3.5" strokeWidth={1.5} />}
                   {formatDayTime(new Date(r.placedAt), timezone)}

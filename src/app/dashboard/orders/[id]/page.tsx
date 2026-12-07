@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeft, Bike, Clock, ShoppingBag, StickyNote } from "lucide-react";
+import { ArrowLeft, Bike, Clock, ShoppingBag, StickyNote, Truck } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
@@ -18,16 +18,12 @@ import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton"
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { transitionLabel } from "@/lib/fulfillment";
 import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
 
-const STATUS_LABEL: Record<string, string> = {
-  confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
-  out_for_delivery: "Out for delivery", completed: "Complete",
-  cancelled: "Cancel order", rejected: "Reject order",
-};
 
 export default async function OrderDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -100,7 +96,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <div className="font-medium text-ink">{order.customerName}</div>
             <div className="font-mono">{order.customerPhone}</div>
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              {order.fulfillmentType === "delivery"
+              {order.fulfillmentType === "shipping"
+                ? <><Truck className="size-4 shrink-0" strokeWidth={1.5} />Shipping — {order.shippingZoneNameSnapshot ?? ""}{order.deliveryAddressText ? `: ${order.deliveryAddressText}` : ""}{order.shippingEtaMaxDays ? ` · ${order.shippingEtaMinDays}–${order.shippingEtaMaxDays} days` : ""}</>
+                : order.fulfillmentType === "delivery"
                 ? <><Bike className="size-4" strokeWidth={1.5} />Delivery — {order.deliveryAreaNameSnapshot ?? ""}{order.deliveryAddressText ? `, ${order.deliveryAddressText}` : ""}</>
                 : <><ShoppingBag className="size-4" strokeWidth={1.5} />Pickup</>}
             </div>
@@ -162,7 +160,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <div className="flex flex-wrap gap-2 mb-6">
         {advance.map((to, i) => (
           <ToastForm key={to} action={transitionOrderAction.bind(null, id, to, undefined)} successMessage={`Order marked ${to.replace(/_/g, " ")}`}>
-            <SubmitButton variant={i === 0 ? "default" : "outline"}>{STATUS_LABEL[to] ?? to.replace(/_/g, " ")}</SubmitButton>
+            <SubmitButton variant={i === 0 ? "default" : "outline"}>{transitionLabel(to, order.fulfillmentType)}</SubmitButton>
           </ToastForm>
         ))}
         {releaseBlocked && (
@@ -179,8 +177,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <ConfirmActionButton
             key={to}
             action={transitionOrderAction.bind(null, id, to, "Cancelled by staff")}
-            label={STATUS_LABEL[to] ?? to}
-            title={`${STATUS_LABEL[to] ?? to}?`}
+            label={transitionLabel(to, order.fulfillmentType)}
+            title={`${transitionLabel(to, order.fulfillmentType)}?`}
             description="The customer's order will be stopped. This can't be undone."
             successMessage={`Order ${to}`}
           />
