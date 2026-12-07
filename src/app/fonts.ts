@@ -1,4 +1,4 @@
-import { Bricolage_Grotesque, Space_Grotesk, JetBrains_Mono, IBM_Plex_Sans_Arabic, Playfair_Display, DM_Sans, Nunito, Noto_Naskh_Arabic, Cairo, Tajawal } from "next/font/google";
+import { Bricolage_Grotesque, Space_Grotesk, JetBrains_Mono, IBM_Plex_Sans_Arabic, Playfair_Display, DM_Sans, Noto_Naskh_Arabic, Cairo, Tajawal, Rubik } from "next/font/google";
 
 export const bricolage = Bricolage_Grotesque({
   subsets: ["latin"],
@@ -53,10 +53,13 @@ export const dmSans = DM_Sans({
   preload: false,
 });
 
-export const nunito = Nunito({
+// Rubik, not Nunito: Turbopack's next/font loader fails on Nunito's CSS
+// ("next/font/google queries have exactly one entry") and takes every other
+// font down with it.
+export const rubik = Rubik({
   subsets: ["latin"],
-  weight: ["400", "600", "700", "800"],
-  variable: "--font-nunito",
+  weight: ["400", "500", "700", "800"],
+  variable: "--font-rubik",
   display: "swap",
   preload: false,
 });
@@ -86,4 +89,4 @@ export const tajawal = Tajawal({
 });
 
 /** Class names defining the theme font variables — storefront <html> only. */
-export const THEME_FONT_VARIABLES = [playfair, dmSans, nunito, naskhArabic, cairo, tajawal].map((f) => f.variable).join(" ");
+export const THEME_FONT_VARIABLES = [playfair, dmSans, rubik, naskhArabic, cairo, tajawal].map((f) => f.variable).join(" ");

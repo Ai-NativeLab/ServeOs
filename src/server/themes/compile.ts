@@ -73,7 +73,7 @@ export const FONT_FACES: Record<FontPairingId, FontFaces> = {
   grotesk: { display: "var(--font-bricolage)", body: "var(--font-space-grotesk)", arabic: "var(--font-plex-arabic)" },
   editorial: { display: "var(--font-playfair)", body: "var(--font-dm-sans)", arabic: "var(--font-naskh)" },
   clean: { display: "var(--font-dm-sans)", body: "var(--font-dm-sans)", arabic: "var(--font-cairo)" },
-  friendly: { display: "var(--font-nunito)", body: "var(--font-nunito)", arabic: "var(--font-tajawal)" },
+  friendly: { display: "var(--font-rubik)", body: "var(--font-rubik)", arabic: "var(--font-tajawal)" },
 };
 
 const RADIUS: Record<RadiusId, string> = { sm: "0.375rem", md: "0.75rem", lg: "1rem", xl: "1.25rem" };

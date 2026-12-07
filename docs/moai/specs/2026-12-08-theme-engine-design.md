@@ -82,7 +82,7 @@ marketing download nothing new.
 | `grotesk` (today) | Bricolage Grotesque | Space Grotesk | IBM Plex Sans Arabic |
 | `editorial` | Playfair Display | DM Sans | Noto Naskh Arabic |
 | `clean` | DM Sans | DM Sans | Cairo |
-| `friendly` | Nunito | Nunito | Tajawal |
+| `friendly` | Rubik | Rubik | Tajawal |
 
 Fonts reach the page through `--sf-font-sans`, `--sf-font-display`,
 `--sf-font-display-rtl` and `--sf-font-arabic`, read by storefront-scoped rules in
