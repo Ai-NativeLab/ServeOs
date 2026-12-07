@@ -27,7 +27,7 @@ import { useI18n } from "@/lib/i18n/client";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, freeDeliveryThreshold = null,
 }: {
   menu: PublishedMenu;
   branchId: string | null;
@@ -36,6 +36,7 @@ export function ShopBrowser({
   preorderOnly: boolean;
   branches: { id: string; name: string; open: boolean }[];
   currency: string;
+  freeDeliveryThreshold?: number | null;
 }) {
   const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
@@ -155,6 +156,7 @@ export function ShopBrowser({
             cart={cart}
             slug={slug}
             currency={currency}
+            freeDeliveryThreshold={freeDeliveryThreshold}
             preorderOnly={preorderOnly}
             open={drawerOpen}
             onOpenChange={setDrawerOpen}

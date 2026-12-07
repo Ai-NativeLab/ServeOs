@@ -14,6 +14,7 @@ import { isMethodConfigValid } from "@/server/payments/offline/validation";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
+import { loadPromotionRules } from "@/server/promotions";
 
 export default async function CheckoutPage({
   searchParams,
@@ -76,6 +77,10 @@ export default async function CheckoutPage({
     );
   }
 
+  // Automatic offers for this branch on the web (#225). Coupons are never
+  // served with the page; a code is looked up when the shopper enters it.
+  const promotionRules = await loadPromotionRules(tenant.id, { channel: "web", branchId: branch.id });
+
   const now = new Date();
   const openState = getBranchOpenState(branch, tenant.timezone, now);
   const today = localDateKey(now, tenant.timezone);
@@ -120,6 +125,8 @@ export default async function CheckoutPage({
           customer={me ? { id: me.id, name: me.name, email: me.email } : null}
           country={tenant.country}
           rxProductIds={rxProductIds}
+          promotionRules={promotionRules}
+          timeZone={tenant.timezone}
         />
       </div>
     </main>

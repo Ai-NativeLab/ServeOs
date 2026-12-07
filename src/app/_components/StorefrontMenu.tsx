@@ -25,7 +25,7 @@ import { isNewProduct } from "@/lib/product-badges";
 import { useI18n } from "@/lib/i18n/client";
 
 export function StorefrontMenu({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, popularIds,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, popularIds, freeDeliveryThreshold = null,
 }: {
   menu: PublishedMenu;
   branchId: string | null;
@@ -35,6 +35,7 @@ export function StorefrontMenu({
   branches: { id: string; name: string; open: boolean }[];
   currency: string;
   popularIds: string[];
+  freeDeliveryThreshold?: number | null;
 }) {
   const { t, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>({ branchId: null, lines: [] });
@@ -158,6 +159,7 @@ export function StorefrontMenu({
             cart={cart}
             slug={slug}
             currency={currency}
+            freeDeliveryThreshold={freeDeliveryThreshold}
             preorderOnly={preorderOnly}
             open={drawerOpen}
             onOpenChange={setDrawerOpen}

@@ -35,6 +35,8 @@ export type StorefrontTemplateProps = {
   minOrderLabel?: string | null;
   /** The shopper's language (proxy `x-locale`). Defaults to English. */
   locale?: Locale;
+  /** The lowest live automatic free-delivery threshold (#225), for the cart's progress bar. */
+  freeDeliveryThreshold?: number | null;
   /** Shop verticals inject their catalog UI here; undefined = restaurant menu. */
   catalog?: React.ReactNode;
 };
@@ -114,6 +116,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
               branches={branchSummaries}
               currency={tenant.currency}
               popularIds={[...popularIds]}
+              freeDeliveryThreshold={props.freeDeliveryThreshold ?? null}
             />
           )
         )}

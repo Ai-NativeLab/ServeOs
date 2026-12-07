@@ -1,12 +1,15 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { loadCart, clearCart, cartSubtotal, lineName, type Cart } from "../_components/cart";
 import { rememberOrder } from "../_components/recent-orders";
 import { submitCheckoutOrder } from "./submit-order";
 import { useI18n } from "@/lib/i18n/client";
 import { apiErrorMessage } from "@/lib/i18n/api-errors";
 import { paymentMethodLabel } from "@/lib/i18n/payment-method";
-import { computeOrderTotals, type CheckoutPricing } from "@/lib/order-totals";
+import { computeCheckoutTotals, type CheckoutPricing } from "@/lib/order-totals";
+import type { PromotionRule } from "@/lib/promotion-rules";
+import type { CouponRejection } from "@/lib/promotions";
+import { checkCouponAction, checkoutOffersAction } from "./coupon-actions";
 import { isValidCustomerPhone, getPhoneFormatHint } from "@/lib/phone";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,6 +54,8 @@ export function CheckoutForm({
   initialCart,
   initialPayMethod = "cash",
   rxProductIds = [],
+  promotionRules = [],
+  timeZone = "UTC",
 }: {
   slug: string;
   branchId: string;
@@ -79,6 +84,11 @@ export function CheckoutForm({
    *  persisted before `requiresPrescription` existed carries no flag, so the
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
+  /** The automatic offers live for this branch on the web channel (#225).
+   *  Coupons are never served here — a code is looked up when entered. */
+  promotionRules?: PromotionRule[];
+  /** The tenant's timezone: happy-hour windows are judged in it. */
+  timeZone?: string;
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
@@ -117,6 +127,21 @@ export function CheckoutForm({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  // Promotions (#225): automatic offers from the page, plus the one coupon
+  // the shopper applied. Totals come from the same evaluator placeOrder runs.
+  const [offers, setOffers] = useState<PromotionRule[]>(promotionRules);
+  const [couponInput, setCouponInput] = useState("");
+  const [couponRule, setCouponRule] = useState<PromotionRule | null>(null);
+  const [couponError, setCouponError] = useState<string | null>(null);
+  const [couponBusy, setCouponBusy] = useState(false);
+  // The clock offers are judged against; refreshed each minute so a happy
+  // hour that starts or ends while the page is open is reflected.
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   // Rx prescription upload state
   const [rxFile, setRxFile] = useState<File | null>(null);
   const [rxPreview, setRxPreview] = useState<string | null>(null);
@@ -148,7 +173,57 @@ export function CheckoutForm({
   const subtotal = cartSubtotal(cart.lines);
   const area = useMemo(() => areas.find((a) => a.id === areaId), [areas, areaId]);
   const deliveryFee = fulfillment === "delivery" && area ? Number(area.deliveryFee) : 0;
-  const totals = computeOrderTotals(pricing, subtotal, deliveryFee);
+  const totals = computeCheckoutTotals({
+    pricing,
+    lines: cart.lines.map((l) => ({ productId: l.productId, unitPrice: l.unitPrice, quantity: l.quantity })),
+    rules: couponRule ? [...offers, couponRule] : offers,
+    context: { now, timeZone, channel: "web", branchId, deliveryFee, couponCode: couponRule?.code ?? null },
+  });
+  const promo = totals.promotions;
+  const couponReasonMessage = (reason: CouponRejection, minSubtotal?: number): string =>
+    reason === "minimum_not_met"
+      ? t("checkout.couponMinimum", { amount: money(Math.max(0, (minSubtotal ?? 0) - promo.merchandiseSubtotal), currency) })
+      : t(`apiError.coupon_${reason}`);
+  const couponOutcome = promo.coupon;
+  // What the order POST carries: the coupon the evaluator accepted and the
+  // discount on screen. Kept in a ref so the click handler reads the values
+  // of the render the shopper is looking at.
+  const couponToSend = couponOutcome?.status === "applied" ? couponOutcome.code : undefined;
+  const promotionDiscountShown = promo.discountTotal;
+  const promotionSent = useRef<{ couponCode?: string; discount: number }>({ discount: 0 });
+  useEffect(() => {
+    promotionSent.current = { couponCode: couponToSend, discount: promotionDiscountShown };
+  }, [couponToSend, promotionDiscountShown]);
+  const couponRejectedMessage = couponOutcome?.status === "rejected"
+    ? couponReasonMessage(couponOutcome.reason, couponOutcome.minSubtotal)
+    : null;
+
+
+  function removeCoupon() {
+    setCouponRule(null);
+    setCouponError(null);
+  }
+
+  async function applyCoupon() {
+    const code = couponInput.trim();
+    if (!code) return;
+    setCouponBusy(true);
+    setCouponError(null);
+    try {
+      const res = await checkCouponAction({ slug, branchId, code });
+      if (res.ok) {
+        setCouponRule(res.rule);
+        setCouponInput("");
+      } else {
+        setCouponRule(null);
+        setCouponError(couponReasonMessage(res.reason));
+      }
+    } catch {
+      setCouponError(t("common.networkError"));
+    } finally {
+      setCouponBusy(false);
+    }
+  }
   const minShortfall =
     fulfillment === "delivery" && area && subtotal < Number(area.minOrderAmount)
       ? Number(area.minOrderAmount) - subtotal
@@ -228,6 +303,10 @@ export function CheckoutForm({
           scheduledFor: when === "scheduled" ? slotIso : undefined,
           paymentMethod: payMethod,
           paymentReference: selectedMethod ? payRef.trim() : undefined,
+          // Only a coupon the evaluator accepted is sent; the discount shown is
+          // sent too, and the server refuses rather than charge a different one.
+          couponCode: promotionSent.current.couponCode,
+          expectedPromotionDiscount: promotionSent.current.discount,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
@@ -257,7 +336,15 @@ export function CheckoutForm({
       }
       const { data } = outcome;
       if (!outcome.ok) {
-        if (data.code === "out_of_stock") {
+        if (data.code?.startsWith("coupon_")) {
+          setCouponRule(null);
+          setCouponError(apiErrorMessage({ t, locale }, data));
+        } else if (data.code === "promotion_changed") {
+          // Re-read the live offers so the page shows what placement will charge.
+          setOffers(await checkoutOffersAction({ slug, branchId }).catch(() => offers));
+          setNow(new Date());
+          setError(t("checkout.promotionChanged"));
+        } else if (data.code === "out_of_stock") {
           setError(t("checkout.errOutOfStock", { error: apiErrorMessage({ t, locale }, data) }));
         } else if (data.code === "rx_required") {
           // The server judged this basket prescription-gated. Drop a consumed
@@ -552,14 +639,32 @@ export function CheckoutForm({
       <div className="card-lift rounded-2xl border border-border bg-card p-4">
         <div className="divide-y divide-border">
           {cart.lines.map((l, i) => (
-            <div key={i} className="flex justify-between py-2 text-sm">
-              <span className="text-ink">{l.quantity}× {lineName(l, locale)}</span>
-              <span className="font-mono text-ink">{money(l.unitPrice * l.quantity, currency)}</span>
+            <div key={i} className="py-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-ink">{l.quantity}× {lineName(l, locale)}</span>
+                <span className="font-mono text-ink">{money(l.unitPrice * l.quantity, currency)}</span>
+              </div>
+              {(promo.lineDiscounts[i] ?? 0) > 0 && (
+                <div className="flex justify-between text-xs text-status-ready-fg" data-testid="line-discount">
+                  <span>
+                    {promo.applied.filter((a) => (a.lineAmounts[i] ?? 0) > 0).map((a) => text(a.nameEn, a.nameAr)).join(" · ")}
+                  </span>
+                  <span className="font-mono">{t("checkout.lineDiscount", { amount: money(promo.lineDiscounts[i], currency) })}</span>
+                </div>
+              )}
             </div>
           ))}
         </div>
         <div className="mt-2 space-y-1.5 border-t border-border pt-3 text-sm">
-          <Row label={t("checkout.subtotal")} value={money(totals.subtotal, currency)} />
+          <Row label={t("checkout.subtotal")} value={money(promo.merchandiseSubtotal, currency)} />
+          {promo.applied.map((a) => (
+            <Row
+              key={a.promotionId}
+              label={a.code ? `${text(a.nameEn, a.nameAr)} (${a.code})` : text(a.nameEn, a.nameAr)}
+              value={t("checkout.lineDiscount", { amount: money(a.lineDiscount + a.deliveryDiscount, currency) })}
+              accent
+            />
+          ))}
           {totals.serviceChargeAmount > 0 && (
             <Row label={t("checkout.serviceCharge")} value={money(totals.serviceChargeAmount, currency)} />
           )}
@@ -569,8 +674,36 @@ export function CheckoutForm({
               value={money(totals.vatAmount, currency)}
             />
           )}
-          {fulfillment === "delivery" && <Row label={t("checkout.deliveryFee")} value={money(totals.deliveryFee, currency)} />}
+          {fulfillment === "delivery" && <Row label={t("checkout.deliveryFee")} value={money(deliveryFee, currency)} />}
           <Row label={t("checkout.total")} value={money(totals.total, currency)} bold />
+        </div>
+        <div className="mt-4 border-t border-border pt-3">
+          {couponOutcome?.status === "applied" ? (
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-medium text-status-ready-fg">{t("checkout.couponApplied", { code: couponOutcome.code })}</span>
+              <button type="button" className="text-xs text-muted-foreground hover:text-destructive" onClick={removeCoupon}>
+                {t("checkout.couponRemove")}
+              </button>
+            </div>
+          ) : (
+            <div className="grid gap-1.5">
+              <Label htmlFor="co-coupon">{t("checkout.couponLabel")}</Label>
+              <div className="flex gap-2">
+                <Input
+                  id="co-coupon" dir="ltr" className="text-start uppercase" autoComplete="off"
+                  placeholder={t("checkout.couponPlaceholder")} value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void applyCoupon(); } }}
+                />
+                <Button type="button" variant="outline" disabled={couponBusy || !couponInput.trim()} onClick={() => void applyCoupon()}>
+                  {couponBusy ? t("checkout.couponChecking") : t("checkout.couponApply")}
+                </Button>
+              </div>
+            </div>
+          )}
+          {(couponError ?? couponRejectedMessage) && (
+            <p role="alert" className="mt-2 text-sm font-medium text-destructive">{couponError ?? couponRejectedMessage}</p>
+          )}
         </div>
         {minShortfall > 0 && (
           <p className="mt-3 rounded-lg bg-destructive/10 px-3 py-2 text-sm font-medium text-destructive">
@@ -729,9 +862,9 @@ export function CheckoutForm({
   );
 }
 
-function Row({ label, value, bold }: { label: string; value: string; bold?: boolean }) {
+function Row({ label, value, bold, accent }: { label: string; value: string; bold?: boolean; accent?: boolean }) {
   return (
-    <div className={`flex justify-between ${bold ? "font-display font-bold text-ink" : "text-muted-foreground"}`}>
+    <div className={`flex justify-between ${bold ? "font-display font-bold text-ink" : accent ? "text-status-ready-fg" : "text-muted-foreground"}`}>
       <span>{label}</span>
       <span className="font-mono">{value}</span>
     </div>
