@@ -25,6 +25,7 @@ import { couponNeedsManager } from "@/server/promotions";
 import { getTenantById } from "@/server/tenancy";
 import { isValidCustomerPhone, type CountryCode } from "@/lib/phone";
 import { earnForOrderTx } from "@/server/loyalty/service";
+import { redeemSaleLoyaltyTx } from "@/server/loyalty/claims";
 import { walletKey } from "@/server/loyalty/ledger";
 
 export const REASON_CODES = [
@@ -35,7 +36,8 @@ export type ReasonCode = (typeof REASON_CODES)[number];
 
 export type TenderInput = {
   clientPaymentId: string;
-  method: "cash" | "card" | "other";
+  /** `store_credit` / `points` only through a loyalty claim (G13, spec §6). */
+  method: "cash" | "card" | "other" | "store_credit" | "points";
   amount: number;
   tipAmount?: number;
   tenderedAmount?: number;
@@ -119,7 +121,7 @@ export type RecordSaleInput = {
    * sale is recorded against it and EARNS points when it is recorded paid —
    * including on replay, which is how an offline sale earns (spec §6).
    */
-  loyalty?: { phone: string };
+  loyalty?: { phone: string; claimId?: string };
 };
 
 export type SaleReceipt = {
@@ -281,8 +283,11 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
   }
   const couponUnauthorized = couponNeedsAuth && couponAuthorizer === null;
 
-  // Validate tenders before touching the DB.
-  for (const p of input.payments) validateTender(p);
+  // Validate tenders before touching the DB. A balance tender (store credit,
+  // points) is only ever accepted through a loyalty claim — live, the claim
+  // must be named; a replay is never refused and settles it below.
+  const allowBalance = isReplay || Boolean(input.loyalty?.claimId);
+  for (const p of input.payments) validateTender(p, { allowBalance });
 
   // The loyalty customer's phone (G13). Live, a number that is not a valid
   // mobile for the store's country refuses the sale like any bad input; on
@@ -363,6 +368,17 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
 
       const tenderRows = tenderData.map((t) => ({ ...t, orderId: placed.orderId }));
       if (tenderRows.length > 0) await tx.insert(orderPayments).values(tenderRows);
+
+      // Loyalty tenders (G13, spec §6): redeem the claim the online till took
+      // (live: the tenders must equal it, or the sale is refused); a replay
+      // with no usable claim is recorded and audited, never refused.
+      const tenderedMinor = (m: string) => Math.round(input.payments.filter((p) => p.method === m).reduce((s, p) => s + p.amount, 0) * 100);
+      await redeemSaleLoyaltyTx(tx, ctx, {
+        orderId: placed.orderId, orderNumber: placed.orderNumber, phone: loyaltyPhone,
+        claimId: input.loyalty?.claimId ?? null,
+        creditTenderedMinor: tenderedMinor("store_credit"), pointsTenderedMinor: tenderedMinor("points"),
+        replay: isReplay,
+      });
 
       const events = [];
       input.lines.forEach((line, i) => {
@@ -567,11 +583,11 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
  * routes' 400) rather than left to money()'s floor, which would surface it as
  * a 500 three frames down.
  */
-function validateTender(t: TenderInput): void {
-  // The column also accepts `store_credit` and `points` (G13), but those are
-  // balances: a till may only tender one through a server claim (loyalty
-  // spec §6), never by naming the method.
-  if (!(["cash", "card", "other"] as const).includes(t.method)) {
+function validateTender(t: TenderInput, opts: { allowBalance?: boolean } = {}): void {
+  // `store_credit` and `points` (G13) are balances: a till may only tender one
+  // through a server claim (loyalty spec §6), never by naming the method.
+  const methods: readonly string[] = opts.allowBalance ? ["cash", "card", "other", "store_credit", "points"] : ["cash", "card", "other"];
+  if (!methods.includes(t.method)) {
     throw new PosSaleError("Unknown tender method");
   }
   if (!Number.isFinite(t.amount) || !(t.amount > 0)) {

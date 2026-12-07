@@ -57,6 +57,9 @@ app.whenReady().then(() => {
     posMain!.authorize(email, password, permission));
   ipcMain.handle("pos:recordSale", (_e, input: RecordSaleInput) => posMain!.recordSale(input));
   ipcMain.handle("pos:applyCoupon", (_e, code: string) => posMain!.applyCoupon(code));
+  ipcMain.handle("pos:loyaltyLookup", (_e, phone: string) => posMain!.loyaltyLookup(phone));
+  ipcMain.handle("pos:loyaltyClaim", (_e, req: { phone: string; credit: number; points: number; ticketTotal: number }) => posMain!.loyaltyClaim(req));
+  ipcMain.handle("pos:loyaltyRelease", (_e, claimId: string) => posMain!.loyaltyRelease(claimId));
   ipcMain.handle("pos:holdTicket", (_e, label: string, draft: unknown) => posMain!.holdTicket(label, draft));
   ipcMain.handle("pos:listHeldTickets", () => posMain!.listHeldTickets());
   ipcMain.handle("pos:discardTicket", (_e, id: string) => posMain!.discardTicket(id));

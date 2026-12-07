@@ -81,6 +81,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/loyalty/program.ts",
   "src/server/loyalty/ledger.ts",
   "src/server/loyalty/service.ts",
+  "src/server/loyalty/claims.ts",
   "src/server/fiscal/enqueue.ts",
   "src/server/fiscal/finalize.ts",
   // Contributes no symbols today: drainEtaSubmissions is its only export and it

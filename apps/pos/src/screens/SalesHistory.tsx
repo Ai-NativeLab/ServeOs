@@ -10,6 +10,7 @@ import {
 } from "../fiscal/sale-fiscal";
 import { ReceiptFiscalFooter } from "./Receipt";
 import { ManagerAuthModal } from "./ManagerAuthModal";
+import { fullRefundTenders } from "../order/loyalty";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -178,8 +179,9 @@ export function SalesHistory({ offline }: { offline: boolean }) {
         restock: false,
       })),
     );
-    const netPaid = round2(tendersTotal(sale) - refundsTotal(sale));
-    setPayments([{ method: "cash", amount: netPaid > 0 ? netPaid : 0 }]);
+    // A sale paid partly with store credit or points gives that share back
+    // to the same balance (G13); the rest starts as cash.
+    setPayments(fullRefundTenders(sale.tenders, sale.refunds.flatMap((r) => r.payments)));
     setReasonCode("customer_changed_mind");
     setReasonText("");
     setCreditPhone("");

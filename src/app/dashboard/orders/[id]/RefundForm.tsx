@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { toastMessageFor } from "@/lib/errors-client";
 import { Button } from "@/components/ui/button";
 import { issueRefundAction } from "./refund-actions";
+import { fullRefundTenders } from "@/lib/loyalty";
 
 const REASON_CODES = ["staff_meal", "comp_service", "promo", "manager_discretion", "wrong_item", "customer_changed_mind", "other"] as const;
 const reasonLabel = (code: string) => code.replace(/_/g, " ");
@@ -22,7 +23,7 @@ const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export function RefundForm({
-  orderId, items, priorLineQtys, netPaidRemaining, saleHasPhone = true,
+  orderId, items, priorLineQtys, netPaidRemaining, saleHasPhone = true, tenders = [], priorRefundPayments = [],
 }: {
   orderId: string;
   items: FormItem[];
@@ -31,6 +32,10 @@ export function RefundForm({
   /** False for a walk-in till sale: a refund to store credit then needs the
    *  customer's phone, which is whose balance the credit lands in. */
   saleHasPhone?: boolean;
+  /** The sale's tenders and earlier refunds' payments (G13): a sale paid partly
+   *  with store credit or points starts its refund by giving that share back. */
+  tenders?: { method: string; amount: string }[];
+  priorRefundPayments?: { method: string; amount: string }[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -45,7 +50,10 @@ export function RefundForm({
       })
       .map((it) => ({ orderItemId: it.id, quantity: 1, amount: Number(it.lineTotal), restock: false })),
   );
-  const [payments, setPayments] = useState<RefundTender[]>(() => [{ method: "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
+  const [payments, setPayments] = useState<RefundTender[]>(() =>
+    tenders.some((t) => t.method === "store_credit" || t.method === "points")
+      ? fullRefundTenders(tenders, priorRefundPayments)
+      : [{ method: "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
   const [creditPhone, setCreditPhone] = useState("");

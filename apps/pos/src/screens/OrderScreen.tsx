@@ -17,7 +17,7 @@ import {
 } from "../order/cart";
 import { useFiscalEnabled, useSaleFiscal } from "../fiscal/sale-fiscal";
 import { Receipt, type ReceiptData } from "./Receipt";
-import { PaymentScreen, changeFor, type TenderDraft } from "./PaymentScreen";
+import { PaymentScreen, changeFor, type TenderDraft, type SaleLoyalty } from "./PaymentScreen";
 import type { PosSaleBuyer } from "../fiscal/buyer";
 import { ManagerAuthModal } from "./ManagerAuthModal";
 import type { PromotionRule } from "@shared/promotion-rules";
@@ -326,7 +326,7 @@ export function OrderScreen({
     setView("payment");
   }
 
-  async function completeSale(tenders: TenderDraft[], buyer?: PosSaleBuyer) {
+  async function completeSale(tenders: TenderDraft[], buyer?: PosSaleBuyer, loyalty?: SaleLoyalty) {
     if (!totals || !saleId) return;
     try {
       const receiptData = await window.pos.recordSale({
@@ -354,6 +354,9 @@ export function OrderScreen({
         // travels inside the sale event itself, so an outage cannot turn it
         // back into a consumer sale (see `PosMain.recordSale`).
         buyer,
+        // G13: the customer's phone (earns, at replay if offline) and the
+        // server's hold on any balance tendered. Absent for a walk-in sale.
+        ...(loyalty ? { loyalty } : {}),
       });
       const change = Math.round(tenders.reduce((s, t) => s + changeFor(t), 0) * 100) / 100;
       setReceipt({

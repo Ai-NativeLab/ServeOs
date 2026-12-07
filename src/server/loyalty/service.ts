@@ -435,3 +435,4 @@ export async function ordersWithLoyaltySpend(tenantId: string, orderIds: string[
     return new Set(rows.map((r) => r.orderId!));
   });
 }
+

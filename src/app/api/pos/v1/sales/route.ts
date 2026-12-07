@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { recordSale, type RecordSaleInput } from "@/server/pos/record-sale";
+import { isUuid } from "@/lib/uuid";
+import { DomainError } from "@/shared/errors";
 import { listSales, endOfDay, type SalesFilters } from "@/server/pos/sales-history";
 import { posAuthResponse, NoOpenShiftError, PosCashierError, PosForbiddenError, PosSaleError } from "@/server/pos/errors";
 import { TotalMismatchError, OrderValidationError, OutOfStockError } from "@/server/ordering/errors";
@@ -104,6 +106,12 @@ export async function POST(req: NextRequest) {
       // selects a document family, grants nothing, and is refused by name at the
       // builder if it is malformed. See `RecordSaleInput.buyer`.
       buyer: body.buyer,
+      // Loyalty (G13): the customer's phone (earns) and the claim that holds
+      // any balance tendered. Shape-checked here; the claim itself is checked
+      // against this device and its amounts in recordSale.
+      ...(body.loyalty && typeof body.loyalty.phone === "string" && body.loyalty.phone.trim()
+        ? { loyalty: { phone: body.loyalty.phone.trim().slice(0, 32), ...(typeof body.loyalty.claimId === "string" && isUuid(body.loyalty.claimId) ? { claimId: body.loyalty.claimId } : {}) } }
+        : {}),
     });
     return NextResponse.json(receipt);
   } catch (e) {
@@ -122,6 +130,8 @@ export async function POST(req: NextRequest) {
     }
     if (e instanceof PosForbiddenError) return NextResponse.json({ error: e.message }, { status: 403 });
     if (e instanceof PosSaleError) return NextResponse.json({ error: e.message }, { status: 400 });
+    // Loyalty refusals (G13): a claim that does not match, a balance that changed.
+    if (e instanceof DomainError && e.code.startsWith("loyalty_")) return NextResponse.json({ error: e.messageFor("en"), code: e.code }, { status: 409 });
     if (e instanceof OutOfStockError || e instanceof OrderValidationError) {
       return NextResponse.json({ error: e.message }, { status: 400 });
     }

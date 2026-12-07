@@ -14,4 +14,5 @@ export {
   previewRefundLoyalty, adjustLoyaltyBalance, listWallets, getWalletLedger, getOrderLoyalty,
   type CustomerLoyalty, type WebLoyaltyRequest, type RefundLoyaltyInput, type AdjustInput, type WalletRow,
 } from "./service";
+export { lookupForTill, claimLoyalty, releaseLoyaltyClaim, releaseStaleLoyaltyClaims, type TillLookup, type ClaimResult } from "./claims";
 export type { LoyaltyProgram, LoyaltyWallet, LoyaltyLedgerEntry, LoyaltyClaim, LoyaltyCurrency } from "./schema";

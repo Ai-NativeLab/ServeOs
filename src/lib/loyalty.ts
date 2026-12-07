@@ -195,3 +195,25 @@ export function addMonths(date: Date, months: number): Date {
   d.setUTCDate(Math.min(day, last));
   return d;
 }
+
+type MoneyRow = { method: string; amount: string | number };
+
+/**
+ * The refund dialog's starting tenders for a FULL refund of what is left
+ * (G13, spec §7): what the sale took in store credit and points goes back to
+ * them first — the server refuses a split that does not — and the rest in
+ * cash. A partial refund's exact split comes back in the server's refusal.
+ */
+export function fullRefundTenders(tenders: MoneyRow[], priorRefundPayments: MoneyRow[]): Array<{ method: "cash" | "store_credit" | "points"; amount: number }> {
+  const minor = (rows: MoneyRow[], m?: string) => rows.filter((r) => m === undefined || r.method === m).reduce((s, r) => s + toMinor(r.amount), 0);
+  const netMinor = minor(tenders) - minor(priorRefundPayments);
+  if (netMinor <= 0) return [{ method: "cash", amount: 0 }];
+  const out: Array<{ method: "cash" | "store_credit" | "points"; amount: number }> = [];
+  let left = netMinor;
+  for (const m of ["points", "store_credit"] as const) {
+    const owed = Math.min(left, Math.max(0, minor(tenders, m) - minor(priorRefundPayments, m)));
+    if (owed > 0) { out.push({ method: m, amount: fromMinor(owed) }); left -= owed; }
+  }
+  if (left > 0 || out.length === 0) out.push({ method: "cash", amount: fromMinor(left) });
+  return out;
+}

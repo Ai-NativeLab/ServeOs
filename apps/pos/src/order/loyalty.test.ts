@@ -1,0 +1,42 @@
+import { describe, it, expect } from "vitest";
+import { isUsablePhone, planTillRedemption, claimTenders, fullRefundTenders, type TillCustomer } from "./loyalty";
+
+const customer: TillCustomer = {
+  phone: "01012345678", name: "Mona", credit: 30, points: 800,
+  rules: { creditEnabled: true, pointsEnabled: true, pointValue: "0.10", minRedeemPoints: 100, maxRedeemPercent: 50, earnPoints: 1, earnPerAmount: "10.00", expiryMonths: 12 },
+};
+
+describe("till loyalty helpers (G13)", () => {
+  it("recognises a phone worth looking up; the walk-in sentinel is not one", () => {
+    expect(isUsablePhone("01012345678")).toBe(true);
+    expect(isUsablePhone("+20 10 1234 5678")).toBe(true);
+    expect(isUsablePhone("000000000")).toBe(false);
+    expect(isUsablePhone("123")).toBe(false);
+  });
+
+  it("plans points first (max share), then credit, on the ticket total", () => {
+    expect(planTillRedemption(customer, 114, { credit: true, points: true })).toEqual({ points: 570, pointsValueMinor: 5700, creditMinor: 3000 });
+    expect(planTillRedemption(customer, 114, { credit: true, points: false })).toEqual({ points: 0, pointsValueMinor: 0, creditMinor: 3000 });
+    expect(planTillRedemption({ ...customer, points: 50 }, 114, { credit: false, points: true }).points).toBe(0);
+  });
+
+  it("turns a claim into exactly its tenders", () => {
+    expect(claimTenders({ credit: 30, pointsValue: 57 })).toEqual([
+      { method: "points", amount: 57 }, { method: "store_credit", amount: 30 },
+    ]);
+    expect(claimTenders({ credit: 0, pointsValue: 0 })).toEqual([]);
+  });
+});
+
+describe("fullRefundTenders", () => {
+  it("gives the balance tenders back first, the rest in cash", () => {
+    const tenders = [{ method: "points", amount: "57.00" }, { method: "store_credit", amount: "30.00" }, { method: "cash", amount: "27.00" }];
+    expect(fullRefundTenders(tenders, [])).toEqual([
+      { method: "points", amount: 57 }, { method: "store_credit", amount: 30 }, { method: "cash", amount: 27 },
+    ]);
+    expect(fullRefundTenders([{ method: "cash", amount: "114.00" }], [])).toEqual([{ method: "cash", amount: 114 }]);
+    expect(fullRefundTenders(tenders, [{ method: "points", amount: "57.00" }])).toEqual([
+      { method: "store_credit", amount: 30 }, { method: "cash", amount: 27 },
+    ]);
+  });
+});

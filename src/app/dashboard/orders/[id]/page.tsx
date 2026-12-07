@@ -9,6 +9,7 @@ import type { OrderStatus } from "@/server/ordering/schema";
 import { transitionOrderAction, markPaidAction } from "./actions";
 import { RefundForm } from "./RefundForm";
 import { walletKey } from "@/server/loyalty/ledger";
+import { getOrderLoyalty } from "@/server/loyalty/service";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
 import { can } from "@/server/rbac/authorize";
 import { recordCustomerPiiView } from "@/server/audit/read-events";
@@ -43,6 +44,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // PII — log that it was viewed (the storefront's own-order view does not qualify).
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
   const sale = await getSale(tenantId, id);
+  // G13: what this order paid in store credit and points — tenders, so the
+  // figures above are unchanged; a web order's amount to collect is the rest.
+  const loyalty = await getOrderLoyalty(tenantId, id);
+  const loyaltyPaid = (loyalty.creditSpentMinor + loyalty.pointsValueSpentMinor) / 100;
   const tenant = await getTenantById(tenantId);
   // #165: an offline payment awaiting verification blocks HAND-OVER. Hide the
   // release targets and say why; cancel/reject stay available so a blocked
@@ -187,6 +192,19 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span className="font-medium">Total</span>
                 <span className="font-display text-xl font-bold">{Number(order.total).toFixed(2)}</span>
               </div>
+              {loyaltyPaid > 0 && (
+                <div data-testid="order-loyalty" className="space-y-0.5 pt-1">
+                  {loyalty.pointsSpent > 0 && (
+                    <div className="flex justify-between"><span>Paid with points ({loyalty.pointsSpent})</span><span className="font-mono">−{(loyalty.pointsValueSpentMinor / 100).toFixed(2)}</span></div>
+                  )}
+                  {loyalty.creditSpentMinor > 0 && (
+                    <div className="flex justify-between"><span>Paid with store credit</span><span className="font-mono">−{(loyalty.creditSpentMinor / 100).toFixed(2)}</span></div>
+                  )}
+                  {sale.tenders.length === 0 && (
+                    <div className="flex justify-between font-medium text-ink"><span>To collect</span><span className="font-mono">{Math.max(0, Number(order.total) - loyaltyPaid).toFixed(2)}</span></div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </Card>
@@ -291,6 +309,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
           saleHasPhone={walletKey(order.customerPhone) !== null}
+          tenders={sale.tenders.map((t) => ({ method: t.method, amount: String(t.amount) }))}
+          priorRefundPayments={sale.refunds.flatMap((r) => r.payments.map((p) => ({ method: p.method, amount: String(p.amount) })))}
         />
       )}
 

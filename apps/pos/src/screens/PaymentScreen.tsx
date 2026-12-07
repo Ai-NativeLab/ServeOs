@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { claimTenders, isUsablePhone, planTillRedemption, type TillCustomer } from "../order/loyalty";
 import {
   EMPTY_BUYER_DRAFT,
   OPTIONAL_BUYER_FIELDS,
@@ -10,7 +11,11 @@ import {
   type PosSaleBuyer,
 } from "../fiscal/buyer";
 
-export type TenderMethod = "cash" | "card" | "other";
+/** `store_credit` / `points` come only from a server claim (G13), never from the method buttons. */
+export type TenderMethod = "cash" | "card" | "other" | "store_credit" | "points";
+
+/** The loyalty customer of this sale: earns on `phone`; `claimId` holds any balance tendered. */
+export type SaleLoyalty = { phone: string; claimId?: string };
 export type TenderDraft = {
   method: TenderMethod;
   amount: number;
@@ -99,7 +104,7 @@ export function PaymentScreen({
   onCancel: () => void;
   /** `buyer` is `undefined` for every ordinary sale — the business section left
    *  collapsed — and the caller's payload is unchanged in that case. */
-  onComplete: (tenders: TenderDraft[], buyer?: PosSaleBuyer) => Promise<void>;
+  onComplete: (tenders: TenderDraft[], buyer?: PosSaleBuyer, loyalty?: SaleLoyalty) => Promise<void>;
 }) {
   const [tenders, setTenders] = useState<TenderDraft[]>([]);
   const [method, setMethod] = useState<TenderMethod>("cash");
@@ -112,6 +117,62 @@ export function PaymentScreen({
   // Populated only once the cashier has tried to complete: marking every box red
   // while they are still typing the first one is noise, not help.
   const [buyerErrors, setBuyerErrors] = useState<BuyerErrors>({});
+
+  // Loyalty (G13). Looking a customer up needs the server; spending needs a
+  // server claim (the hold is what stops two tills spending one balance).
+  // Offline, the sale still carries the phone and earns when it replays.
+  const [loyaltyPhone, setLoyaltyPhone] = useState("");
+  const [customer, setCustomer] = useState<TillCustomer | null>(null);
+  const [loyaltyNote, setLoyaltyNote] = useState<string | null>(null);
+  const [claimId, setClaimId] = useState<string | null>(null);
+  const [loyaltyBusy, setLoyaltyBusy] = useState(false);
+
+  async function lookUp() {
+    if (!isUsablePhone(loyaltyPhone)) { setLoyaltyNote("Enter the customer's mobile number"); return; }
+    setLoyaltyBusy(true);
+    setLoyaltyNote(null);
+    const res = await window.pos.loyaltyLookup(loyaltyPhone);
+    setLoyaltyBusy(false);
+    if (res.ok) {
+      setCustomer({ phone: res.phone, name: res.name, credit: res.credit, points: res.points, rules: res.rules });
+    } else {
+      setCustomer(null);
+      setLoyaltyNote(res.offline
+        ? "Offline — balances can't be used now. This sale will still earn points when it syncs."
+        : res.message ?? "No loyalty programme for this number");
+    }
+  }
+
+  async function applyBalance(use: { credit: boolean; points: boolean }) {
+    if (!customer || claimId || tenders.length > 0) return;
+    const plan = planTillRedemption(customer, total, use);
+    if (plan.creditMinor === 0 && plan.points === 0) {
+      setLoyaltyNote(use.points ? `At least ${customer.rules.minRedeemPoints} points are needed` : "No credit to use");
+      return;
+    }
+    setLoyaltyBusy(true);
+    const res = await window.pos.loyaltyClaim({ phone: customer.phone, credit: plan.creditMinor / 100, points: plan.points, ticketTotal: total });
+    setLoyaltyBusy(false);
+    if (!res.ok) {
+      setLoyaltyNote(res.offline ? "Offline — the balance can't be confirmed, so it can't be used" : res.message ?? "The balance could not be used");
+      return;
+    }
+    setClaimId(res.claimId);
+    setLoyaltyNote(null);
+    setTenders(claimTenders(res).map((t) => ({ method: t.method, amount: t.amount })));
+  }
+
+  async function removeBalance() {
+    if (!claimId) return;
+    void window.pos.loyaltyRelease(claimId);
+    setClaimId(null);
+    setTenders(tenders.filter((t) => t.method !== "store_credit" && t.method !== "points"));
+  }
+
+  function cancel() {
+    if (claimId) void window.pos.loyaltyRelease(claimId);
+    onCancel();
+  }
 
   const setBuyerField = (key: keyof BuyerDraft, value: string) => {
     setBuyer((prev) => ({ ...prev, [key]: value }));
@@ -173,7 +234,10 @@ export function PaymentScreen({
     setBusy(true);
     setError(null);
     try {
-      await onComplete(tenders, captured);
+      const loyalty: SaleLoyalty | undefined = customer
+        ? { phone: customer.phone, ...(claimId ? { claimId } : {}) }
+        : isUsablePhone(loyaltyPhone) ? { phone: loyaltyPhone.trim() } : undefined;
+      await onComplete(tenders, captured, loyalty);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not complete the sale");
       setBusy(false);
@@ -210,7 +274,7 @@ export function PaymentScreen({
             <ul className="mt-4 space-y-1 border-t border-dashed border-border pt-3 text-sm">
               {tenders.map((t, i) => (
                 <li key={i} className="flex justify-between text-muted-foreground">
-                  <span className="capitalize">{t.method}</span>
+                  <span className="capitalize">{t.method === "store_credit" ? "Store credit" : t.method}</span>
                   <span className="tabular-nums">{t.amount.toFixed(2)}</span>
                 </li>
               ))}
@@ -289,6 +353,49 @@ export function PaymentScreen({
           >
             Add {method} tender
           </button>
+
+          <div className="mt-5 rounded-xl border border-border p-3" data-testid="loyalty-section">
+            <p className="text-sm font-medium text-ink">Customer (points and store credit)</p>
+            <div className="mt-2 flex gap-2">
+              <input
+                type="tel" inputMode="tel" value={loyaltyPhone}
+                onChange={(e) => { setLoyaltyPhone(e.target.value); setCustomer(null); }}
+                disabled={Boolean(claimId)}
+                placeholder="Mobile number" aria-label="Customer mobile number"
+                className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm"
+              />
+              <button onClick={() => void lookUp()} disabled={loyaltyBusy || Boolean(claimId)}
+                className="rounded-lg border border-border px-3 py-2 text-sm font-medium text-ink disabled:opacity-40">
+                Look up
+              </button>
+            </div>
+            {customer && (
+              <div className="mt-2 space-y-1.5 text-sm">
+                <p className="text-muted-foreground">
+                  {customer.name ?? "Customer"} · credit {customer.credit.toFixed(2)} · {customer.points} points
+                </p>
+                {claimId ? (
+                  <button onClick={() => void removeBalance()} className="text-xs font-medium text-destructive">Remove balance</button>
+                ) : (
+                  <div className="flex gap-2">
+                    {customer.rules.pointsEnabled && customer.points > 0 && (
+                      <button onClick={() => void applyBalance({ points: true, credit: false })} disabled={loyaltyBusy || tenders.length > 0}
+                        className="flex-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium text-ink disabled:opacity-40">Use points</button>
+                    )}
+                    {customer.rules.creditEnabled && customer.credit > 0 && (
+                      <button onClick={() => void applyBalance({ points: false, credit: true })} disabled={loyaltyBusy || tenders.length > 0}
+                        className="flex-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium text-ink disabled:opacity-40">Use credit</button>
+                    )}
+                    {customer.rules.pointsEnabled && customer.rules.creditEnabled && customer.points > 0 && customer.credit > 0 && (
+                      <button onClick={() => void applyBalance({ points: true, credit: true })} disabled={loyaltyBusy || tenders.length > 0}
+                        className="flex-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium text-ink disabled:opacity-40">Use both</button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {loyaltyNote && <p className="mt-2 text-xs text-muted-foreground">{loyaltyNote}</p>}
+          </div>
 
           {fiscalEnabled && (
             <div className="mt-5 rounded-xl border border-border">
@@ -373,7 +480,7 @@ export function PaymentScreen({
 
           <div className="mt-3 flex gap-2">
             <button
-              onClick={onCancel}
+              onClick={cancel}
               className="flex-1 rounded-xl border border-border px-4 py-3 font-semibold text-ink"
             >
               Back

@@ -175,6 +175,39 @@ describe("recordSale — the appended sale.recorded payload", () => {
     expect(payload.appliedPromotions).toEqual(appliedPromotions);
   });
 
+  it("carries the loyalty phone and claim into the event, so an offline sale earns on replay (G13)", async () => {
+    const pos = await signedInPos(BACKEND_A);
+    await withCachedMenu(pos);
+    stubFetch();
+    await pos.recordSale({ ...CARD_SALE, loyalty: { phone: "01012345678" } });
+    const claimId = "11111111-1111-4111-8111-111111111111";
+    await pos.recordSale({
+      ...CARD_SALE,
+      payments: [{ clientPaymentId: "pay-1", method: "store_credit" as const, amount: 30 }, { clientPaymentId: "pay-2", method: "card" as const, amount: 70 }],
+      loyalty: { phone: "01012345678", claimId },
+    });
+    const [plain, spent] = appendedSales();
+    expect(plain.loyalty).toEqual({ phone: "01012345678" });
+    expect(spent.loyalty).toEqual({ phone: "01012345678", claimId });
+    expect((spent.payments as { method: string }[]).map((p) => p.method)).toEqual(["store_credit", "card"]);
+  });
+
+  it("appends no loyalty key on a walk-in sale", async () => {
+    const pos = await signedInPos(BACKEND_A);
+    await withCachedMenu(pos);
+    stubFetch();
+    await pos.recordSale(CARD_SALE);
+    const [payload] = appendedSales();
+    expect("loyalty" in payload).toBe(false);
+  });
+
+  it("an offline till cannot look up or claim a balance (G13)", async () => {
+    const pos = await signedInPos(BACKEND_A);
+    globalThis.fetch = vi.fn().mockRejectedValue(new TypeError("fetch failed")) as unknown as typeof fetch;
+    expect(await pos.loyaltyLookup("01012345678")).toEqual({ ok: false, offline: true });
+    expect(await pos.loyaltyClaim({ phone: "01012345678", credit: 10, points: 0, ticketTotal: 100 })).toEqual({ ok: false, offline: true });
+  });
+
   it("appends no promotion keys on a sale without one", async () => {
     const pos = await signedInPos(BACKEND_A);
     await withCachedMenu(pos);

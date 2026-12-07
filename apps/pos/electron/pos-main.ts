@@ -132,7 +132,9 @@ export type CheckoutPricing = {
 export type Cashier = { token?: string; userId: string; name: string; permissions: string[] };
 export type TenderInput = {
   clientPaymentId: string;
-  method: "cash" | "card" | "other";
+  /** `store_credit` / `points` only with `loyalty.claimId` (G13): the server
+   *  held that balance for this sale before it was rung. */
+  method: "cash" | "card" | "other" | "store_credit" | "points";
   amount: number;
   tipAmount?: number;
   tenderedAmount?: number;
@@ -199,7 +201,25 @@ export type RecordSaleInput = {
   /** The use the server held for this sale's coupon (`applyCoupon` online,
    *  review #1); the replay redeems it. Absent for a coupon applied offline. */
   couponClaimId?: string;
+  /** Loyalty (G13): the customer's phone — the sale earns points on it, at
+   *  replay if the till is offline — and the claim that holds any store
+   *  credit or points tendered. Absent ⇒ the event is byte-identical to a
+   *  sale before loyalty existed. */
+  loyalty?: { phone: string; claimId?: string };
 };
+
+/** The till's customer lookup (G13). `offline` ⇒ balances cannot be confirmed, so none can be spent. */
+export type LoyaltyLookupResult =
+  | {
+    ok: true; phone: string; name: string | null; credit: number; points: number;
+    rules: { creditEnabled: boolean; pointsEnabled: boolean; pointValue: string; minRedeemPoints: number; maxRedeemPercent: number; earnPoints: number; earnPerAmount: string; expiryMonths: number };
+  }
+  | { ok: false; offline: boolean; message?: string };
+
+/** The server's hold on a balance for one sale (G13). */
+export type LoyaltyClaimResult =
+  | { ok: true; claimId: string; credit: number; points: number; pointsValue: number }
+  | { ok: false; offline: boolean; message?: string };
 
 /**
  * `applyCoupon`'s answer. `rule` is the coupon with its code filled in, ready
@@ -1002,6 +1022,10 @@ export class PosMain {
       ...(input.couponCode ? { couponCode: input.couponCode } : {}),
       ...(input.appliedPromotions && input.appliedPromotions.length > 0 ? { appliedPromotions: input.appliedPromotions } : {}),
       ...(input.couponClaimId ? { couponClaimId: input.couponClaimId } : {}),
+      // Spread-omitted like `buyer`: a sale with no loyalty customer keeps its
+      // exact pre-G13 payload. Riding the event is what makes an offline sale
+      // earn when it replays.
+      ...(input.loyalty ? { loyalty: input.loyalty } : {}),
       // Wire contract rule 1: name the drawer on EVERY sale, card-only
       // included — a sale that replays after its shift closed would otherwise
       // drop out of that shift's Z-report entirely.
@@ -1223,6 +1247,58 @@ export class PosMain {
     const limit = typeof rule.usageLimit === "number" ? rule.usageLimit : null;
     if (limit !== null && Number(rule.usageCount ?? 0) >= limit) return { ok: false, reason: "exhausted" };
     return { ok: true, rule: { ...rule, code } };
+  }
+
+  /**
+   * Looks a customer up by phone (G13). Online only: an offline till cannot
+   * confirm a balance, so it can never spend one (spec §6) — the sale still
+   * carries the phone and earns when it replays.
+   */
+  async loyaltyLookup(phone: string): Promise<LoyaltyLookupResult> {
+    if (!this.device) throw new Error("Not paired");
+    if (!this.cashier?.token) return { ok: false, offline: true };
+    try {
+      const res = await fetch(`${this.baseUrl}/api/pos/v1/loyalty/lookup?phone=${encodeURIComponent(phone.trim())}`, {
+        headers: this.authHeaders(), signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+      });
+      if (res.ok) {
+        const d = (await res.json()) as Omit<Extract<LoyaltyLookupResult, { ok: true }>, "ok">;
+        return { ok: true, phone: d.phone, name: d.name, credit: d.credit, points: d.points, rules: d.rules };
+      }
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      return { ok: false, offline: false, message: d.error };
+    } catch {
+      return { ok: false, offline: true };
+    }
+  }
+
+  /** Holds store credit / points for this sale (G13). A refusal, or no network, means the balance is not used. */
+  async loyaltyClaim(req: { phone: string; credit: number; points: number; ticketTotal: number }): Promise<LoyaltyClaimResult> {
+    if (!this.device) throw new Error("Not paired");
+    if (!this.cashier?.token) return { ok: false, offline: true };
+    try {
+      const res = await fetch(`${this.baseUrl}/api/pos/v1/loyalty/claim`, {
+        method: "POST", headers: this.authHeaders(), body: JSON.stringify(req), signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+      });
+      if (res.ok) return { ok: true, ...((await res.json()) as { claimId: string; credit: number; points: number; pointsValue: number }) };
+      const d = (await res.json().catch(() => ({}))) as { error?: string };
+      return { ok: false, offline: false, message: d.error };
+    } catch {
+      return { ok: false, offline: true };
+    }
+  }
+
+  /** The cashier removed the balance or left the ticket: give the hold back. Best-effort. */
+  async loyaltyRelease(claimId: string): Promise<boolean> {
+    if (!this.device || !this.cashier?.token) return false;
+    try {
+      const res = await fetch(`${this.baseUrl}/api/pos/v1/loyalty/claims/${encodeURIComponent(claimId)}/release`, {
+        method: "POST", headers: this.authHeaders(), signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
   }
 
   fiscalEnabled(): boolean {
