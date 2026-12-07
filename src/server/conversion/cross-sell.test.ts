@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
+import { users } from "@/server/auth/schema";
 import { auditEvents } from "@/server/audit/schema";
 import { seedDefaultPlans } from "@/server/subscription/plans.seed";
 import { startTrial } from "@/server/subscription/service";
@@ -10,16 +11,21 @@ import { createBranch, updateBranchOrdering, createDeliveryArea } from "@/server
 import { createCategory, createProduct, updateProduct } from "@/server/catalog/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { setVatEnabled } from "@/server/tenancy/settings";
-import { placeOrder, getOrder } from "@/server/ordering/service";
+import { placeOrder, getOrder, cancelOrderByToken, transitionStatus, markPaid } from "@/server/ordering/service";
 import { orders } from "@/server/ordering/schema";
 import { createPromotion } from "@/server/promotions/service";
 import { setRelatedProducts, listRelatedProducts, oftenBoughtTogether, crossSellMap, cartSuggestions } from "./cross-sell";
-import { postPurchaseOfferFor, acceptPostPurchaseOffer } from "./post-purchase";
+import { postPurchaseOfferFor, acceptPostPurchaseOffer, orderLinksFor } from "./post-purchase";
 import { getConversionSettings, updateConversionSettings, DEFAULT_CONVERSION_SETTINGS } from "./settings";
 import { conversionEvents, orderLinks, productRelated } from "./schema";
 import { ConversionSettingsError, CrossSellError, OfferUnavailableError } from "./errors";
 
 // Conversion spec §4 (and the settings §4–§6 share).
+
+async function seedOwner(tenantId: string): Promise<string> {
+  const [u] = await db.insert(users).values({ tenantId, name: "Owner", email: `${tenantId}@x.com`, status: "active" }).returning();
+  return u.id;
+}
 
 const audit = { fingerprint: emptyFingerprint(), actorUserId: null };
 
@@ -158,6 +164,75 @@ describe("post-purchase offer (a new order linked to the first)", () => {
     await withTenant(t.id, (tx) => tx.update(orders).set({ status: "pending" }).where(eq(orders.id, first.orderId)));
     await updateConversionSettings(t.id, { postPurchase: { enabled: false } }, audit);
     expect(await postPurchaseOfferFor(t.id, await getOrder(t.id, first.orderId))).toBeNull();
+  });
+});
+
+describe("post-purchase offer travels with the first order", () => {
+  async function scheduledFirst(slug: string, inMinutes = 90) {
+    const s = await setup(slug);
+    await updateConversionSettings(s.t.id, { postPurchase: { enabled: true, productId: s.c.id } }, audit);
+    const at = new Date(Date.now() + inMinutes * 60_000);
+    at.setSeconds(0, 0);
+    const first = await placeOrder(s.t.id, order(s.branch.id, [s.a.id], {
+      fulfillmentType: "delivery", areaId: s.area.id, addressText: "12 Road 9", scheduledFor: at.toISOString(),
+    }));
+    return { ...s, first, at };
+  }
+
+  it("a scheduled first order: the linked order is scheduled for the same time, with the same fulfilment", async () => {
+    const { t, first, at } = await scheduledFirst("pp-sched");
+    const linked = await acceptPostPurchaseOffer(t.id, first.statusToken, { fingerprint: emptyFingerprint() });
+    const l = await getOrder(t.id, linked.orderId);
+    expect(l.scheduledFor?.toISOString()).toBe(at.toISOString());
+    expect(l.fulfillmentType).toBe("delivery");
+  });
+
+  it("is not offered when the branch would refuse the linked order for the first order's time", async () => {
+    const { t, first } = await scheduledFirst("pp-sched-late", 40);
+    const o = await getOrder(t.id, first.orderId);
+    expect(await postPurchaseOfferFor(t.id, o)).not.toBeNull();
+    // 14 minutes later the slot is inside the 30-minute lead time.
+    const later = new Date(o.placedAt.getTime() + 14 * 60_000);
+    expect(await postPurchaseOfferFor(t.id, o, later)).toBeNull();
+    await expect(acceptPostPurchaseOffer(t.id, first.statusToken, { fingerprint: emptyFingerprint(), now: later }))
+      .rejects.toBeInstanceOf(OfferUnavailableError);
+  });
+
+  async function accepted(slug: string) {
+    const s = await setup(slug);
+    await updateConversionSettings(s.t.id, { postPurchase: { enabled: true, productId: s.c.id } }, audit);
+    const first = await placeOrder(s.t.id, order(s.branch.id, [s.a.id], { fulfillmentType: "delivery", areaId: s.area.id, addressText: "12 Road 9" }));
+    const linked = await acceptPostPurchaseOffer(s.t.id, first.statusToken, { fingerprint: emptyFingerprint() });
+    return { ...s, first, linked };
+  }
+
+  it("cancelling the first order cancels the linked one", async () => {
+    const { t, first, linked } = await accepted("pp-cancel");
+    await cancelOrderByToken(t.id, first.statusToken);
+    const l = await getOrder(t.id, linked.orderId);
+    expect([l.status, l.cancelReason]).toEqual(["cancelled", "linked_order_cancelled"]);
+  });
+
+  it("rejecting the first order cancels the linked one, and a paid linked order follows the paid-cancel path", async () => {
+    const { t, first, linked } = await accepted("pp-reject");
+    const owner = await seedOwner(t.id);
+    await markPaid(t.id, linked.orderId, owner);
+    await transitionStatus(t.id, first.orderId, "rejected", owner, "out of area");
+    const l = await getOrder(t.id, linked.orderId);
+    // A paid order cancelled on this base keeps its payment record for a refund.
+    expect([l.status, l.cancelReason, l.paymentStatus]).toEqual(["cancelled", "linked_order_cancelled", "paid"]);
+    const events = (await withTenant(t.id, (tx) => tx.select().from(auditEvents))).filter((e) => e.entityId === linked.orderId);
+    expect(events.map((e) => e.action)).toContain("order.status_changed");
+  });
+
+  it("each order says which order it travels with, for the dashboard", async () => {
+    const { t, first, linked } = await accepted("pp-links");
+    expect(await orderLinksFor(t.id, first.orderId)).toEqual({
+      travelsWith: [{ orderId: linked.orderId, orderNumber: linked.orderNumber, role: "post_purchase" }],
+    });
+    expect(await orderLinksFor(t.id, linked.orderId)).toEqual({
+      travelsWith: [{ orderId: first.orderId, orderNumber: first.orderNumber, role: "first" }],
+    });
   });
 });
 

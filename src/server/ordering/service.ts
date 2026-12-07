@@ -25,7 +25,7 @@ import { isMethodEnabled } from "@/server/payments/offline/methods";
 import { PaymentMethodNotEnabledError, InvalidProofError, PaymentAlreadyResolvedError } from "@/server/payments/offline";
 import { findClaimableProof, markProofAttached } from "@/server/payments/offline/proof-upload";
 import { assertFinite } from "@/shared/errors";
-import { conversionEvents } from "@/server/conversion/schema";
+import { conversionEvents, orderLinks } from "@/server/conversion/schema";
 import { orders, orderItems, orderItemBundles, orderStatusEvents, type SelectedModifier, type Order, type OrderWithItems, type OrderDetail, type OrderStatus, type OrderPaymentMethod } from "./schema";
 import { canTransition } from "./state-machine";
 // OutOfStockError is raised in TWO deliberate layers: the early per-line check
@@ -649,8 +649,12 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     if (input.linkedTo) {
-      const [first] = await tx.select().from(orders).where(eq(orders.id, input.linkedTo.orderId)).limit(1);
-      if (!first || first.status !== "pending" || first.branchId !== input.branchId || first.fulfillmentType !== input.fulfillmentType) {
+      // Under a row lock: a cancel of the first order waits for this one to
+      // commit (and then cancels it too — see cancelLinkedOrders), or wins and
+      // this read sees it is no longer pending.
+      const [first] = await tx.select().from(orders).where(eq(orders.id, input.linkedTo.orderId)).for("update").limit(1);
+      if (!first || first.status !== "pending" || first.branchId !== input.branchId || first.fulfillmentType !== input.fulfillmentType
+        || (first.scheduledFor?.getTime() ?? null) !== (scheduledFor?.getTime() ?? null)) {
         throw new OrderValidationError("the order this one is linked to is no longer open");
       }
     }
@@ -1096,6 +1100,74 @@ export async function restockRefundedLines(
  * Policy: only while still `pending` — once the restaurant confirms, the
  * customer escalates via phone/WhatsApp instead. Dashboard cancels keep their
  * wider state-machine rights via transitionStatus. */
+/**
+ * Why the branch would refuse an order for `scheduledFor` (null = as soon as
+ * possible) placed at `now` — the same rules `placeOrder` applies — or null
+ * when it would take it. Lets a caller decline to OFFER what placement would
+ * refuse (the post-purchase offer, conversion spec §4).
+ */
+export async function scheduleRefusal(
+  tenantId: string, branchId: string, scheduledFor: Date | null, now: Date,
+): Promise<InvalidScheduleError["detail"] | "not_accepting" | null> {
+  const tenant = await getTenantById(tenantId);
+  if (!tenant) return "not_accepting";
+  const tz = tenant.timezone;
+  if (scheduledFor) {
+    if (scheduledFor.getTime() < now.getTime() + MIN_LEAD_MINUTES * 60_000) return "too_soon";
+    if (!isWithinSchedulingHorizon(tz, now, scheduledFor)) return "too_far";
+  }
+  const [branch] = await withTenant(tenantId, (tx) => tx.select().from(branches).where(eq(branches.id, branchId)).limit(1));
+  if (!branch) return "not_accepting";
+  if (scheduledFor) return isBranchOrderableAt(branch, tz, scheduledFor) ? null : "closed_at_time";
+  return isBranchOrderableAt(branch, tz, now) ? null : "not_accepting";
+}
+
+/**
+ * The orders placed from this one (a post-purchase order rides its delivery,
+ * conversion spec §4) travel with it: when it is cancelled or rejected, each
+ * of them still open is cancelled too, in the same transaction, the way a
+ * dashboard cancel is — stock back, promotion uses released, status event,
+ * audit. A paid one is cancelled exactly as any paid order is on this base
+ * (its payment record stays for the refund). Returns the ids it cancelled.
+ */
+async function cancelLinkedOrders(
+  tx: Parameters<Parameters<typeof withTenant>[1]>[0],
+  tenantId: string, firstOrderId: string, caps: { inventory: boolean },
+  actor: { userId: string | null; fingerprint: AuditFingerprint; actorType: AuditActorType },
+): Promise<string[]> {
+  const links = await tx.select({ linkedOrderId: orderLinks.linkedOrderId }).from(orderLinks).where(eq(orderLinks.orderId, firstOrderId));
+  const cancelled: string[] = [];
+  for (const { linkedOrderId } of links) {
+    const [linked] = await tx.select().from(orders).where(eq(orders.id, linkedOrderId)).for("update").limit(1);
+    if (!linked || !canTransition(linked.status, "cancelled", linked.fulfillmentType)) continue;
+    const reason = "linked_order_cancelled";
+    const [updated] = await tx.update(orders)
+      .set({ status: "cancelled", cancelReason: reason, updatedAt: new Date() })
+      .where(and(eq(orders.id, linked.id), eq(orders.status, linked.status)))
+      .returning();
+    if (!updated) continue;
+    await restockOrderItems(tx, tenantId, linked.id, caps);
+    await releasePromotionUses(tx, {
+      tenantId, branchId: updated.branchId, orderId: linked.id,
+      audit: { fingerprint: actor.fingerprint, actorUserId: actor.userId, actorType: actor.actorType },
+    });
+    await enqueueStatusUpdate(tx, updated, "cancelled");
+    await tx.insert(orderStatusEvents).values({
+      tenantId, orderId: linked.id, fromStatus: linked.status, toStatus: "cancelled", changedByUserId: actor.userId, reason,
+    });
+    await recordAuditEvent(
+      { tenantId, branchId: updated.branchId, actorUserId: actor.userId, fingerprint: actor.fingerprint },
+      { action: "order.status_changed", entityType: "order", entityId: linked.id,
+        summary: `Order status ${linked.status} → cancelled (the order it travels with was cancelled)`,
+        metadata: { before: linked.status, after: "cancelled", reason, firstOrderId, paymentStatus: updated.paymentStatus },
+        actorType: actor.actorType },
+      tx,
+    );
+    cancelled.push(linked.id);
+  }
+  return cancelled;
+}
+
 export async function cancelOrderByToken(tenantId: string, token: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
@@ -1129,13 +1201,16 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         summary: `Order cancelled by customer`, metadata: { reason: "cancelled_by_customer" }, actorType: "customer" },
       tx,
     );
-    return updated;
+    const alsoCancelled = await cancelLinkedOrders(tx, tenantId, order.id, caps, {
+      userId: null, fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorType: "customer",
+    });
+    return { updated, alsoCancelled };
   });
   // Post-commit (see placeOrder). A customer walking away must reach the
   // kitchen as fast as any other status change — the relaxed poll is not
   // where staff should learn about it.
-  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [cancelled.id] });
-  return cancelled;
+  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [cancelled.updated.id, ...cancelled.alsoCancelled] });
+  return cancelled.updated;
 }
 
 export async function getOrder(tenantId: string, orderId: string): Promise<OrderDetail> {
@@ -1200,6 +1275,7 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
 export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
+  let alsoCancelled: string[] = [];
   const updated = await withTenant(tenantId, async (tx) => {
     const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
     if (!order) throw new OrderNotFoundError();
@@ -1235,6 +1311,9 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
         tenantId, branchId: updated.branchId, orderId,
         audit: { fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorUserId: userId, actorType: "user" },
       });
+      alsoCancelled = await cancelLinkedOrders(tx, tenantId, orderId, caps, {
+        userId, fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorType: "user",
+      });
     }
     // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
     // chat — enqueued here so the row commits with the transition, sent later
@@ -1253,7 +1332,7 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   // Post-commit (see placeOrder): the queue screens the customer and the till
   // are watching refetch on this, so a status the dashboard just set is on the
   // storefront within a second instead of on the next poll.
-  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
+  await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId, ...alsoCancelled] });
   return updated;
 }
 

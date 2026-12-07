@@ -4,11 +4,12 @@
  * (`order_links`, kind `post_purchase`) — riding the first order's delivery,
  * through `placeOrder` and the promotions engine like any order.
  */
-import { and, eq, or } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { getPublishedMenu } from "@/server/catalog/service";
-import { getOrderByToken, placeOrder, type PlaceOrderResult } from "@/server/ordering/service";
+import { getOrderByToken, placeOrder, scheduleRefusal, type PlaceOrderResult } from "@/server/ordering/service";
+import { orders } from "@/server/ordering/schema";
 import type { Order } from "@/server/ordering/schema";
 import { CouponRejectedError } from "@/server/promotions/errors";
 import { getConversionSettings } from "./settings";
@@ -36,6 +37,10 @@ export async function postPurchaseOfferFor(tenantId: string, order: Order, now =
   const [link] = await withTenant(tenantId, (tx) => tx.select({ id: orderLinks.id }).from(orderLinks)
     .where(or(eq(orderLinks.orderId, order.id), eq(orderLinks.linkedOrderId, order.id))).limit(1));
   if (link) return null;
+  // The linked order travels with this one — same time, same fulfilment — so
+  // it is not offered when the branch would refuse an order for that time now
+  // (a scheduled slot inside the lead time, a closed hour).
+  if (await scheduleRefusal(tenantId, order.branchId, order.scheduledFor, now)) return null;
   const menu = await getPublishedMenu(tenantId, order.branchId);
   const p = menu.categories.flatMap((c) => c.products).find((x) => x.id === settings.productId);
   if (!p || !p.inStock || p.variants.length > 0 || p.unitOfMeasure || p.modifierGroups.some((g) => g.required)) return null;
@@ -57,6 +62,7 @@ export async function acceptPostPurchaseOffer(
       customerId: order.customerId ?? undefined,
       locale: order.locale === "ar" || order.locale === "en" ? order.locale : undefined,
       areaId: order.deliveryAreaId ?? undefined, addressText: order.deliveryAddressText ?? undefined,
+      scheduledFor: order.scheduledFor ? order.scheduledFor.toISOString() : undefined,
       lines: [{ productId: offer.productId, quantity: 1, selectedOptionIds: [] }],
       channel: "web",
       couponCode: offer.couponCode ?? undefined,
@@ -94,4 +100,29 @@ export async function linkedOrderOf(tenantId: string, orderId: string): Promise<
   const [row] = await withTenant(tenantId, (tx) => tx.select({ linked: orderLinks.linkedOrderId }).from(orderLinks)
     .where(and(eq(orderLinks.orderId, orderId), eq(orderLinks.kind, "post_purchase"))).limit(1));
   return row?.linked ?? null;
+}
+
+export type OrderLinksView = {
+  /** The orders this one travels with: the post-purchase orders placed from
+   *  it (`post_purchase`), or the first order it was placed from (`first`). */
+  travelsWith: { orderId: string; orderNumber: number; role: "first" | "post_purchase" }[];
+};
+
+/** For the dashboard order page: which orders travel with this one. */
+export async function orderLinksFor(tenantId: string, orderId: string): Promise<OrderLinksView> {
+  return withTenant(tenantId, async (tx) => {
+    const links = await tx.select().from(orderLinks).where(or(eq(orderLinks.orderId, orderId), eq(orderLinks.linkedOrderId, orderId)));
+    if (links.length === 0) return { travelsWith: [] };
+    const other = links.map((l) => (l.orderId === orderId
+      ? { orderId: l.linkedOrderId, role: "post_purchase" as const }
+      : { orderId: l.orderId, role: "first" as const }));
+    const numbers = await tx.select({ id: orders.id, orderNumber: orders.orderNumber }).from(orders)
+      .where(inArray(orders.id, other.map((o) => o.orderId)));
+    return {
+      travelsWith: other.flatMap((o) => {
+        const n = numbers.find((x) => x.id === o.orderId);
+        return n ? [{ orderId: o.orderId, orderNumber: n.orderNumber, role: o.role }] : [];
+      }),
+    };
+  });
 }

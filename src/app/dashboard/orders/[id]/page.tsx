@@ -3,6 +3,7 @@ import { ArrowLeft, Bike, Clock, ShoppingBag, StickyNote } from "lucide-react";
 import { requireOrdersPermission } from "../../orders-permission";
 import { getOrder } from "@/server/ordering/service";
 import { getOrderPromotions } from "@/server/promotions";
+import { orderLinksFor } from "@/server/conversion";
 import { getSale } from "@/server/pos/sales-history";
 import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
@@ -38,6 +39,9 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // Coupons and offers on this order (#225): which applied, by what code, and
   // how much each took off each line.
   const orderPromotions = await getOrderPromotions(tenantId, id);
+  // A post-purchase order rides the first order's delivery (#237): staff see
+  // the two travel together, on both pages.
+  const { travelsWith } = await orderLinksFor(tenantId, id);
   // A staff/manager/owner viewing another party's order detail exposes customer
   // PII — log that it was viewed (the storefront's own-order view does not qualify).
   await recordCustomerPiiView(tenantId, id, await actionAudit(ctx));
@@ -114,6 +118,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 Scheduled — {formatDayTime(order.scheduledFor, tenant?.timezone ?? "Africa/Cairo")}
               </div>
             )}
+            {travelsWith.map((l) => (
+              <div key={l.orderId} className="text-sm font-medium text-ink" data-testid="travels-with">
+                {l.role === "first" ? "Added after checkout to " : "Travels with its add-on "}
+                <Link href={`/dashboard/orders/${l.orderId}`} className="underline">order #{l.orderNumber}</Link>
+                {" "}— prepare and hand over together.
+              </div>
+            ))}
             <div>
               Cash ·{" "}
               <span className={cn("font-medium", order.paymentStatus === "paid" ? "text-status-ready-fg" : "text-status-danger-fg")}>
