@@ -6,7 +6,7 @@ import { users } from "@/server/auth/schema";
 import { orders, orderItems } from "@/server/ordering/schema";
 import { posDevices } from "./schema";
 
-export const posTenderMethodEnum = pgEnum("pos_tender_method", ["cash", "card", "other"]);
+export const posTenderMethodEnum = pgEnum("pos_tender_method", ["cash", "card", "other", "store_credit", "points"]);
 export const posAdjustmentTypeEnum = pgEnum("pos_adjustment_type", [
   "line_discount", "order_discount", "line_void", "order_void",
 ]);

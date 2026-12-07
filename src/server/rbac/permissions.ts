@@ -28,6 +28,9 @@ export const PERMISSIONS = [
   "suppliers:manage",
   /** Coupons and automatic offers (G3, #225): create, edit, pause, delete. */
   "promotions:manage",
+  /** Loyalty points and store credit (G13, #251): programme settings and
+   *  goodwill balance adjustments. Owner and manager. */
+  "loyalty:manage",
   /**
    * ETA fiscal setup (Spec 11) — the config dashboard, the device credential
    * rows, and the resubmission trigger. OWNER ONLY, deliberately narrower than
@@ -43,8 +46,8 @@ export type Permission = (typeof PERMISSIONS)[number];
 export type RoleKey = "owner" | "manager" | "staff" | "pharmacist" | "super_admin";
 
 export const ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
-  owner: ["tenant:manage", "staff:invite", "plan:view", "plan:change", "billing:manage", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "rx:review", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "fiscal:manage", "promotions:manage"],
-  manager: ["staff:invite", "plan:view", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "promotions:manage"],
+  owner: ["tenant:manage", "staff:invite", "plan:view", "plan:change", "billing:manage", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "rx:review", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "fiscal:manage", "promotions:manage", "loyalty:manage"],
+  manager: ["staff:invite", "plan:view", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "promotions:manage", "loyalty:manage"],
   staff: ["plan:view", "orders:manage", "pos:sell", "inventory:view", "inventory:count"],
   // A licensed reviewer: the shop floor plus rx:review, and nothing
   // administrative — the compliance trail names a pharmacist, not "a manager".

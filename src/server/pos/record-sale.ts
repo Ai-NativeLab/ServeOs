@@ -530,6 +530,12 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
  * a 500 three frames down.
  */
 function validateTender(t: TenderInput): void {
+  // The column also accepts `store_credit` and `points` (G13), but those are
+  // balances: a till may only tender one through a server claim (loyalty
+  // spec §6), never by naming the method.
+  if (!(["cash", "card", "other"] as const).includes(t.method)) {
+    throw new PosSaleError("Unknown tender method");
+  }
   if (!Number.isFinite(t.amount) || !(t.amount > 0)) {
     throw new PosSaleError("A tender must be a positive finite amount");
   }

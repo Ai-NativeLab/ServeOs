@@ -20,7 +20,12 @@ const newRefundId = () =>
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 type RefundLineEntry = { orderItemId: string; quantity: number; amount: number; restock: boolean };
-type RefundTenderEntry = { method: "cash" | "card" | "store_credit" | "other"; amount: number; reference?: string };
+type RefundTenderEntry = { method: "cash" | "card" | "store_credit" | "other" | "points"; amount: number; reference?: string };
+
+/** A walk-in sale carries the till's sentinel number, which identifies nobody:
+ *  a refund to store credit then asks for the customer's phone. Mirrors the
+ *  server's `walletKey` (≥ 8 digits once the trunk zeros are dropped). */
+const saleHasPhone = (phone: string) => phone.replace(/\D/g, "").replace(/^0+/, "").length >= 8;
 type PendingGrant = { permission: string; action: string; onGranted: (grant: string) => void };
 
 function PaymentBadge({ status }: { status: string }) {
@@ -68,6 +73,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
   const [payments, setPayments] = useState<RefundTenderEntry[]>([{ method: "cash", amount: 0 }]);
   const [reasonCode, setReasonCode] = useState<string>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
+  const [creditPhone, setCreditPhone] = useState("");
   const [refundBusy, setRefundBusy] = useState(false);
   const [refundError, setRefundError] = useState<string | null>(null);
   const [pendingGrant, setPendingGrant] = useState<PendingGrant | null>(null);
@@ -176,6 +182,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
     setPayments([{ method: "cash", amount: netPaid > 0 ? netPaid : 0 }]);
     setReasonCode("customer_changed_mind");
     setReasonText("");
+    setCreditPhone("");
     setRefundError(null);
     setClientRefundId(newRefundId());
     setRefundOpen(true);
@@ -208,6 +215,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
       reasonText: reasonText.trim() || undefined,
       clientRefundId,
       grantToken: extra?.grantToken,
+      ...(creditPhone.trim() ? { creditPhone: creditPhone.trim() } : {}),
     };
 
     setRefundBusy(true);
@@ -493,6 +501,7 @@ export function SalesHistory({ offline }: { offline: boolean }) {
                       <option value="cash">Cash</option>
                       <option value="card">Card</option>
                       <option value="store_credit">Store credit</option>
+                      <option value="points">Points</option>
                       <option value="other">Other</option>
                     </select>
                     <input type="number" min={0} step="0.01" value={p.amount}
@@ -506,6 +515,14 @@ export function SalesHistory({ offline }: { offline: boolean }) {
               </div>
               <button onClick={() => setPayments([...payments, { method: "cash", amount: 0 }])}
                 className="mt-1.5 text-xs font-medium text-primary">+ Add payment</button>
+              {selected && !saleHasPhone(selected.customerPhone) && payments.some((p) => p.method === "store_credit" && p.amount > 0) && (
+                <label className="mt-2 block text-sm">
+                  <span className="text-xs text-muted-foreground">Customer phone — the store credit goes to this number&apos;s balance</span>
+                  <input type="tel" inputMode="tel" value={creditPhone} onChange={(e) => setCreditPhone(e.target.value)}
+                    placeholder="01xxxxxxxxx" aria-label="Customer phone for store credit"
+                    className="mt-1 w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm" />
+                </label>
+              )}
             </div>
 
             <div className="mt-3">

@@ -18,11 +18,12 @@ import { etaSubmissions } from "@/server/fiscal/schema";
 import { notifyFiscalFailure } from "@/server/fiscal/effects";
 import { redactedCause } from "@/lib/redacted-cause";
 import { computeRefundVat } from "./refund-vat";
+import { settleRefundLoyaltyTx } from "@/server/loyalty/service";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** The tender methods a refund may move money OUT on (mirrors refund_method enum). */
-const REFUND_METHODS = ["cash", "card", "store_credit", "other"] as const;
+const REFUND_METHODS = ["cash", "card", "store_credit", "other", "points"] as const;
 
 export type RefundActor = {
   tenantId: string;
@@ -39,7 +40,10 @@ export type RefundLineInput = {
 };
 
 export type RefundPaymentInput = {
-  method: "cash" | "card" | "store_credit" | "other";
+  /** `store_credit` issues the amount to the customer's wallet when the
+   *  tenant runs store credit; `points` only ever carries back the points
+   *  share of a sale paid with points (loyalty spec §7). */
+  method: "cash" | "card" | "store_credit" | "other" | "points";
   amount: number;
   reference?: string;
 };
@@ -54,6 +58,9 @@ export type RefundInput = {
   clientRefundId: string;
   shiftId?: string | null;
   grantToken?: string;
+  /** The customer's phone for a refund to store credit on a sale that has
+   *  none (a walk-in till sale). Ignored when the sale has a phone. */
+  creditPhone?: string;
 };
 
 export type RefundResult = {
@@ -355,6 +362,25 @@ export async function issueRefund(
         takenByUserId: actor.actorUserId,
       })),
     );
+
+    // 6b. Loyalty (G13): the share of the sale's credit/points tenders this
+    //     refund must give back to the same balance, the share of the points
+    //     the sale earned, and any money refunded as store credit — on this
+    //     transaction, so a refund and its balance change commit together.
+    //     Writes nothing for a sale that touched no wallet when no money goes
+    //     to credit under an enabled programme.
+    const minor = (n: number) => Math.round(n * 100);
+    await settleRefundLoyaltyTx(tx, {
+      tenantId: actor.tenantId, branchId: actor.branchId, actorUserId: actor.actorUserId,
+      actorType: "user", fingerprint: emptyFingerprint(),
+    }, {
+      orderId: input.orderId, refundId: refund.id, orderTotal: order.total,
+      orderPhone: order.customerPhone, creditPhone: input.creditPhone ?? null,
+      refundedBeforeMinor: minor(prior.reduce((s, r) => s + Number(r.refundPayment.amount), 0)),
+      thisRefundMinor: minor(thisTotal),
+      storeCreditPaidMinor: minor(payments.filter((p) => p.method === "store_credit").reduce((s, p) => s + p.amount, 0)),
+      pointsPaidMinor: minor(payments.filter((p) => p.method === "points").reduce((s, p) => s + p.amount, 0)),
+    });
 
     // 7. Restock each restock=true line (integer fallback now; Spec 8's
     //    refund_restock ledger is the forward path — no issueRefund change).

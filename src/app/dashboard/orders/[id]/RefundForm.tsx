@@ -16,18 +16,21 @@ const newRefundId = () =>
 
 type FormItem = { id: string; nameEn: string; quantity: number; lineTotal: string };
 type RefundLine = { orderItemId: string; quantity: number; amount: number; restock: boolean };
-type RefundTender = { method: "cash" | "card" | "store_credit" | "other"; amount: number; reference?: string };
+type RefundTender = { method: "cash" | "card" | "store_credit" | "other" | "points"; amount: number; reference?: string };
 
 const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
 
 export function RefundForm({
-  orderId, items, priorLineQtys, netPaidRemaining,
+  orderId, items, priorLineQtys, netPaidRemaining, saleHasPhone = true,
 }: {
   orderId: string;
   items: FormItem[];
   priorLineQtys: { orderItemId: string; quantity: number }[];
   netPaidRemaining: number;
+  /** False for a walk-in till sale: a refund to store credit then needs the
+   *  customer's phone, which is whose balance the credit lands in. */
+  saleHasPhone?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -45,6 +48,7 @@ export function RefundForm({
   const [payments, setPayments] = useState<RefundTender[]>(() => [{ method: "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
+  const [creditPhone, setCreditPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
   // One idempotency key per composer session: a submit retry (network blip) is a
   // replay, so the server returns the already-committed refund instead of
@@ -71,7 +75,7 @@ export function RefundForm({
 
     startTransition(async () => {
       try {
-        await issueRefundAction({
+        const result = await issueRefundAction({
           orderId,
           kind,
           lines: lineEntries,
@@ -79,7 +83,9 @@ export function RefundForm({
           reasonCode,
           reasonText: reasonText.trim() || undefined,
           clientRefundId,
+          ...(creditPhone.trim() ? { creditPhone: creditPhone.trim() } : {}),
         });
+        if (result && "error" in result) { setError(result.error); return; }
         toast.success("Refund issued");
         router.refresh();
       } catch (err) {
@@ -155,6 +161,7 @@ export function RefundForm({
               <option value="cash">Cash</option>
               <option value="card">Card</option>
               <option value="store_credit">Store credit</option>
+              <option value="points">Points (sale paid with points)</option>
               <option value="other">Other</option>
             </select>
             <input
@@ -176,6 +183,19 @@ export function RefundForm({
           + Add payment
         </button>
       </div>
+
+      {!saleHasPhone && payments.some((p) => p.method === "store_credit" && p.amount > 0) && (
+        <label className="mt-3 flex flex-col gap-1 text-sm">
+          <span className="text-xs text-muted-foreground">Customer phone — the store credit goes to this number&apos;s balance</span>
+          <input
+            type="tel" inputMode="tel" value={creditPhone}
+            onChange={(e) => setCreditPhone(e.target.value)}
+            placeholder="01xxxxxxxxx"
+            className={inputCls}
+            aria-label="Customer phone for store credit"
+          />
+        </label>
+      )}
 
       <div className="mt-3 flex flex-col gap-1.5 text-sm">
         <select value={reasonCode} onChange={(e) => setReasonCode(e.target.value as (typeof REASON_CODES)[number])} className={inputCls}>

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { issueRefund, type RefundInput } from "@/server/pos/refund";
 import { posAuthResponse, PosCashierError, PosForbiddenError, PosRefundError } from "@/server/pos/errors";
+import { LoyaltyUnavailableError, RefundLoyaltySplitError } from "@/server/loyalty/errors";
 
 /** Returns money against a completed sale. Any cashier may *attempt* a refund
  *  (this route asserts only pos:sell, mirroring how the sale route asserts
@@ -64,6 +65,11 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   } catch (e) {
     if (e instanceof PosForbiddenError) return NextResponse.json({ error: e.message }, { status: 403 });
     if (e instanceof PosRefundError) return NextResponse.json({ error: e.message }, { status: 400 });
+    // Loyalty (G13): a refund to store credit with no phone, or a split that
+    // does not give a credit/points-paid sale's share back to its balance.
+    if (e instanceof LoyaltyUnavailableError || e instanceof RefundLoyaltySplitError) {
+      return NextResponse.json({ error: e.messageFor("en"), code: e.code }, { status: 409 });
+    }
     throw e;
   }
 }

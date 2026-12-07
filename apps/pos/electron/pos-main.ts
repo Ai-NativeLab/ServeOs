@@ -321,11 +321,13 @@ export type RefundSaleInput = {
   orderId: string;
   kind: "full" | "partial";
   lines: { orderItemId: string; quantity: number; amount: number; restock: boolean }[];
-  payments: { method: "cash" | "card" | "store_credit" | "other"; amount: number; reference?: string }[];
+  payments: { method: "cash" | "card" | "store_credit" | "other" | "points"; amount: number; reference?: string }[];
   reasonCode: string;
   reasonText?: string;
   clientRefundId: string;
   grantToken?: string;
+  /** A walk-in sale refunded to store credit: whose balance it lands in (G13). */
+  creditPhone?: string;
 };
 
 export type RefundSaleResult = {

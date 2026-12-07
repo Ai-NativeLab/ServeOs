@@ -8,6 +8,7 @@ import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
 import { transitionOrderAction, markPaidAction } from "./actions";
 import { RefundForm } from "./RefundForm";
+import { walletKey } from "@/server/loyalty/ledger";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
 import { can } from "@/server/rbac/authorize";
 import { recordCustomerPiiView } from "@/server/audit/read-events";
@@ -289,6 +290,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
+          saleHasPhone={walletKey(order.customerPhone) !== null}
         />
       )}
 
