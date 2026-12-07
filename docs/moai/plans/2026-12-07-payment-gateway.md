@@ -51,3 +51,12 @@
 ## Verification before push
 
 `npx tsc --noEmit` · `npx eslint <touched paths>` · `npm run db:check:test` · full `npm run test` · `npm run pos:typecheck` + `npm run pos:test` (enum + `refund.ts` touched) · Playwright checkout against the fake gateway if the e2e suite can run locally (otherwise say exactly why).
+
+## Review fixes (2026-12-07, after the first push)
+
+One commit per finding, test-first; the design is addendum §A14. For the PR description:
+
+- **Routing depends on an undocumented field.** `obj.profile_id` is not in Paymob's processed-callback field list (only in the redirect sample URL). If the server callback lacks it, no payment is ever applied — prove it with the first test-mode payment (§A9.13).
+- **Settlement tables are deferred** (§A10): no settlement API is documented; the facts matching will need are stored (§A11).
+- **Behaviour changes reviewers will notice in tests:** fixtures connect live and sign `is_live: true` by default; expiry happens at deadline + grace; another shopper's checkout no longer expires orders; a retry while an attempt is open returns that attempt.
+
