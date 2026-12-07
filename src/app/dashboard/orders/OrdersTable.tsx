@@ -134,7 +134,7 @@ export function OrdersTable({ initial, timezone, realtime }: {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-sm">{r.orderNumber}</span>
-                    <StatusBadge status={r.status} />
+                    <StatusBadge status={r.status} fulfillmentType={r.fulfillmentType} />
                   </div>
                   <div className="mt-1 flex items-center justify-between gap-2">
                     <span className="text-sm text-ink truncate">{r.customerName}</span>
@@ -195,7 +195,7 @@ export function OrdersTable({ initial, timezone, realtime }: {
                     </TableCell>
                     <TableCell className="font-mono text-sm text-right">{Number(r.total).toFixed(2)}</TableCell>
                     <TableCell><PaymentBadge status={r.paymentStatus} /></TableCell>
-                    <TableCell><StatusBadge status={r.status} /></TableCell>
+                    <TableCell><StatusBadge status={r.status} fulfillmentType={r.fulfillmentType} /></TableCell>
                   </TableRow>
                 ))}
               </TableBody>

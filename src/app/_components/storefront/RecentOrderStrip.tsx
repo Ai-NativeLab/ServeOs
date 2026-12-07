@@ -1,14 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n/client";
-import type { MessageKey } from "@/lib/i18n";
-import { loadRecentOrders, updateRecentOrderStatus, type RecentOrder } from "../recent-orders";
-
-/** The statuses a remembered order can be in — guards the template key below. */
-const STATUS_KEYS: Record<string, true> = {
-  "status.pending": true, "status.confirmed": true, "status.preparing": true, "status.ready": true,
-  "status.out_for_delivery": true, "status.completed": true, "status.rejected": true, "status.cancelled": true,
-};
+import { loadRecentOrders, recentOrderStatusKey, updateRecentOrderStatus, type RecentOrder } from "../recent-orders";
 
 export function RecentOrderStrip({ slug }: { slug: string }) {
   const [orders, setOrders] = useState<RecentOrder[]>([]);
@@ -22,7 +15,7 @@ export function RecentOrderStrip({ slug }: { slug: string }) {
     current.forEach((o) => {
       fetch(`/api/orders/${o.token}/status?slug=${encodeURIComponent(slug)}`)
         .then((r) => (r.ok ? r.json() : null))
-        .then((d) => d?.status && updateRecentOrderStatus(o.token, d.status))
+        .then((d) => d?.status && updateRecentOrderStatus(o.token, d.status, d.fulfillmentType))
         .catch(() => {});
     });
   }, [slug]);
@@ -30,7 +23,9 @@ export function RecentOrderStrip({ slug }: { slug: string }) {
   if (orders.length === 0) return null;
   return (
     <div className="flex flex-col gap-2 px-4 pt-4 sm:px-6">
-      {orders.map((o) => (
+      {orders.map((o) => {
+        const statusKey = recentOrderStatusKey(o);
+        return (
         <a
           key={o.token}
           href={`/order/${o.token}`}
@@ -38,11 +33,12 @@ export function RecentOrderStrip({ slug }: { slug: string }) {
         >
           <span className="font-sans font-semibold text-ink">{t("recent.yourOrder", { number: o.orderNumber })}</span>
           <span className="capitalize text-muted-foreground">
-            {o.status && `status.${o.status}` in STATUS_KEYS ? t(`status.${o.status}` as MessageKey) : t("recent.view")}{" "}
+            {statusKey ? t(statusKey) : t("recent.view")}{" "}
             <span aria-hidden className="inline-block rtl:-scale-x-100">→</span>
           </span>
         </a>
-      ))}
+        );
+      })}
     </div>
   );
 }

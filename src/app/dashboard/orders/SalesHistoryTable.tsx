@@ -62,7 +62,7 @@ export function SalesHistoryTable({ initial, timezone }: { initial: SalesHistory
                     : <ShoppingBag className="size-3.5" strokeWidth={1.5} />}
                   {formatDayTime(new Date(r.placedAt), timezone)}
                 </span>
-                <StatusBadge status={r.status} />
+                <StatusBadge status={r.status} fulfillmentType={r.fulfillmentType} />
               </div>
             </Link>
           </li>
@@ -102,7 +102,7 @@ export function SalesHistoryTable({ initial, timezone }: { initial: SalesHistory
                 <TableCell className="text-sm text-muted-foreground">{formatDayTime(new Date(r.placedAt), timezone)}</TableCell>
                 <TableCell className="font-mono text-sm text-right">{Number(r.total).toFixed(2)}</TableCell>
                 <TableCell><PaymentStatus status={r.paymentStatus} /></TableCell>
-                <TableCell><StatusBadge status={r.status} /></TableCell>
+                <TableCell><StatusBadge status={r.status} fulfillmentType={r.fulfillmentType} /></TableCell>
               </TableRow>
             ))}
           </TableBody>

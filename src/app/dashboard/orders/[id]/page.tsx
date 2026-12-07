@@ -86,7 +86,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <PageHeader
         eyebrow="Order"
         title={`#${order.orderNumber}`}
-        action={<StatusBadge status={order.status} />}
+        action={<StatusBadge status={order.status} fulfillmentType={order.fulfillmentType} />}
       />
 
       <div className="grid gap-4 md:grid-cols-2 mb-4">

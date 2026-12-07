@@ -309,7 +309,7 @@ export function CheckoutForm({
       const placed = data as { statusToken: string; orderNumber: number };
       rememberOrder({
         token: placed.statusToken, orderNumber: placed.orderNumber,
-        placedAt: new Date().toISOString(), status: "pending",
+        placedAt: new Date().toISOString(), status: "pending", fulfillmentType: fulfillment,
       });
       clearCart();
       window.location.href = `/order/${placed.statusToken}`;

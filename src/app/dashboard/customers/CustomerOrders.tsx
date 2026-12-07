@@ -74,7 +74,7 @@ export function CustomerOrdersTable({ orders, totalCount, orderPage, basePath, t
                 </TableCell>
                 <TableCell className="text-muted-foreground">{formatDayTime(o.placedAt, timezone)}</TableCell>
                 <TableCell>{CHANNEL[o.channel]} · {o.fulfillmentType}</TableCell>
-                <TableCell><StatusBadge status={o.status} /></TableCell>
+                <TableCell><StatusBadge status={o.status} fulfillmentType={o.fulfillmentType} /></TableCell>
                 <TableCell>{o.paymentStatus.replace(/_/g, " ")}</TableCell>
                 <TableCell className="text-right font-mono text-sm">{Number(o.total).toFixed(2)}</TableCell>
               </TableRow>

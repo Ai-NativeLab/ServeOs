@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { pruneRecentOrders, type RecentOrder } from "./recent-orders";
+import { pruneRecentOrders, recentOrderStatusKey, type RecentOrder } from "./recent-orders";
 
 const now = new Date("2026-07-07T12:00:00Z");
 const entry = (over: Partial<RecentOrder>): RecentOrder => ({
@@ -21,3 +21,18 @@ describe("pruneRecentOrders", () => {
     expect(pruneRecentOrders(list, now).map((e) => e.orderNumber)).toEqual([4, 3, 2]);
   });
 });
+
+describe("recentOrderStatusKey", () => {
+  it("shows a shipped order that has left the store as 'Shipped'", () => {
+    expect(recentOrderStatusKey(entry({ status: "out_for_delivery", fulfillmentType: "shipping" }))).toBe("status.shipped");
+  });
+  it("keeps 'Out for delivery' for a delivery, and for an entry remembered before fulfilment was stored", () => {
+    expect(recentOrderStatusKey(entry({ status: "out_for_delivery", fulfillmentType: "delivery" }))).toBe("status.out_for_delivery");
+    expect(recentOrderStatusKey(entry({ status: "out_for_delivery" }))).toBe("status.out_for_delivery");
+  });
+  it("has no key without a known status", () => {
+    expect(recentOrderStatusKey(entry({}))).toBeNull();
+    expect(recentOrderStatusKey(entry({ status: "mystery" }))).toBeNull();
+  });
+});
+
