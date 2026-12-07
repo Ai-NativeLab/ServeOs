@@ -31,7 +31,7 @@ describe("vertical registry", () => {
       dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false,
       prescriptionUpload: false, pharmacistReview: false, taxClasses: false,
       inventory: true, recipes: true,
-      shipping: false, landingPages: false, orderProtection: true, premises: true,
+      shipping: false, landingPages: true, orderProtection: true, premises: true,
     });
     expect(getVerticalDescriptor("restaurant").storefront.template).toBe("menu");
   });
@@ -42,7 +42,7 @@ describe("vertical registry", () => {
       dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false,
       prescriptionUpload: false, pharmacistReview: false, taxClasses: false,
       inventory: true, recipes: false,
-      shipping: true, landingPages: false, orderProtection: true, premises: true,
+      shipping: true, landingPages: true, orderProtection: true, premises: true,
     });
     expect(getVerticalDescriptor("retail").storefront.template).toBe("shop");
   });
@@ -53,7 +53,7 @@ describe("vertical registry", () => {
       dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false,
       prescriptionUpload: true, pharmacistReview: true, taxClasses: false,
       inventory: true, recipes: false,
-      shipping: true, landingPages: false, orderProtection: true, premises: true,
+      shipping: true, landingPages: true, orderProtection: true, premises: true,
     });
     expect(getVerticalDescriptor("pharmacy").storefront.template).toBe("shop");
   });
@@ -65,7 +65,7 @@ describe("vertical registry", () => {
       dimensionalProducts: true, unitsOfMeasure: true, tradeAccounts: true,
       prescriptionUpload: false, pharmacistReview: false, taxClasses: false,
       inventory: true, recipes: false,
-      shipping: false, landingPages: false, orderProtection: true, premises: true,
+      shipping: false, landingPages: true, orderProtection: true, premises: true,
     });
     expect(getVerticalDescriptor("timber").storefront.template).toBe("shop");
   });
@@ -169,9 +169,9 @@ describe("S1 capability flags", () => {
     }
   });
 
-  it("landing pages are online_store-only; order protection is on everywhere", () => {
+  it("landing pages and order protection are on for every vertical", () => {
     for (const id of VERTICAL_IDS) {
-      expect(getCapabilities(id).landingPages, id).toBe(id === "online_store");
+      expect(getCapabilities(id).landingPages, id).toBe(true);
       expect(getCapabilities(id).orderProtection, id).toBe(true);
     }
   });

@@ -34,7 +34,7 @@ order shipped to an address, without touching branch or opening-hours settings.
 | `variants`, `stockTracking`, `inventory` | as today | as today | as today | as today | **on** |
 | `modifiers`, `serviceCharge`, `recipes`, `prescriptionUpload`, `pharmacistReview`, `dimensionalProducts`, `unitsOfMeasure`, `tradeAccounts`, `taxClasses` | as today | as today | as today | as today | **off** |
 | `shipping` (new) | off | **on** | **on** | off | **on** |
-| `landingPages` (new) | off | off | off | off | **on** |
+| `landingPages` (new) | **on** | **on** | **on** | **on** | **on** |
 | `orderProtection` (new) | **on** | **on** | **on** | **on** | **on** |
 | `premises` (new, not in §6.3) | **on** | **on** | **on** | **on** | off |
 
@@ -245,7 +245,7 @@ The demo band and screenshot matrix stay on the four trades that have demo tenan
 ## Testing
 
 - Registry: capability matrix for all five verticals; `premises` off only for
-  `online_store`; `landingPages` only for `online_store`; `orderProtection` everywhere;
+  `online_store`; `landingPages` and `orderProtection` everywhere;
   enum ↔ `VERTICAL_IDS` parity.
 - Onboarding: an online store registers with exactly one implicit, always-open,
   accepting branch and its audit event; the four existing verticals still get none.
