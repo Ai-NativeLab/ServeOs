@@ -29,8 +29,9 @@ vi.mock("@/server/auth/dashboard-context", async (importOriginal) => ({
 
 import {
   openPageAction, savePageDraftAction, publishPageAction, discardPageDraftAction, revertPageAction, unpublishPageAction,
-  issuePagePreviewLinkAction,
+  issuePagePreviewLinkAction, createCustomPageAction, deleteCustomPageAction,
 } from "./actions";
+import { listPages } from "@/server/pages";
 
 let n = 0;
 async function seed(role: RoleKey, plan = "pro") {
@@ -119,5 +120,16 @@ describe("page editor actions", () => {
     expect(url.searchParams.get("pagesPreview")).toBe("1");
     expect(await getThemeForPreview(tenantId, url.searchParams.get("themePreview"))).not.toBeNull();
     expect(new URL((await issuePagePreviewLinkAction(about.id)).url).pathname).toBe("/p/about");
+  });
+
+  it("creates a custom page with its own address and deletes it", async () => {
+    const { tenantId } = await seed("owner");
+    const res = await createCustomPageAction({ slug: "our-story", titleEn: "Our story", titleAr: "قصتنا" });
+    if (!("id" in res)) throw new Error(JSON.stringify(res));
+    expect((await listPages(tenantId)).map((p) => p.slug)).toEqual(["our-story"]);
+    expect(await createCustomPageAction({ slug: "our-story", titleEn: "Again", titleAr: "" })).toMatchObject({ error: expect.any(String) });
+    expect(await createCustomPageAction({ slug: "Returns!", titleEn: "X", titleAr: "" })).toMatchObject({ error: expect.any(String) });
+    expect(await deleteCustomPageAction(res.id)).toEqual({ ok: true });
+    expect(await listPages(tenantId)).toEqual([]);
   });
 });

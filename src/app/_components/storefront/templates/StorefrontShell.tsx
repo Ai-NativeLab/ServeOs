@@ -8,7 +8,7 @@ import { Hero } from "../Hero";
 import { OpenStateBanner } from "../OpenStateBanner";
 import { RecentOrderStrip } from "../RecentOrderStrip";
 import { StorefrontMenu } from "@/app/_components/StorefrontMenu";
-import { StorefrontFooter } from "../StorefrontFooter";
+import { StorefrontFooter, type FooterLink } from "../StorefrontFooter";
 import { BranchSelector } from "@/app/_components/BranchSelector";
 import { EmptyState } from "@/components/dashboard/EmptyState";
 import { brandStyle, resolveStorefrontAccent } from "@/lib/brand-color";
@@ -50,6 +50,8 @@ export type StorefrontTemplateProps = {
    * layout: the store renders exactly the tree it always had.
    */
   sectionLayout?: PageDocument | null;
+  /** Published store pages for the footer (#238). Absent/empty = the footer as before. */
+  footerPages?: FooterLink[];
 };
 
 export function StorefrontShell(props: StorefrontTemplateProps) {
@@ -165,6 +167,7 @@ export function StorefrontShell(props: StorefrontTemplateProps) {
         branch={activeBranch ?? branches[0] ?? null}
         whatsappNumber={config.showWhatsapp ? whatsappNumber : null}
         t={t}
+        pages={props.footerPages}
       />
     </main>
   );

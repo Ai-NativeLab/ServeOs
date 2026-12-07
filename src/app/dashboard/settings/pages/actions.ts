@@ -4,7 +4,7 @@ import { requireStorefrontDesignPermission } from "../theme-permission";
 import { actionAudit } from "@/server/audit/action-context";
 import {
   ensureHomePage, ensurePolicyPage, savePageDraft, publishPage, discardPageDraft, revertPage, unpublishPage,
-  getPageForEditor, POLICY_SLUGS, InvalidPageSlugError, type PolicySlug,
+  getPageForEditor, POLICY_SLUGS, InvalidPageSlugError, createCustomPage, deleteCustomPage, type PolicySlug,
 } from "@/server/pages";
 import { issueThemePreviewToken } from "@/server/themes";
 import { buildTenantUrl } from "@/lib/urls";
@@ -44,6 +44,25 @@ export async function openPageAction(target: string): Promise<{ id: string } | {
     if (e instanceof DomainError) return { error: e.messageFor("en") };
     throw e;
   }
+}
+
+/** A new custom page at /p/<slug>, titled in both languages; returns its id for the editor. */
+export async function createCustomPageAction(input: { slug: string; titleEn: string; titleAr: string }): Promise<{ id: string } | { error: string }> {
+  const ctx = await requireStorefrontDesignPermission();
+  try {
+    const id = await createCustomPage(ctx.tenantId, {
+      slug: String(input?.slug ?? ""), titleEn: String(input?.titleEn ?? ""), titleAr: String(input?.titleAr ?? ""),
+    }, await actionAudit(ctx));
+    revalidatePath("/dashboard/settings/pages", "layout");
+    return { id };
+  } catch (e) {
+    if (e instanceof DomainError) return { error: e.messageFor("en") };
+    throw e;
+  }
+}
+
+export async function deleteCustomPageAction(id: string): Promise<PageActionResult> {
+  return run((tenantId, audit) => deleteCustomPage(tenantId, id, audit));
 }
 
 export async function savePageDraftAction(id: string, doc: unknown): Promise<PageActionResult> {

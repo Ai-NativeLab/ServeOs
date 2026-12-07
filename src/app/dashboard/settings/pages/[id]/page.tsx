@@ -4,6 +4,7 @@ import { getPageForEditor, PageNotFoundError, type PageEditorState } from "@/ser
 import { getPublishedMenu } from "@/server/catalog/service";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { PageEditor } from "../PageEditor";
+import { DeleteCustomPageButton } from "../DeleteCustomPageButton";
 
 export default async function PageEditorPage({ params }: { params: Promise<{ id: string }> }) {
   const { tenantId } = await requireStorefrontDesignPermission();
@@ -38,6 +39,7 @@ export default async function PageEditorPage({ params }: { params: Promise<{ id:
         published={page.published}
         canRevert={page.canRevert}
         catalog={catalog}
+        extraActions={page.kind === "custom" ? <DeleteCustomPageButton id={page.id} /> : undefined}
       />
     </>
   );

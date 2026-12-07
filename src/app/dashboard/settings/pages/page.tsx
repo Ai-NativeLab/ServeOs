@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { requireStorefrontDesignPermission } from "../theme-permission";
-import { listPages, type PageStatus, type PageSummary } from "@/server/pages";
+import { listPages, POLICY_SLUGS, type PageStatus, type PageSummary } from "@/server/pages";
+import { createI18n } from "@/lib/i18n";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { OpenPageButton } from "./OpenPageButton";
+import { CreateCustomPageForm } from "./CreateCustomPageForm";
 
 const STATUS: Record<PageStatus, string> = {
   draft: "Not published",
@@ -35,6 +37,8 @@ export default async function PagesSettingsPage() {
   const { tenantId } = await requireStorefrontDesignPermission();
   const pages = await listPages(tenantId);
   const home = pages.find((p) => p.kind === "home");
+  const custom = pages.filter((p) => p.kind === "custom");
+  const { t } = createI18n("en");
 
   return (
     <>
@@ -47,6 +51,36 @@ export default async function PagesSettingsPage() {
         <ul className="mt-2">
           <Row title="Home page" address="/" page={home} target="home" />
         </ul>
+      </Card>
+
+      <Card className="mt-4 p-4">
+        <h2 className="text-sm font-semibold">Store policies</h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Published policies are listed in your store&apos;s footer, in English and Arabic.
+        </p>
+        <ul className="mt-2">
+          {POLICY_SLUGS.map((slug) => (
+            <Row
+              key={slug}
+              title={t(`pages.policy.${slug}`)}
+              address={`/p/${slug}`}
+              page={pages.find((p) => p.kind === "policy" && p.slug === slug)}
+              target={slug}
+            />
+          ))}
+        </ul>
+      </Card>
+
+      <Card className="mt-4 p-4" data-testid="custom-pages">
+        <h2 className="text-sm font-semibold">Your own pages</h2>
+        {custom.length > 0 && (
+          <ul className="mt-2">
+            {custom.map((p) => <Row key={p.id} title={p.titleEn || p.titleAr || p.slug} address={`/p/${p.slug}`} page={p} />)}
+          </ul>
+        )}
+        <div className="mt-4">
+          <CreateCustomPageForm />
+        </div>
       </Card>
     </>
   );

@@ -117,3 +117,10 @@ describe("StorefrontSections", () => {
     expect(html).toContain("اطلب");
   });
 });
+
+describe("footer pages on the home page", () => {
+  it("the shell passes published pages to the footer", () => {
+    const html = render(React.createElement(RestaurantStorefront, { ...GOLDEN_PROPS, locale: "en", footerPages: [{ href: "/p/returns", label: "Returns policy" }] }));
+    expect(html).toContain('href="/p/returns"');
+  });
+});

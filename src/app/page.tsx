@@ -26,7 +26,8 @@ import { storefrontThemeStyle } from "@/server/themes/render";
 import { dashboardOrigins } from "@/lib/urls";
 import { ThemePreviewBridge, ThemePreviewExpired } from "./_components/storefront/ThemePreviewBridge";
 import { StorefrontThemeFonts } from "./_components/storefront/StorefrontThemeFonts";
-import { resolveHomeLayout } from "@/server/pages/storefront";
+import { resolveHomeLayout, getRequestFooterPages } from "@/server/pages/storefront";
+import { footerPageLinks } from "./_components/storefront/StorefrontFooter";
 
 /**
  * The customizer's preview link is a secret: its page is never indexed and
@@ -86,7 +87,7 @@ export default async function Home({
     // our brand. The tenant comes from the host header, never from the token.
     const handoffToken = handoff ? await redeemHandoff(tenant.id, handoff) : null;
 
-    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet, sectionLayout] = await Promise.all([
+    const [banners, menu, branches, orderingEnabled, whatsappNumber, popularSet, sectionLayout, footerPages] = await Promise.all([
       getActiveBanners(tenant.id),
       getPublishedMenu(tenant.id, branchId),
       listBranches(tenant.id),
@@ -96,6 +97,7 @@ export default async function Home({
       // The published home section layout (#238) — the draft on a verified
       // preview link — or null: the home page exactly as before.
       resolveHomeLayout(tenant.id, theme.status),
+      getRequestFooterPages(tenant.id),
     ]);
 
     const activeBranch =
@@ -192,6 +194,7 @@ export default async function Home({
         locale={locale}
         themeStyle={storefrontThemeStyle(theme.theme)}
         sectionLayout={sectionLayout}
+        footerPages={footerPageLinks(footerPages, locale)}
         />
       </>
     );
