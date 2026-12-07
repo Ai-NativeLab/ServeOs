@@ -103,6 +103,17 @@ Set on each Vercel project (prod and QA) that should relay purchases.
 | `TRACKING_RELAY_DISABLED` | `1` swaps Meta and TikTok for recording fakes: local development, end-to-end runs and any deployment that must never reach a vendor (QA unless deliberately testing with a vendor's test event code). |
 | `CRON_SECRET` | Already required by the workers; `/api/tracking/worker` uses it too. |
 
+## Deploy notes
+
+- **G2 slug backfill (migration `0068`, #224) needs a quiet window.** It
+  backfills every product's and category's slug tenant by tenant (RLS stays on)
+  and then builds two unique indexes with plain `CREATE UNIQUE INDEX`: the
+  migration runner (`src/db/run-migrations.ts`) wraps each file in a
+  transaction, so `CONCURRENTLY` is not possible. Until it commits, storefront
+  reads continue but catalog writes (product and category edits, stock
+  changes that update `products`) wait. Deploy it outside trading hours;
+  expect seconds for catalogs of today's size.
+
 ## Pitfalls (each of these cost us real time)
 
 1. **Vercel Hobby silently rejects entire deployments over plan limits.** A
