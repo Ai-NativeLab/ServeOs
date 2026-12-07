@@ -470,6 +470,13 @@
       "when": 1796669421197,
       "tag": "0066_puzzling_blackheart",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796672417746,
+      "tag": "0067_worthless_beast",
+      "breakpoints": true
     }
   ]
 }
