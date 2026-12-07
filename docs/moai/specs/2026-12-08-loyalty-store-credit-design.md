@@ -90,13 +90,25 @@ indexes), one entry per refund per currency per type.
 
 ## 4. Atomic spend
 
-Every write to a wallet first takes the wallet's row lock
-(`INSERT … ON CONFLICT DO NOTHING` then `SELECT … FOR UPDATE`), then expires due lots, then sums
-the ledger and the held claims, then appends. Two checkouts racing for one balance therefore
-serialise on the wallet row; the second re-reads after the first commits and is refused
-(`loyalty_balance_changed`, nothing written). Lock order is fixed everywhere — tenant advisory lock
-(placement) → order row (refunds, transitions) → promotion rows → wallet row — so no path can
-deadlock against another. Tests race two spends with `Promise.all` against a real Postgres.
+Every write to a wallet's ledger or holds first takes the **tenant's loyalty lock** — the
+transaction-scoped advisory lock `pg_advisory_xact_lock(hashtext(tenant_id))`, the same lock every
+audit event and order placement take — then (creating the wallet with `INSERT … ON CONFLICT DO
+NOTHING` if needed) expires due lots, sums the ledger and the held claims, and appends. Two
+checkouts racing for one balance therefore serialise on that lock; the second re-reads after the
+first commits and is refused (`loyalty_balance_changed`, nothing written). Tests race two spends
+with `Promise.all` against a real Postgres.
+
+**Lock order, on every path** (as the code does it): **order row** (refunds and status transitions
+lock it first, `SELECT … FOR UPDATE`) → **tenant loyalty lock** → **loyalty rows** (the hold being
+redeemed, verified or lapsed is read `FOR UPDATE` under the tenant lock). Placement takes the
+tenant lock before it inserts its (new) order row, which no other transaction can hold. The
+stale-hold sweep and code verification take the tenant lock before touching a hold, so no path
+takes a loyalty row and then waits on the tenant lock.
+
+**No per-wallet row lock** (review #9): it was taken after the tenant lock on every path —
+`lockWallet` / `lockWalletById` are the only ways to reach a wallet for writing and both take the
+tenant lock first — so it could never be contended, and it was removed. Serialisation is
+per tenant, which costs nothing at the volumes of one store.
 
 ## 5. Tender, not discount — and what ETA sees
 
@@ -253,9 +265,10 @@ fiscal documents are byte-identical; existing ordering, POS, refund and fiscal t
 
 ## 12. Decided during the build
 
-- **Lock order is advisory → wallet.** Every audit event takes the tenant advisory lock
-  (`recordAuditEvent`), so `lockWallet` takes it first; a path that locked a wallet and then
-  audited would otherwise deadlock against a placement holding the advisory lock.
+- **Lock order is order row → tenant lock → loyalty rows** (§4). Every audit event takes the
+  tenant advisory lock (`recordAuditEvent`), so the loyalty paths take it before any loyalty row; a
+  path that locked a loyalty row and then audited would otherwise deadlock against a placement
+  holding the advisory lock.
 - **Points held by a till count as spent** in the FIFO walk, so a hold protects its lots from
   expiring under it.
 - **A balance tender at the till without a claim** is refused live as an unknown tender method;

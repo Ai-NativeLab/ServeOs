@@ -31,32 +31,46 @@ export function walletKey(phone: string | null | undefined): string | null {
 }
 
 /**
- * Takes the wallet's row lock — creating the wallet first when `create` — and
- * returns it, or null when there is none (or no usable phone).
+ * The loyalty lock: the tenant's transaction-scoped advisory lock (spec §4).
  *
- * LOCK ORDER (spec §4). The tenant advisory lock is taken FIRST: every audit
- * event takes it (`recordAuditEvent`) and so does order placement, so a path
- * that locked a wallet and then audited would wait on the advisory lock while
- * a placement holding it waited on the wallet. Taking it here, before the row
- * lock, makes the order advisory → wallet on every path. Advisory xact locks
- * are re-entrant, so a caller that already holds it loses nothing.
+ * Every write to a wallet's ledger or holds takes it first, so two writers in
+ * one tenant serialise here. It is the same lock every audit event takes
+ * (`recordAuditEvent`) and order placement takes, so taking it BEFORE any
+ * loyalty row keeps one lock order on every path: order row (refunds,
+ * transitions — locked by their caller), then this, then loyalty rows. A
+ * path that touched a loyalty row and then audited would otherwise wait on
+ * this lock while a placement holding it waited on the row. Re-entrant
+ * within a transaction.
+ */
+export async function lockTenantLoyalty(tx: Tx, tenantId: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId})::bigint)`);
+}
+
+/**
+ * Takes the loyalty lock — creating the wallet first when `create` — and
+ * returns the wallet, or null when there is none (or no usable phone).
+ *
+ * No row lock on the wallet (review #9): every path that writes a wallet's
+ * ledger or holds goes through here or `lockWalletById`, both of which take
+ * the tenant's loyalty lock first, so a `FOR UPDATE` on the wallet row could
+ * never be contended and was removed.
  */
 export async function lockWallet(tx: Tx, tenantId: string, phone: string | null | undefined, opts: { create: boolean }): Promise<LoyaltyWallet | null> {
   const key = walletKey(phone);
   if (!key) return null;
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId})::bigint)`);
+  await lockTenantLoyalty(tx, tenantId);
   if (opts.create) {
     await tx.insert(loyaltyWallets).values({ tenantId, phoneKey: key, phone: normalizePhone(phone ?? "") })
       .onConflictDoNothing({ target: [loyaltyWallets.tenantId, loyaltyWallets.phoneKey] });
   }
-  const [wallet] = await tx.select().from(loyaltyWallets).where(eq(loyaltyWallets.phoneKey, key)).for("update").limit(1);
+  const [wallet] = await tx.select().from(loyaltyWallets).where(eq(loyaltyWallets.phoneKey, key)).limit(1);
   return wallet ?? null;
 }
 
-/** Locks a wallet already known by id (a refund or cancel finds it on the order's entries). */
+/** As `lockWallet`, for a wallet already known by id (a refund or cancel finds it on the order's entries). */
 export async function lockWalletById(tx: Tx, tenantId: string, walletId: string): Promise<LoyaltyWallet | null> {
-  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${tenantId})::bigint)`);
-  const [wallet] = await tx.select().from(loyaltyWallets).where(eq(loyaltyWallets.id, walletId)).for("update").limit(1);
+  await lockTenantLoyalty(tx, tenantId);
+  const [wallet] = await tx.select().from(loyaltyWallets).where(eq(loyaltyWallets.id, walletId)).limit(1);
   return wallet ?? null;
 }
 

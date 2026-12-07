@@ -16,7 +16,7 @@ import { DEFAULT_LOYALTY_RULES, maskName, minorToMoney, toMinor, type LoyaltyRul
 import { notify } from "@/server/notifications/service";
 import { loyaltyClaims } from "./schema";
 import { getLoyaltyRulesTx, isProgrammeOn } from "./program";
-import { appendEntries, findWallet, lockWallet, lockWalletById, settleExpiry, walletBalance, walletKey, type LoyaltyCtx } from "./ledger";
+import { appendEntries, findWallet, lockTenantLoyalty, lockWallet, lockWalletById, settleExpiry, walletBalance, walletKey, type LoyaltyCtx } from "./ledger";
 import { LoyaltyBalanceChangedError, LoyaltyUnavailableError, LoyaltyValidationError } from "./errors";
 
 /** The till and the cashier behind it (a POS cashier context). */
@@ -248,6 +248,8 @@ export type VerifyClaimResult = { ok: true } | { ok: false; reason: "wrong_code"
  */
 export async function verifyLoyaltyClaim(ctx: TillContext, claimId: string, code: string, now = new Date()): Promise<VerifyClaimResult> {
   return withTenant(ctx.tenantId, async (tx) => {
+    // The loyalty lock before the hold's row: the one lock order (spec §4).
+    await lockTenantLoyalty(tx, ctx.tenantId);
     const [claim] = await tx.select().from(loyaltyClaims).where(eq(loyaltyClaims.id, claimId)).for("update").limit(1);
     if (!claim || claim.deviceId !== ctx.deviceId || claim.redeemedAt || claim.releasedAt) return { ok: false, reason: "not_found" };
     if (claim.verifiedAt) return { ok: true };
@@ -265,7 +267,6 @@ export async function verifyLoyaltyClaim(ctx: TillContext, claimId: string, code
     }
     const attempts = claim.otpAttempts + 1;
     const locked = attempts >= OTP_MAX_ATTEMPTS;
-    await lockWalletById(tx, ctx.tenantId, claim.walletId);
     await tx.update(loyaltyClaims).set({ otpAttempts: attempts, ...(locked ? { releasedAt: now } : {}) }).where(eq(loyaltyClaims.id, claimId));
     await recordAuditEvent(auditOf(ctx), {
       action: locked ? "loyalty.claim_released" : "loyalty.claim_code_wrong", entityType: "loyalty_wallet", entityId: claim.walletId,
@@ -341,9 +342,12 @@ type ClaimState = "missing" | "held" | "released" | "redeemed" | "other_device" 
 export async function redeemSaleLoyaltyTx(tx: Tx, ctx: TillContext, input: SaleLoyaltyInput): Promise<void> {
   if (input.creditTenderedMinor === 0 && input.pointsTenderedMinor === 0) return;
   const lctx = tillCtx(ctx);
+  // The loyalty lock first, then the hold read under it: its state cannot
+  // change (a sweep lapsing it, another sale redeeming it) before we write.
+  await lockTenantLoyalty(tx, ctx.tenantId);
   const rules = await getLoyaltyRulesTx(tx);
   const claim = input.claimId
-    ? (await tx.select().from(loyaltyClaims).where(eq(loyaltyClaims.id, input.claimId)).limit(1))[0]
+    ? (await tx.select().from(loyaltyClaims).where(eq(loyaltyClaims.id, input.claimId)).for("update").limit(1))[0]
     : undefined;
   const state: ClaimState = !claim ? "missing"
     : claim.deviceId !== ctx.deviceId ? "other_device"
@@ -464,6 +468,7 @@ export async function releaseStaleLoyaltyClaims(now = new Date(), olderThanMs = 
       // A hold no sale used in 24 hours, or a code hold whose code expired
       // unentered (it can never become spendable, review #3).
       const codeLapsed = and(eq(loyaltyClaims.verification, "otp"), isNull(loyaltyClaims.verifiedAt), lt(loyaltyClaims.otpExpiresAt, now));
+      await lockTenantLoyalty(tx, t.id);
       const stale = await tx.update(loyaltyClaims).set({ releasedAt: now })
         .where(and(isNull(loyaltyClaims.redeemedAt), isNull(loyaltyClaims.releasedAt),
           or(lt(loyaltyClaims.createdAt, new Date(now.getTime() - olderThanMs)), codeLapsed)))
