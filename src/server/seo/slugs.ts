@@ -154,7 +154,6 @@ export async function setCatalogSeoText(
   tenantId: string, kind: CatalogSlugKind, id: string, input: SeoTextInput, audit?: AuditActorInput,
 ): Promise<void> {
   // Control characters and surrounding space go; the text is otherwise the merchant's.
-  // eslint-disable-next-line no-control-regex
   const clean = (v: string | null | undefined) => (v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim() || null;
   const next = {
     seoTitleEn: clean(input.seoTitleEn), seoTitleAr: clean(input.seoTitleAr),
