@@ -78,6 +78,17 @@ export const RATE_RULES: Record<RateKind, RateRule[]> = {
     { by: "ip", windowMs: DAY, max: 50, maxWithoutAddress: 20 },
     { by: "target", windowMs: HOUR, max: COUPON_CHECKS_PER_STORE_HOURLY },
   ],
+  // Missed-order captures (G5, #228): the target is the shopper's phone key.
+  // Over the limit the capture is dropped silently; the checkout is unaffected.
+  missed_order_capture: [
+    { by: "ip", windowMs: HOUR, max: 30, maxWithoutAddress: 10 },
+    { by: "target", windowMs: DAY, max: 20 },
+  ],
+  // One constant target per store (missed-orders/capture.ts): the store-wide
+  // ceiling on captures from every address and phone together.
+  missed_order_store: [
+    { by: "target", windowMs: DAY, max: 2000 },
+  ],
   login_failed: [
     { by: "target", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: LOGIN_FAILURES_PER_ACCOUNT },
     { by: "ip", windowMs: LOGIN_THROTTLE_WINDOW_MS, max: LOGIN_FAILURES_PER_IP, maxWithoutAddress: LOGIN_FAILURES_PER_ACCOUNT },

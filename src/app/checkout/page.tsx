@@ -16,6 +16,7 @@ import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { loadPromotionRules } from "@/server/promotions";
 import { getCheckoutFieldsForCountry } from "@/server/checkout-config";
+import { resolveAccountForTenant } from "@/server/whatsapp/routing";
 
 export default async function CheckoutPage({
   searchParams,
@@ -80,10 +81,13 @@ export default async function CheckoutPage({
 
   // Automatic offers for this branch on the web (#225). Coupons are never
   // served with the page; a code is looked up when the shopper enters it.
-  const [promotionRules, checkoutFields] = await Promise.all([
+  const [promotionRules, checkoutFields, whatsappAccount] = await Promise.all([
     loadPromotionRules(tenant.id, { channel: "web", branchId: branch.id }),
     // The store's checkout fields (G4, #226) — what the form asks, in order.
     getCheckoutFieldsForCountry(tenant.id, tenant.country),
+    // G5 (#228): the WhatsApp follow-up consent box is offered only to a store
+    // with a connected number.
+    resolveAccountForTenant(tenant.id),
   ]);
 
   const now = new Date();
@@ -133,6 +137,7 @@ export default async function CheckoutPage({
           promotionRules={promotionRules}
           timeZone={tenant.timezone}
           checkoutFields={checkoutFields}
+          whatsappFollowUp={whatsappAccount !== null}
         />
       </div>
     </main>

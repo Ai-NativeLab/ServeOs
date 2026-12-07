@@ -40,6 +40,14 @@ vi.mock("@/server/checkout-config", async () => {
   return { getCheckoutFieldsForCountry: vi.fn(async (_t: string, country: string) => resolveCheckoutFields(fieldRows.current, country)) };
 });
 
+// Missed orders (G5, #228): the captures this route makes.
+const captureMock = vi.fn(async (_t: string, _i: Record<string, unknown>) => ({ status: "captured", id: "m-1" }));
+const resolveMock = vi.fn(async () => ({ cleared: 0, convertedId: null }));
+vi.mock("@/server/missed-orders", () => ({
+  captureMissedOrder: (t: string, i: Record<string, unknown>) => captureMock(t, i),
+  resolveMissedOnPlacement: () => resolveMock(),
+}));
+
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => undefined }),
 }));
@@ -195,5 +203,42 @@ describe("/api/orders checkout fields (G4, #226)", () => {
     await POST(req({ notes: "ring twice" }));
     expect((placeOrderMock.mock.lastCall?.[1] ?? {}).notes).toBeUndefined();
     fieldRows.current = [];
+  });
+});
+
+describe("/api/orders missed orders (G5, #228)", () => {
+  it("keeps a refused attempt with the shopper's phone, cart and reason", async () => {
+    const { OutOfStockError } = await import("@/server/ordering/errors");
+    placeOrderMock.mockImplementationOnce(async () => { throw new OutOfStockError("Pie", "فطيرة"); });
+    captureMock.mockClear();
+    const res = await POST(req({ sessionId: "s-9", whatsappConsent: true }));
+    expect(res.status).toBe(422);
+    expect(captureMock).toHaveBeenCalledTimes(1);
+    expect(captureMock.mock.lastCall?.[1]).toMatchObject({
+      phone: "01012345678", reason: "refused", reasonDetail: "out_of_stock", whatsappConsent: true,
+      source: { sessionId: "s-9" },
+    });
+  });
+
+  it("keeps an attempt the field registry refused", async () => {
+    fieldRows.current = [{ key: "phone2", labelEn: "P2", labelAr: "ه", placeholderEn: null, placeholderAr: null, required: true, active: true, position: 3 }];
+    captureMock.mockClear();
+    await POST(req({}));
+    expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "validation_failed", reasonDetail: "checkout_field_required" });
+    fieldRows.current = [];
+  });
+
+  it("a placed order captures nothing, and resolves this page's records on the order's transaction", async () => {
+    captureMock.mockClear();
+    resolveMock.mockClear();
+    placeOrderMock.mockImplementationOnce(async (_t, input) => {
+      const tx = { transaction: async (fn: (sp: unknown) => Promise<unknown>) => fn({}) };
+      await (input.onPlaced as (tx: unknown, p: unknown) => Promise<void>)(tx, { orderId: "o-1" });
+      return { orderId: "o-1", orderNumber: 1, statusToken: "tok" };
+    });
+    const res = await POST(req({ sessionId: "s-1" }));
+    expect(res.status).toBe(201);
+    expect(captureMock).not.toHaveBeenCalled();
+    expect(resolveMock).toHaveBeenCalledTimes(1);
   });
 });

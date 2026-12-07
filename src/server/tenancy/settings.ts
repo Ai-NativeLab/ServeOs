@@ -38,6 +38,8 @@ export type TenantSettingsData = {
   upgradeRequest?: { planKey: string; requestedAt: string };
   shiftPolicy?: Partial<ShiftPolicy>;
   allowNegativeStock?: boolean;
+  /** Minutes after a missed checkout before the WhatsApp follow-up (G5, #228). Default 30. */
+  missedOrderFollowUpMinutes?: number;
 };
 
 const E164_RE = /^\+[1-9]\d{6,14}$/;

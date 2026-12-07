@@ -122,6 +122,10 @@ export const AUDITED_SERVICE_FILES = [
   // claimCouponUse holds a use for an online till and emits promotion.claimed.
   "src/server/promotions/claims.ts",
   "src/server/checkout-config/service.ts",
+  // Missed orders (G5, #228). The anonymous capture is allowlisted below; every
+  // merchant action, the follow-up, the recovery and the purge emit.
+  "src/server/missed-orders/capture.ts",
+
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
 ];
@@ -257,6 +261,7 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  "capture.captureMissedOrder": "an anonymous storefront visitor's capture, rate-limited and kept out of the hash-chained trail like a receipt upload (missed-orders spec §2); every merchant action on the record emits",
   // Conversation rows are the bot's internal cursor, not a domain mutation.
   // The domain event — the order — is audited inside the same turn:
   // runPlaceOrder emits whatsapp.order_placed on the caller's tx.
