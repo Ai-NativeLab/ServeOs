@@ -484,6 +484,13 @@
       "when": 1796672583133,
       "tag": "0068_smooth_otto_octavius",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796677393092,
+      "tag": "0069_hesitant_gargoyle",
+      "breakpoints": true
     }
   ]
 }

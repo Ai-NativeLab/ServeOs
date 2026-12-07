@@ -23,6 +23,8 @@ import { formatDayTime } from "@/lib/datetime";
 import { getTenantById } from "@/server/tenancy";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { getSaleFiscalStatus } from "@/server/fiscal/read-model";
+import { findBlockedPhone } from "@/server/risk";
+import { blockPhoneAction, unblockPhoneAction } from "../../settings/protection/actions";
 
 const STATUS_LABEL: Record<string, string> = {
   confirmed: "Confirm", preparing: "Start preparing", ready: "Mark ready",
@@ -86,6 +88,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     order.paymentStatus !== "pending_verification" &&
     (saleFiscal === null || (saleFiscal.docType === "e_receipt" && saleFiscal.status === "rejected"));
 
+  // Order protection (G6, #236): the number's block state, and Block/Unblock
+  // for the people who manage customers. Not for a POS walk-in sale.
+  const shopperOrder = order.channel !== "pos";
+  const blocked = shopperOrder ? await findBlockedPhone(tenantId, order.customerPhone) : null;
+  const canBlock = shopperOrder && can(ctx.roleKeys, "customers:manage");
+
   return (
     <>
       <Link href="/dashboard/orders" className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground mb-4">
@@ -102,7 +110,24 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           <h2 className="eyebrow text-primary mb-3">Customer</h2>
           <div className="text-sm space-y-1.5">
             <div className="font-medium text-ink">{order.customerName}</div>
-            <div className="font-mono">{order.customerPhone}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono">{order.customerPhone}</span>
+              {blocked && <span className="rounded-full bg-status-danger/10 px-2 py-0.5 text-xs font-medium text-status-danger-fg" data-testid="phone-blocked">Blocked</span>}
+              {canBlock && (blocked ? (
+                <ConfirmActionButton
+                  action={unblockPhoneAction.bind(null, blocked.id, order.id)}
+                  label="Unblock" variant="outline" size="sm"
+                  title="Unblock this number?" description="Orders from this number will be accepted again."
+                  confirmLabel="Unblock" successMessage="Number unblocked"
+                />
+              ) : (
+                <ToastForm action={blockPhoneAction} successMessage="Number blocked">
+                  <input type="hidden" name="phone" value={order.customerPhone} />
+                  <input type="hidden" name="orderId" value={order.id} />
+                  <SubmitButton variant="outline" size="sm">Block this number</SubmitButton>
+                </ToastForm>
+              ))}
+            </div>
             <div className="flex items-center gap-1.5 text-muted-foreground">
               {order.fulfillmentType === "delivery"
                 ? <><Bike className="size-4" strokeWidth={1.5} />Delivery — {order.deliveryAreaNameSnapshot ?? ""}{order.deliveryAddressText ? `, ${order.deliveryAddressText}` : ""}</>

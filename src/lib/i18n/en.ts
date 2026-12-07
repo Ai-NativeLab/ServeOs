@@ -428,4 +428,18 @@ export const en = {
   "apiError.coupon_not_applicable": "That code doesn't apply to this order.",
   "apiError.coupon_too_many_attempts": "Too many codes tried. Please wait a few minutes and try again.",
   "apiError.promotion_changed": "The offers on your order changed — review the updated total and place the order again.",
+  // Order protection (G6, #236).
+  "apiError.order_not_accepted": "We could not place this order. Please contact the store.",
+  "apiError.phone_order_limit": "You have reached this store's daily order limit for this number. Please contact the store.",
+  "apiError.phone_confirmation_required": "We sent a code to your phone on WhatsApp. Enter it to place your order.",
+  "apiError.phone_code_invalid": "That code is not right. Check it and try again.",
+  "apiError.phone_code_locked": "That code can no longer be used. Please contact the store to place your order.",
+  "apiError.phone_code_rate_limited": "Too many codes were requested for this number. Please wait and try again, or contact the store.",
+  "apiError.phone_code_send_failed": "We could not send a code to this number. Please contact the store.",
+  "apiError.checkout_session_expired": "This checkout page has expired. Please reload the page and try again.",
+  "checkout.phoneCodeTitle": "Confirm your phone number",
+  "checkout.phoneCodeBody": "Enter the 6-digit code we sent to {phone} on WhatsApp.",
+  "checkout.phoneCodeLabel": "Code",
+  "checkout.phoneCodeConfirm": "Confirm and place order",
+  "checkout.phoneCodeResend": "Send a new code",
 } as const;

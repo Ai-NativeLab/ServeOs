@@ -34,6 +34,11 @@ function sign(key: string, tenantId: string, sessionId: string, issuedAt: number
   return createHmac("sha256", key).update(`checkout:v1:${tenantId}:${sessionId}:${issuedAt}`).digest("base64url");
 }
 
+/** Whether this deployment can sign checkout tokens at all. */
+export function canIssueCheckoutTokens(): boolean {
+  return signingKey() !== null;
+}
+
 /** A fresh session token for one checkout page of one store; null when no key is configured. */
 export function issueCheckoutToken(tenantId: string, now = new Date()): string | null {
   const key = signingKey();
@@ -44,7 +49,7 @@ export function issueCheckoutToken(tenantId: string, now = new Date()): string |
 }
 
 /** The session id a token carries, when it is this store's, genuine and current; else null. */
-export function verifyCheckoutToken(tenantId: string, token: unknown, now = new Date()): { sessionId: string } | null {
+export function verifyCheckoutToken(tenantId: string, token: unknown, now = new Date()): { sessionId: string; issuedAt: number } | null {
   if (typeof token !== "string" || token.length > 200) return null;
   const key = signingKey();
   if (!key) return null;
@@ -56,5 +61,6 @@ export function verifyCheckoutToken(tenantId: string, token: unknown, now = new 
   const expected = Buffer.from(sign(key, tenantId, sessionId, issuedAt));
   const given = Buffer.from(mac);
   if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  return { sessionId };
+  // The issue time also serves the bot check's time-on-page floor (G6, #236).
+  return { sessionId, issuedAt };
 }

@@ -8,6 +8,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { label: "WhatsApp", href: "/dashboard/settings/whatsapp", permission: "fulfillment:manage" },
   { label: "Fulfillment", href: "/dashboard/settings/fulfillment", permission: "fulfillment:manage" },
   { label: "Checkout", href: "/dashboard/settings/checkout", permission: "fulfillment:manage" },
+  { label: "Order protection", href: "/dashboard/settings/protection", permission: "customers:manage" },
   { label: "Taxes", href: "/dashboard/settings/taxes", permission: "fulfillment:manage" },
   { label: "Payments", href: "/dashboard/settings/payment-methods", permission: "fulfillment:manage" },
   { label: "Staff", href: "/dashboard/settings/staff", permission: "staff:invite" },

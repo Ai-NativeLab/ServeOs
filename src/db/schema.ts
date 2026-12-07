@@ -29,3 +29,4 @@ export * from "../server/enquiries/schema";
 export * from "../server/promotions/schema";
 export * from "../server/checkout-config/schema";
 export * from "../server/missed-orders/schema";
+export * from "../server/risk/schema";

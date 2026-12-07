@@ -28,6 +28,9 @@ export const STORE_CAPTURE_TARGET = "missed-order:store";
 
 const MAX_TEXT = 500;
 
+/** Refusals by the store's order protection (G6, #236). */
+const PROTECTION_REASONS: ReadonlySet<MissedOrderReason> = new Set(["blocked_phone", "phone_limit", "phone_unconfirmed", "bot_suspected"]);
+
 export type CaptureMissedOrderInput = {
   branchId: string | null;
   customerName?: string | null;
@@ -152,7 +155,9 @@ export async function captureMissedOrder(tenantId: string, input: CaptureMissedO
     // A shopper who ordered today is not a missed order (review fix). Under
     // the same lock the placement takes, so the two cannot interleave.
     await lockShopperPhone(tx, tenantId, key);
-    if (await orderedToday(tx, key, day, timeZone)) return { status: "skipped", reason: "ordered" };
+    // A refusal by the store's own protection rules (G6, #236) is kept even
+    // then: a per-phone limit refusal means the phone did order today.
+    if (!PROTECTION_REASONS.has(input.reason) && await orderedToday(tx, key, day, timeZone)) return { status: "skipped", reason: "ordered" };
     let branchId: string | null = null;
     if (isUuid(input.branchId)) {
       const [b] = await tx.select({ id: branches.id }).from(branches).where(eq(branches.id, input.branchId)).limit(1);

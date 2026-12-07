@@ -7,7 +7,11 @@ import { customers } from "@/server/customers/schema";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
 
 export const missedOrderStatusEnum = pgEnum("missed_order_status", ["open", "converted", "dismissed", "followed_up"]);
-export const missedOrderReasonEnum = pgEnum("missed_order_reason", ["validation_failed", "refused", "abandoned"]);
+export const missedOrderReasonEnum = pgEnum("missed_order_reason", [
+  "validation_failed", "refused", "abandoned",
+  // Order protection (G6, #236): refusals by the store's own rules.
+  "blocked_phone", "phone_limit", "phone_unconfirmed", "bot_suspected",
+]);
 export type MissedOrderStatus = (typeof missedOrderStatusEnum.enumValues)[number];
 export type MissedOrderReason = (typeof missedOrderReasonEnum.enumValues)[number];
 

@@ -38,6 +38,7 @@ import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
+import { assertShopperMayOrder, isProtectedShopperOrder, type StorefrontContext } from "@/server/risk/enforce";
 
 export type PlaceOrderLine = {
   productId: string;
@@ -160,6 +161,9 @@ export type PlaceOrderInput = {
    */
   expectedPromotionIds?: string[];
   audit?: { fingerprint: AuditFingerprint; actorUserId?: string | null; actorType?: AuditActorType };
+  /** The storefront request's context for the store's order protection
+   *  (G6, #236): phone code and bot check. Set only by `/api/orders`. */
+  storefront?: StorefrontContext;
   /**
    * Till-wins replay (offline-sync design doc): the device is the authority
    * for what actually happened at its till while it was offline — the server
@@ -303,6 +307,12 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // channel as the transactional backstop.
   const channel = input.channel ?? "web";
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
+
+  // Order protection (G6, #236): the store's own rules for a shopper's order
+  // on the storefront or WhatsApp — never a POS sale, a replay, or an order
+  // the merchant's staff placed. Checked before any stock or totals work.
+  const protectedShopper = isProtectedShopperOrder(input);
+  if (protectedShopper) await assertShopperMayOrder(tenantId, { phone: input.customerPhone });
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {

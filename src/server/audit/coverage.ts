@@ -127,6 +127,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/missed-orders/capture.ts",
   "src/server/missed-orders/service.ts",
   "src/server/missed-orders/follow-up.ts",
+  // Order protection (G6, #236): the blocklist and its settings.
+  "src/server/risk/blocklist.ts",
 
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
