@@ -107,8 +107,17 @@ and `delivery`. An order ships to an address inside a *shipping zone*.
 | `is_active`, `sort_order` | Visibility and order |
 
 Rules (service-enforced, typed errors): an area belongs to at most one active zone
-of a tenant (case- and space-insensitive), so an address resolves to exactly one
-fee; fee and threshold are non-negative; managing zones requires the `shipping`
+of a tenant, so an address resolves to exactly one fee. Areas are compared by
+`areaKey` (`src/server/shipping/areas.ts`): case- and space-insensitive, and for
+Arabic the interchangeable letter variants are folded (ة/ه, أ/إ/آ/ٱ → ا, ى/ي) with
+diacritics and tatweel ignored, so "الجيزة" and "الجيزه" are one area. The same key
+matches the shopper's governorate at checkout. Arabic and English names of the same
+place ("الجيزة" / "Giza") are still **distinct** areas: nothing in free text says they
+are one place. That ends when the governorate registry from the checkout
+configuration package (G4) lands and areas become its codes (see *Alignment with
+structured areas*). Zone saves take a per-tenant advisory lock before the overlap
+check, in the same transaction as the write, so two concurrent saves cannot both
+claim an area; fee and threshold are non-negative; managing zones requires the `shipping`
 capability. Every create/update/delete emits `shipping.zone.created|updated|deleted`.
 
 Managed at `/dashboard/settings/shipping` ("Shipping" tab), gated by the existing

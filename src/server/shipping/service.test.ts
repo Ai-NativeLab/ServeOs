@@ -83,6 +83,17 @@ describe("shipping zones", () => {
     await expect(updateShippingZone(t, delta.id, { areas: ["Alexandria", "Giza"] })).rejects.toBeInstanceOf(ShippingAreaOverlapError);
   });
 
+  it("refuses an Arabic area spelt with another letter variant or diacritics", async () => {
+    const t = await tenant("ship-overlap-ar");
+    await createShippingZone(t, { ...cairo, areas: ["الجيزة", "القاهرة"] });
+    await expect(createShippingZone(t, { ...cairo, nameEn: "Giza again", areas: ["الجيزه"] }))
+      .rejects.toMatchObject({ name: "ShippingAreaOverlapError", area: "الجيزه" });
+    await expect(createShippingZone(t, { ...cairo, nameEn: "Cairo again", areas: ["القَاهِرَة"] }))
+      .rejects.toBeInstanceOf(ShippingAreaOverlapError);
+    // A different language is still a different name until the governorate registry lands.
+    await expect(createShippingZone(t, { ...cairo, nameEn: "Giza EN", areas: ["Giza"] })).resolves.toBeDefined();
+  });
+
   it("lets only one of two concurrent saves claim the same area", async () => {
     for (let round = 0; round < 5; round++) {
       const t = await tenant(`ship-race-${round}`);
