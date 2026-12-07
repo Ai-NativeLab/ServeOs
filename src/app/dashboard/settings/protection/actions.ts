@@ -1,7 +1,7 @@
 "use server";
 import { revalidatePath } from "next/cache";
 import { requireCustomersPermission } from "../../customers-permission";
-import { blockPhone, unblockPhone, OrderProtectionConfigError } from "@/server/risk";
+import { blockPhone, unblockPhone, setOrderProtection, OrderProtectionConfigError } from "@/server/risk";
 import { actionAudit } from "@/server/audit/action-context";
 
 const PATH = "/dashboard/settings/protection";
@@ -33,4 +33,23 @@ export async function unblockPhoneAction(id: string, orderId?: string): Promise<
   }
   revalidatePath(PATH);
   if (orderId) revalidatePath(`/dashboard/orders/${orderId}`);
+}
+
+/** Saves the order-protection settings (G6, #236). Validated and audited by the service. */
+export async function saveOrderProtectionAction(formData: FormData): Promise<void | { error: string }> {
+  const ctx = await requireCustomersPermission();
+  const limitOn = formData.get("limitOn") === "on";
+  const limit = Number(formData.get("maxOrdersPerPhonePerDay"));
+  try {
+    await setOrderProtection(ctx.tenantId, {
+      maxOrdersPerPhonePerDay: limitOn ? limit : null,
+      phoneConfirmation: formData.get("phoneConfirmation") === "on",
+      botCheck: formData.get("botCheck") === "on",
+      minSecondsOnPage: Number(formData.get("minSecondsOnPage")),
+    }, await actionAudit(ctx));
+  } catch (e) {
+    if (e instanceof OrderProtectionConfigError) return { error: e.message };
+    throw e;
+  }
+  revalidatePath(PATH);
 }

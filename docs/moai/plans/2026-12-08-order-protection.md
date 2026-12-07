@@ -34,7 +34,7 @@ per item; push after each item whose tests pass.
 - [x] Spec §8 (written in item 1); nothing cross-tenant collected.
 
 ## Item 8 — settings page
-- [ ] `/dashboard/settings/protection` (`customers:manage`), all settings, audited.
+- [x] `/dashboard/settings/protection` (`customers:manage`), all settings, audited.
 
 ## Verification
 - [ ] `npx tsc --noEmit`, `npx eslint`, targeted tests per item; full `npm run test`;
