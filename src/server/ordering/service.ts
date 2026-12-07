@@ -40,6 +40,7 @@ import type { AuditActorType } from "@/server/audit/canonical";
 import type { CheckoutAnswer } from "@/lib/checkout-fields";
 import { assertShopperMayOrder, assertUnderDailyLimit, isProtectedShopperOrder, type StorefrontContext } from "@/server/risk/enforce";
 import { assertPhoneNotBlocked } from "@/server/risk/blocklist";
+import { PhoneCodeNeededSignal, sendPhoneCode } from "@/server/risk/phone-confirmation";
 import { getOrderProtection } from "@/server/risk/settings";
 
 export type PlaceOrderLine = {
@@ -316,12 +317,14 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // blocklist and the daily limit run on the transaction below, after the
   // order is validated (review fix).
   const protection = isProtectedShopperOrder(input) ? await getOrderProtection(tenantId) : null;
-  if (protection) {
-    await assertShopperMayOrder(tenantId, {
+  // Set when the phone still needs a WhatsApp code: the code is sent only
+  // after the whole order below has been validated (review fix).
+  const phoneGate = protection
+    ? await assertShopperMayOrder(tenantId, {
       phone: input.customerPhone, protection, storefront: input.storefront,
-      locale: input.locale === "ar" ? "ar" : "en", now: new Date(),
-    });
-  }
+      locale: input.locale === "ar" ? "ar" : "en", now,
+    })
+    : null;
 
   let scheduledFor: Date | null = null;
   if (input.scheduledFor !== undefined) {
@@ -718,6 +721,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // (row-locked, so two orders cannot share one). Offline methods only.
     const proof = paymentMethod !== "cash" ? await findClaimableProof(tx, input.paymentProofId, now) : null;
 
+    // G6 (#236): every other check has passed — only now may the phone code
+    // be asked for. Rolls this transaction back; the code is sent below,
+    // outside it and its locks.
+    if (phoneGate) throw new PhoneCodeNeededSignal();
+
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
       fulfillmentType: input.fulfillmentType, status: "pending",
@@ -891,6 +899,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // the order, its items, the stock deduction, and order.placed together.
     await input.onPlaced?.(tx, placed);
     return placed;
+  }).catch(async (e: unknown) => {
+    if (phoneGate && e instanceof PhoneCodeNeededSignal) await sendPhoneCode(phoneGate);
+    throw e;
   });
 
   // Meter usage (control table, outside the tenant tx). By design (spec §2)

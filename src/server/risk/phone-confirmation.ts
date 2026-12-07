@@ -13,7 +13,7 @@ import { whatsappAccounts } from "@/server/whatsapp/schema";
 import { RATE_RULES, OTP_RESEND_COOLDOWN_MS } from "@/server/customers/limits";
 import { isWithinLimits, lockRateLimits, recordRateEvent, type RateSubject } from "@/server/customers/rate-limits";
 import { canIssueCheckoutTokens } from "@/server/missed-orders/checkout-token";
-import { checkoutPhoneCodes } from "./schema";
+import { checkoutPhoneCodes, type CheckoutPhoneCode } from "./schema";
 import { getOrderProtection } from "./settings";
 import {
   CheckoutSessionExpiredError, PhoneCodeInvalidError, PhoneCodeLockedError, PhoneCodeRateLimitedError,
@@ -69,17 +69,50 @@ export async function phoneConfirmationState(tenantId: string): Promise<PhoneCon
 const mask = (key: string) => `•••• ${key.slice(-4)}`;
 
 /**
- * Runs before `placeOrder` opens its transaction, for a storefront order of a
- * store with the switch on. Returns when the phone is confirmed for this
- * checkout session; otherwise sends a code or judges the one typed, and
- * throws what the checkout should show.
+ * What `placeOrder` needs to ask for a code once the order has passed every
+ * other check: the sender and who the code is for. Only `preparePhoneConfirmation`
+ * makes one; only `sendPhoneCode` uses it.
  */
-export async function requirePhoneConfirmation(
+export type PhoneCodeGate = {
+  sender: OtpProvider;
+  tenantId: string;
+  sessionId: string;
+  key: string;
+  phone: string;
+  latest: CheckoutPhoneCode | null;
+  storefront: StorefrontContext;
+  locale: Locale;
+  now: Date;
+};
+
+/**
+ * Thrown inside `placeOrder`'s transaction, right before the order would be
+ * inserted, when the phone still needs a code: the transaction rolls back and
+ * `placeOrder` sends the code outside it. Never reaches a caller.
+ */
+export class PhoneCodeNeededSignal extends Error {
+  constructor() {
+    super("phone code needed");
+    this.name = "PhoneCodeNeededSignal";
+  }
+}
+
+/**
+ * Runs before `placeOrder` opens its transaction, for a storefront order of a
+ * store with the switch on. Returns null when no code is needed (the switch is
+ * not effective, or this session already confirmed this phone, or the code
+ * typed is right). Judges a typed code. Otherwise returns the gate — and NO
+ * code is sent yet (review fix): `placeOrder` validates the whole order first
+ * (cart, prices, stock, area, minimum, blocklist, daily limit) and only then
+ * calls `sendPhoneCode`, so an order that could not be placed never costs a
+ * message.
+ */
+export async function preparePhoneConfirmation(
   tenantId: string,
   input: { phone: string; storefront: StorefrontContext; locale: Locale; now: Date },
-): Promise<void> {
+): Promise<PhoneCodeGate | null> {
   const sender = await checkoutCodeSender.resolve(tenantId);
-  if (!sender || !canIssueCheckoutTokens()) return; // not effective (spec §5): fail-open, stated
+  if (!sender || !canIssueCheckoutTokens()) return null; // not effective (spec §5): fail-open, stated
   const { storefront, now } = input;
   if (!storefront.sessionId) throw new CheckoutSessionExpiredError();
   const sessionId = storefront.sessionId;
@@ -93,11 +126,10 @@ export async function requirePhoneConfirmation(
       .where(and(scope, isNull(checkoutPhoneCodes.confirmedAt))).orderBy(desc(checkoutPhoneCodes.createdAt)).limit(1);
     return { confirmed: Boolean(ok), latest: last ?? null };
   });
-  if (confirmed) return;
-
-  const live = latest !== null && latest.expiresAt > now && latest.attempts < OTP_MAX_ATTEMPTS;
+  if (confirmed) return null;
 
   if (storefront.phoneCode && !storefront.resendPhoneCode && latest) {
+    const live = latest.expiresAt > now && latest.attempts < OTP_MAX_ATTEMPTS;
     if (!live) throw new PhoneCodeLockedError();
     // The attempt is counted BEFORE the guess is judged, atomically, so
     // parallel guesses cannot exceed the limit.
@@ -108,12 +140,24 @@ export async function requirePhoneConfirmation(
     if (!counted) throw new PhoneCodeLockedError();
     if (await verifyOtpCode(storefront.phoneCode, latest.codeHash)) {
       await withTenant(tenantId, (tx) => tx.update(checkoutPhoneCodes).set({ confirmedAt: now }).where(eq(checkoutPhoneCodes.id, latest.id)));
-      return;
+      return null;
     }
     if (counted.attempts >= OTP_MAX_ATTEMPTS) throw new PhoneCodeLockedError();
     throw new PhoneCodeInvalidError();
   }
 
+  return { sender, tenantId, sessionId, key, phone: input.phone, latest, storefront, locale: input.locale, now };
+}
+
+/**
+ * Asks for the code once the order passed every other check. Always throws:
+ * `PhoneConfirmationRequiredError` when a code is on its way (a new one, or a
+ * live one a plain re-submit or an early resend does not replace), or the
+ * reason none could be sent.
+ */
+export async function sendPhoneCode(gate: PhoneCodeGate): Promise<never> {
+  const { sender, tenantId, sessionId, key, latest, storefront, now } = gate;
+  const live = latest !== null && latest.expiresAt > now && latest.attempts < OTP_MAX_ATTEMPTS;
   // A live code is already on its way: a plain re-submit does not send
   // another, and a resend waits out the cooldown.
   if (live && (!storefront.resendPhoneCode || now.getTime() - latest.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS)) {
@@ -124,7 +168,7 @@ export async function requirePhoneConfirmation(
   const [store] = await db.select({ name: tenants.name, country: tenants.country }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
   try {
     await sender.send({
-      to: toWhatsappId(input.phone, store?.country ?? "EG"), code: issued.code, locale: input.locale,
+      to: toWhatsappId(gate.phone, store?.country ?? "EG"), code: issued.code, locale: gate.locale,
       storeName: store?.name ?? "", ttlMs: OTP_TTL_MS, idempotencyKey: `checkout-code:${issued.id}`,
     });
   } catch (e) {

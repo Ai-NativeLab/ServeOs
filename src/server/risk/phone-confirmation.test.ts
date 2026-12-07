@@ -12,8 +12,9 @@ import {
 } from "./phone-confirmation";
 import {
   PhoneConfirmationRequiredError, PhoneCodeInvalidError, PhoneCodeLockedError, PhoneCodeRateLimitedError,
-  CheckoutSessionExpiredError, PhoneCodeSendFailedError,
+  CheckoutSessionExpiredError, PhoneCodeSendFailedError, OrderNotAcceptedError, PhoneOrderLimitError,
 } from "./errors";
+import { blockPhone } from "./blocklist";
 import { seedProtectionStore } from "./test-helpers";
 import type { StorefrontContext } from "./enforce";
 
@@ -170,5 +171,38 @@ describe("placeOrder with phone confirmation on", () => {
     await web().catch(() => {});
     expect(await purgeCheckoutPhoneCodes(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000))).toBe(1);
     expect(await withTenant(t.id, (tx) => tx.select().from(checkoutPhoneCodes))).toHaveLength(0);
+  });
+});
+
+describe("a code is sent only for an order that would otherwise be placed (review fix)", () => {
+  it("an invalid cart never triggers a send", async () => {
+    const { fake, web } = await confirmingStore("pc-v-cart");
+    const junk = await web({}, { lines: [{ productId: "00000000-0000-4000-8000-0000000000ff", quantity: 1, selectedOptionIds: [] }] }).catch((e) => e);
+    expect(junk).not.toBeInstanceOf(PhoneConfirmationRequiredError);
+    expect(junk.code).toBe("order_validation");
+    await expect(web({}, { lines: [] })).rejects.not.toBeInstanceOf(PhoneConfirmationRequiredError);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("an unknown branch, an undeliverable area or a missed minimum never triggers a send", async () => {
+    const { fake, web } = await confirmingStore("pc-v-area");
+    await expect(web({}, { branchId: "00000000-0000-4000-8000-0000000000fe" })).rejects.not.toBeInstanceOf(PhoneConfirmationRequiredError);
+    await expect(web({}, { fulfillmentType: "delivery", areaId: "00000000-0000-4000-8000-0000000000fd", addressText: "x" })).rejects.not.toBeInstanceOf(PhoneConfirmationRequiredError);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("a blocked number never gets a code: it gets the neutral refusal", async () => {
+    const { t, audit, fake, web } = await confirmingStore("pc-v-block");
+    await blockPhone(t.id, { phone: "01012345678" }, audit);
+    await expect(web()).rejects.toBeInstanceOf(OrderNotAcceptedError);
+    expect(fake.sent).toHaveLength(0);
+  });
+
+  it("a number over the daily limit never gets a code", async () => {
+    const { t, audit, fake, web, order } = await confirmingStore("pc-v-limit");
+    await setOrderProtection(t.id, { maxOrdersPerPhonePerDay: 1 }, audit);
+    await placeOrder(t.id, order({ channel: "whatsapp", customerPhone: "+201012345678", audit: { fingerprint: audit.fingerprint, actorType: "customer" } }));
+    await expect(web()).rejects.toBeInstanceOf(PhoneOrderLimitError);
+    expect(fake.sent).toHaveLength(0);
   });
 });
