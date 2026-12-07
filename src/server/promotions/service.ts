@@ -1,8 +1,8 @@
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { products, categories, productVariants } from "@/server/catalog/schema";
+import { products, categories, productVariants, productBundleComponents } from "@/server/catalog/schema";
 import { branches } from "@/server/branches/schema";
 import { isUuid } from "@/lib/uuid";
 import {
@@ -195,7 +195,7 @@ export function normalizePromotionInput(input: PromotionInput): Omit<NewPromotio
  * priced above every tier; and a product belongs to at most one live
  * quantity offer.
  */
-async function assertQuantityOffer(tx: Tx, row: Pick<NewPromotion, "type" | "tiers" | "productIds" | "status">, exceptId?: string): Promise<void> {
+async function assertQuantityOffer(tx: Tx, tenantId: string, row: Pick<NewPromotion, "type" | "tiers" | "productIds" | "status">, exceptId?: string): Promise<void> {
   if (row.type !== "quantity_tiers") return;
   const productIds = row.productIds ?? [];
   if (row.tiers?.[0]?.kind === "unit_price") {
@@ -211,12 +211,28 @@ async function assertQuantityOffer(tx: Tx, row: Pick<NewPromotion, "type" | "tie
     }
   }
   if (row.status === "paused") return;
+  // Serialise the check-then-write per tenant: two offers for one product
+  // saved at the same moment would otherwise each see "none live" (review #237).
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`promotions:quantity_offers:${tenantId}`}, 0))`);
   const live = await tx.select({ id: promotions.id, productIds: promotions.productIds }).from(promotions)
     .where(and(eq(promotions.type, "quantity_tiers"), eq(promotions.status, "active"), isNull(promotions.deletedAt),
       ...(exceptId ? [ne(promotions.id, exceptId)] : [])));
   if (live.some((p) => p.productIds.some((id) => productIds.includes(id)))) {
     throw new PromotionValidationError("a product can be in only one live quantity offer");
   }
+}
+
+/**
+ * A bundle line takes only whole-cart offers (conversion spec §1): an offer
+ * scoped to a bundle product — by product, buy X get Y or quantity tiers —
+ * would be saved and then never apply, so it is refused (review #237).
+ */
+async function assertNoBundleTarget(tx: Tx, row: Pick<NewPromotion, "productIds" | "getProductIds">): Promise<void> {
+  const ids = [...new Set([...(row.productIds ?? []), ...(row.getProductIds ?? [])])];
+  if (ids.length === 0) return;
+  const [bundle] = await tx.select({ id: productBundleComponents.bundleProductId }).from(productBundleComponents)
+    .where(inArray(productBundleComponents.bundleProductId, ids)).limit(1);
+  if (bundle) throw new PromotionValidationError("a bundle takes only whole-cart offers: remove the bundle from the products");
 }
 
 /** Every referenced id must exist in THIS tenant (RLS scopes the lookups). */
@@ -278,7 +294,8 @@ export async function createPromotion(tenantId: string, input: PromotionInput, a
     return await withTenant(tenantId, async (tx) => {
       await assertIdsBelong(tx, values);
       await assertCodeFree(tx, values.code ?? null);
-      await assertQuantityOffer(tx, values);
+      await assertNoBundleTarget(tx, values);
+      await assertQuantityOffer(tx, tenantId, values);
       const [row] = await tx.insert(promotions).values({ ...values, tenantId }).returning();
       await recordAuditEvent(auditCtx(tenantId, audit), {
         action: "promotion.created", entityType: "promotion", entityId: row.id,
@@ -304,7 +321,8 @@ export async function updatePromotion(tenantId: string, id: string, input: Promo
       assertNewCodeLength(values.code, before.code);
       await assertIdsBelong(tx, values);
       await assertCodeFree(tx, values.code ?? null, id);
-      await assertQuantityOffer(tx, values, id);
+      await assertNoBundleTarget(tx, values);
+      await assertQuantityOffer(tx, tenantId, values, id);
       // usageCount is never written from input — only placement moves it.
       const [row] = await tx.update(promotions).set({ ...values, updatedAt: new Date() })
         .where(eq(promotions.id, id)).returning();
@@ -333,7 +351,7 @@ export async function setPromotionStatus(
   return withTenant(tenantId, async (tx) => {
     if (status === "active") {
       const [current] = await tx.select().from(promotions).where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).limit(1);
-      if (current) await assertQuantityOffer(tx, { ...current, status }, id);
+      if (current) await assertQuantityOffer(tx, tenantId, { ...current, status }, id);
     }
     const [row] = await tx.update(promotions).set({ status, updatedAt: new Date() })
       .where(and(eq(promotions.id, id), isNull(promotions.deletedAt))).returning();

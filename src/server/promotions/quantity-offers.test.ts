@@ -9,6 +9,7 @@ import { startTrial } from "@/server/subscription/service";
 import { createBranch, updateBranchOrdering } from "@/server/branches/service";
 import { createCategory, createProduct, updateProduct } from "@/server/catalog/service";
 import { productVariants } from "@/server/catalog/schema";
+import { setBundleComponents } from "@/server/catalog/bundles";
 import { getCheckoutPricing, setServiceChargeRate, setVatEnabled } from "@/server/tenancy/settings";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { placeOrder, getOrder } from "@/server/ordering/service";
@@ -131,5 +132,37 @@ describe("quantity offer rules and placement", () => {
       lines: [{ productId: juice.id, quantity: 3, selectedOptionIds: [] }],
     });
     expect(res.total).toBe(300);
+  });
+});
+
+describe("offers that could never reach a bundle line (review #237)", () => {
+  it("refuses a quantity offer or a product-scoped offer whose target is a bundle product, on create and on update", async () => {
+    const { t, cat, juice, water } = await setup("qo-bundle");
+    const box = await createProduct(t.id, { nameEn: "Box", nameAr: "علبة", basePrice: "100", categoryId: cat.id });
+    await updateProduct(t.id, box.id, { isPublished: true });
+    await setBundleComponents(t.id, box.id, [{ productId: juice.id, quantity: 1 }, { productId: water.id, quantity: 1 }], audit);
+    await expect(createPromotion(t.id, { nameEn: "Q", type: "quantity_tiers", productIds: [box.id], tiers: percentTiers }, audit))
+      .rejects.toBeInstanceOf(PromotionValidationError);
+    await expect(createPromotion(t.id, { nameEn: "P", type: "percentage", value: "10", productIds: [box.id] }, audit))
+      .rejects.toBeInstanceOf(PromotionValidationError);
+    await expect(createPromotion(t.id, { nameEn: "B", type: "buy_x_get_y", buyQuantity: 2, getQuantity: 1, productIds: [box.id] }, audit))
+      .rejects.toBeInstanceOf(PromotionValidationError);
+    const plain = await createPromotion(t.id, { nameEn: "P", type: "percentage", value: "10", productIds: [juice.id] }, audit);
+    await expect(updatePromotion(t.id, plain.id, { nameEn: "P", type: "percentage", value: "10", productIds: [juice.id, box.id] }, audit))
+      .rejects.toBeInstanceOf(PromotionValidationError);
+    // A whole-cart offer still reaches the bundle: nothing to refuse.
+    await expect(createPromotion(t.id, { nameEn: "All", type: "percentage", value: "5" }, audit)).resolves.toBeTruthy();
+  });
+});
+
+describe("one live quantity offer per product, under concurrency (review #237)", () => {
+  it("two offers for the same product saved at once: exactly one is kept", async () => {
+    const { t, juice } = await setup("qo-race");
+    const results = await Promise.allSettled([1, 2, 3, 4, 5, 6].map((n) =>
+      createPromotion(t.id, { nameEn: `Q${n}`, type: "quantity_tiers", productIds: [juice.id], tiers: percentTiers }, audit)));
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    for (const r of results.filter((x) => x.status === "rejected")) {
+      expect((r as PromiseRejectedResult).reason).toBeInstanceOf(PromotionValidationError);
+    }
   });
 });
