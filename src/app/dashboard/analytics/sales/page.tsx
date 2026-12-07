@@ -14,6 +14,8 @@ import { UpgradePrompt } from "../UpgradePrompt";
 import { ReportsNav } from "../ReportsNav";
 import { parseRange } from "../range";
 
+const METHOD_LABEL: Record<string, string> = { cash: "Cash", card: "Card", wallet: "Wallet", other: "Other" };
+
 export default async function SalesBreakdownsPage({
   searchParams,
 }: {
@@ -99,7 +101,7 @@ export default async function SalesBreakdownsPage({
             <TableBody>
               {byMethod.map((m) => (
                 <TableRow key={m.method}>
-                  <TableCell className="font-medium capitalize">{m.method}</TableCell>
+                  <TableCell className="font-medium">{METHOD_LABEL[m.method] ?? m.method}</TableCell>
                   <TableCell className="text-right font-mono">{m.count}</TableCell>
                   <TableCell className="text-right font-mono">{m.amount.toFixed(2)}</TableCell>
                 </TableRow>

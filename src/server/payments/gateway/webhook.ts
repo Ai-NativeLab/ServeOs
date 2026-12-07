@@ -66,9 +66,35 @@ export async function verifyWithGateway(gateway: PaymentGateway, p: ParsedWebhoo
 export type WebhookResult =
   | { http: 200; outcome: "applied" | "duplicate" | "ignored" | "failed_attempt" | "unverified" | `flagged:${FlagCode}`; orderId?: string }
   | { http: 400; outcome: "malformed" }
+  | { http: 429; outcome: "rate_limited" }
   | { http: 401; outcome: "bad_signature" };
 
 const HMAC_RE = /^[0-9a-fA-F]{128}$/;
+
+/**
+ * #49 review: callbacks per claimed gateway account per minute, checked BEFORE
+ * any database read. A forged signature costs a routing read, a config read
+ * and a decrypt; this bounds that per account. Per server instance (memory),
+ * not global — deliberately: a shared counter would itself cost the database
+ * work it exists to avoid. A restaurant's genuine callbacks are far below it.
+ */
+export const WEBHOOK_LIMIT_PER_MINUTE = 120;
+const webhookWindows = new Map<string, { start: number; count: number }>();
+
+function webhookAllowed(key: string, now: number): boolean {
+  const w = webhookWindows.get(key);
+  if (!w || now - w.start >= 60_000) {
+    if (webhookWindows.size > 10_000) webhookWindows.clear();
+    webhookWindows.set(key, { start: now, count: 1 });
+    return true;
+  }
+  w.count++;
+  return w.count <= WEBHOOK_LIMIT_PER_MINUTE;
+}
+
+export function resetWebhookRateLimitForTests(): void {
+  webhookWindows.clear();
+}
 
 export async function ingestGatewayWebhook(provider: GatewayProvider, raw: RawWebhook): Promise<WebhookResult> {
   if (raw.body.length > MAX_WEBHOOK_BYTES) return { http: 400, outcome: "malformed" };
@@ -80,6 +106,7 @@ export async function ingestGatewayWebhook(provider: GatewayProvider, raw: RawWe
     return { http: 400, outcome: "malformed" };
   }
   if (!HMAC_RE.test(raw.query.get("hmac") ?? "")) return { http: 400, outcome: "malformed" };
+  if (!webhookAllowed(`${provider}:${claimed.merchantAccountId}`, Date.now())) return { http: 429, outcome: "rate_limited" };
 
   const tenantId = await resolveGatewayTenant(provider, claimed.merchantAccountId);
   // Unknown account: nothing to verify with, nothing to store. 200 so a
@@ -211,7 +238,7 @@ const FLAG_TEXT: Record<FlagCode, string> = {
   verification_failed: "A payment callback could not be confirmed with Paymob (Paymob reports the transaction as failed, reversed, for another order, or unknown). The order was NOT marked paid. Check the transaction in your Paymob dashboard.",
 };
 
-type Finish = (outcome: Exclude<WebhookResult, { http: 400 | 401 }>["outcome"], orderId?: string) => Promise<WebhookResult>;
+type Finish = (outcome: Extract<WebhookResult, { http: 200 }>["outcome"], orderId?: string) => Promise<WebhookResult>;
 
 async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: ParsedWebhook, raw: RawWebhook, verification: Verification | null): Promise<WebhookResult> {
   const provider = config.provider;

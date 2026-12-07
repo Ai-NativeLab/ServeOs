@@ -70,6 +70,12 @@ function checkWindow(minutes: number): number {
   return minutes;
 }
 
+function isAccountTaken(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as { code?: unknown; constraint?: unknown; cause?: { code?: unknown; constraint?: unknown } };
+  return (e.code ?? e.cause?.code) === "23505" && (e.constraint ?? e.cause?.constraint) === "payment_gateway_accounts_provider_account";
+}
+
 function connectionOf(cfg: PaymentGatewayConfig): GatewayConnection {
   return {
     provider: cfg.provider as GatewayProvider,
@@ -134,48 +140,56 @@ export async function connectGateway(actor: GatewayActor, input: ConnectGatewayI
   const sealed = sealCredentials(actor.tenantId, input.provider, secrets);
   const now = new Date();
 
-  const saved = await withTenant(actor.tenantId, async (tx) => {
-    // Control-plane routing: one tenant per gateway account (see the table's JSDoc).
-    const [held] = await tx.select({ tenantId: paymentGatewayAccounts.tenantId }).from(paymentGatewayAccounts)
-      .where(and(
-        eq(paymentGatewayAccounts.provider, input.provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId),
-        ne(paymentGatewayAccounts.tenantId, actor.tenantId), isNull(paymentGatewayAccounts.disconnectedAt),
-      ))
-      .limit(1);
-    if (held) throw new GatewayAccountInUseError();
-    // This tenant's previous routing (connected or not), and a row left by
-    // another tenant's earlier disconnect of THIS account, both give way.
-    await tx.delete(paymentGatewayAccounts)
-      .where(and(eq(paymentGatewayAccounts.provider, input.provider), or(
-        eq(paymentGatewayAccounts.tenantId, actor.tenantId),
-        and(eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId), isNotNull(paymentGatewayAccounts.disconnectedAt)),
-      )));
-    await tx.insert(paymentGatewayAccounts).values({ provider: input.provider, merchantAccountId, tenantId: actor.tenantId });
+  let saved: PaymentGatewayConfig;
+  try {
+    saved = await withTenant(actor.tenantId, async (tx) => {
+      // Control-plane routing: one tenant per gateway account (see the table's JSDoc).
+      const [held] = await tx.select({ tenantId: paymentGatewayAccounts.tenantId }).from(paymentGatewayAccounts)
+        .where(and(
+          eq(paymentGatewayAccounts.provider, input.provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId),
+          ne(paymentGatewayAccounts.tenantId, actor.tenantId), isNull(paymentGatewayAccounts.disconnectedAt),
+        ))
+        .limit(1);
+      if (held) throw new GatewayAccountInUseError();
+      // This tenant's previous routing (connected or not), and a row left by
+      // another tenant's earlier disconnect of THIS account, both give way.
+      await tx.delete(paymentGatewayAccounts)
+        .where(and(eq(paymentGatewayAccounts.provider, input.provider), or(
+          eq(paymentGatewayAccounts.tenantId, actor.tenantId),
+          and(eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId), isNotNull(paymentGatewayAccounts.disconnectedAt)),
+        )));
+      await tx.insert(paymentGatewayAccounts).values({ provider: input.provider, merchantAccountId, tenantId: actor.tenantId });
 
-    const values = {
-      mode: input.mode, merchantAccountId, publicKey, cardIntegrationId, walletIntegrationId,
-      credentialsCiphertext: sealed, enabled: true, paymentWindowMinutes,
-      lastTestedAt: now, lastTestOk: true, connectedByUserId: actor.userId, updatedAt: now,
-    };
-    const [row] = await tx.insert(paymentGatewayConfigs)
-      .values({ tenantId: actor.tenantId, provider: input.provider, ...values })
-      .onConflictDoUpdate({ target: [paymentGatewayConfigs.tenantId, paymentGatewayConfigs.provider], set: values })
-      .returning();
+      const values = {
+        mode: input.mode, merchantAccountId, publicKey, cardIntegrationId, walletIntegrationId,
+        credentialsCiphertext: sealed, enabled: true, paymentWindowMinutes,
+        lastTestedAt: now, lastTestOk: true, connectedByUserId: actor.userId, updatedAt: now,
+      };
+      const [row] = await tx.insert(paymentGatewayConfigs)
+        .values({ tenantId: actor.tenantId, provider: input.provider, ...values })
+        .onConflictDoUpdate({ target: [paymentGatewayConfigs.tenantId, paymentGatewayConfigs.provider], set: values })
+        .returning();
 
-    await recordAuditEvent(
-      { tenantId: actor.tenantId, actorUserId: actor.userId, fingerprint: actor.fingerprint ?? emptyFingerprint() },
-      {
-        action: "payment_gateway.connected", entityType: "payment_gateway", entityId: row.id,
-        summary: `Connected ${input.provider} (${input.mode}) account ${merchantAccountId}`,
-        // Identity and settings only. NEVER a key, the public key included —
-        // the chain is read by more people than the settings page is.
-        metadata: { provider: input.provider, mode: input.mode, merchantAccountId, cardIntegrationId, walletIntegrationId, paymentWindowMinutes },
-        actorType: "user",
-      },
-      tx,
-    );
-    return row;
-  });
+      await recordAuditEvent(
+        { tenantId: actor.tenantId, actorUserId: actor.userId, fingerprint: actor.fingerprint ?? emptyFingerprint() },
+        {
+          action: "payment_gateway.connected", entityType: "payment_gateway", entityId: row.id,
+          summary: `Connected ${input.provider} (${input.mode}) account ${merchantAccountId}`,
+          // Identity and settings only. NEVER a key, the public key included —
+          // the chain is read by more people than the settings page is.
+          metadata: { provider: input.provider, mode: input.mode, merchantAccountId, cardIntegrationId, walletIntegrationId, paymentWindowMinutes },
+          actorType: "user",
+        },
+        tx,
+      );
+      return row;
+    });
+  } catch (e) {
+    // #49 review: two stores connecting the same account at once both pass the
+    // "held" read; the loser hits the unique index — that is "in use", not a 500.
+    if (isAccountTaken(e)) throw new GatewayAccountInUseError();
+    throw e;
+  }
   return summaryOf(saved);
 }
 

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { runPaymentsWorker } from "@/server/payments/gateway/worker";
 
@@ -11,9 +12,15 @@ export const maxDuration = 300;
  * is what catches the ones nobody looks at.
  */
 export async function GET(req: NextRequest) {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || req.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!bearerMatches(req.headers.get("authorization"), process.env.CRON_SECRET)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
   return NextResponse.json({ payments: await runPaymentsWorker() });
+}
+
+/** Constant-time: both sides hashed to equal length first, so neither length nor content leaks through timing. */
+function bearerMatches(header: string | null, secret: string | undefined): boolean {
+  if (!secret) return false;
+  const digest = (v: string) => createHash("sha256").update(v).digest();
+  return timingSafeEqual(digest(header ?? ""), digest(`Bearer ${secret}`));
 }

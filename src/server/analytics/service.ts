@@ -171,7 +171,8 @@ export async function getSalesByCashier(tenantId: string, days: number): Promise
   });
 }
 
-export type SalesByPaymentMethodRow = { method: "cash" | "card" | "other"; amount: number; count: number };
+/** `wallet` is an online wallet payment through the store's gateway (#49). */
+export type SalesByPaymentMethodRow = { method: "cash" | "card" | "wallet" | "other"; amount: number; count: number };
 
 export async function getSalesByPaymentMethod(tenantId: string, days: number): Promise<SalesByPaymentMethodRow[]> {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
@@ -185,7 +186,7 @@ export async function getSalesByPaymentMethod(tenantId: string, days: number): P
       ORDER BY amount DESC
     `);
     return rows.map((r) => ({
-      method: r.method as "cash" | "card" | "other",
+      method: r.method as SalesByPaymentMethodRow["method"],
       amount: Number(r.amount), count: Number(r.count),
     }));
   });
