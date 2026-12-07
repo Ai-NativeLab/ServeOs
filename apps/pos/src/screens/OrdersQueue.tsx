@@ -1,20 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { OrderSummary } from "../../electron/preload";
-
-// Next status offered per current status (POS-manageable flow).
-const NEXT: Record<string, { to: string; label: string } | undefined> = {
-  pending: { to: "confirmed", label: "Accept" },
-  confirmed: { to: "preparing", label: "Start preparing" },
-  preparing: { to: "ready", label: "Mark ready" },
-  ready: { to: "completed", label: "Complete" },
-  out_for_delivery: { to: "completed", label: "Complete" },
-};
-
-const STATUS_LABEL: Record<string, string> = {
-  pending: "Pending", confirmed: "Confirmed", preparing: "Preparing",
-  ready: "Ready", out_for_delivery: "Out for delivery", completed: "Completed",
-  rejected: "Rejected", cancelled: "Cancelled",
-};
+import { queueFulfilmentLabel, queueNextAction, queueStatusLabel } from "../order/queue";
 
 /** What the queue costs the server on its own, and what it costs once the
  *  subscription is carrying the news. Still a real interval either way — the
@@ -59,7 +45,7 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
   }, [refresh, offline, live]);
 
   async function advance(o: OrderSummary) {
-    const next = NEXT[o.status];
+    const next = queueNextAction(o.status, o.fulfillmentType);
     if (!next) return;
     setBusy(o.id);
     setRefusal(null);
@@ -88,7 +74,7 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
   return (
     <div className="mx-auto max-w-3xl p-4 space-y-2">
       {orders.map((o) => {
-        const next = NEXT[o.status];
+        const next = queueNextAction(o.status, o.fulfillmentType);
         return (
           <div key={o.id} className="rounded-xl border border-border bg-card p-3">
             <div className="flex items-center justify-between gap-2">
@@ -99,13 +85,13 @@ export function OrdersQueue({ offline }: { offline: boolean }) {
                   : "rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"}>
                   {o.source === "walkin" ? "Walk-in" : "Online"}
                 </span>
-                <span className="text-xs text-muted-foreground">{STATUS_LABEL[o.status] ?? o.status}</span>
+                <span className="text-xs text-muted-foreground">{queueStatusLabel(o.status, o.fulfillmentType)}</span>
               </div>
               <span className="font-mono text-sm text-ink">{Number(o.total).toFixed(2)}</span>
             </div>
             <div className="mt-1 flex items-center justify-between gap-2">
               <span className="truncate text-sm text-muted-foreground">
-                {o.customerName} · {o.fulfillmentType === "delivery" ? "Delivery" : "Pickup"} · {o.paymentStatus}
+                {o.customerName} · {queueFulfilmentLabel(o.fulfillmentType)} · {o.paymentStatus}
               </span>
               {next && (
                 <button
