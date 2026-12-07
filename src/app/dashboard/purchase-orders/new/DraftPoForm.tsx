@@ -9,20 +9,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
-import { roundQty } from "@/server/inventory/uom";
-import { createDraftPoAction, type CreatePoLineData } from "../actions";
+import { createDraftPoAction } from "../actions";
+import { buildDraftLines, previewLineAmount, type DraftLineFields } from "../decimal-fields";
 import type { UnitOfMeasure } from "@/server/catalog/uom";
 
 export type FormSupplier = { id: string; name: string; isActive: boolean };
 export type FormItem = { id: string; nameEn: string; baseUom: UnitOfMeasure; sku: string | null };
 
-type LineState = {
+// Quantity, cost and tax are held as the TEXT the user typed and parsed once,
+// at submit (#160) — see ../decimal-fields. Numeric state cannot represent a
+// half-typed or emptied field, and coercing it per keystroke wrote a 0 back
+// under the cursor.
+type LineState = DraftLineFields & {
   id: string; // client key
-  itemId: string;
-  qtyOrdered: number;
-  uom: UnitOfMeasure;
-  unitCost: number;
-  taxRate: number; // 0.14
 };
 
 const selectCls = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -47,10 +46,10 @@ export function DraftPoForm({
           {
             id: crypto.randomUUID(),
             itemId: firstItem.id,
-            qtyOrdered: 1,
+            qtyOrdered: "1",
             uom: firstItem.baseUom,
-            unitCost: 0,
-            taxRate: 0,
+            unitCost: "0",
+            taxRate: "0",
           },
         ]
       : [];
@@ -64,10 +63,10 @@ export function DraftPoForm({
       {
         id: crypto.randomUUID(),
         itemId: firstItem.id,
-        qtyOrdered: 1,
+        qtyOrdered: "1",
         uom: firstItem.baseUom,
-        unitCost: 0,
-        taxRate: 0,
+        unitCost: "0",
+        taxRate: "0",
       },
     ]);
   }
@@ -90,9 +89,8 @@ export function DraftPoForm({
     );
   }
 
-  // Snap the same way the server does before persisting, so this preview cannot
-  // quote a total the saved PO will disagree with. `roundQty` is the shared rule
-  // rather than a local copy of it — a second definition is how the two drifted.
+  // `previewLineAmount` snaps the same way the server does before persisting, so
+  // this preview cannot quote a total the saved PO will disagree with.
   //
   // ONE expression, used for both the per-line Subtotal column and the footer
   // total. Snapping only the total left the single-line case showing 140.73 in
@@ -100,8 +98,7 @@ export function DraftPoForm({
   // printed directly under it, which is a worse thing for a buyer to see than
   // the server mismatch it was fixing. Sharing the function makes the two
   // mathematically incapable of disagreeing.
-  const lineAmount = (line: LineState) =>
-    roundQty(line.qtyOrdered || 0) * (line.unitCost || 0) * (1 + (line.taxRate || 0));
+  const lineAmount = (line: LineState) => previewLineAmount(line);
   const grandTotal = lines.reduce((acc, line) => acc + lineAmount(line), 0);
 
   function onSubmit(e: React.FormEvent) {
@@ -115,19 +112,18 @@ export function DraftPoForm({
       return;
     }
 
-    startTransition(async () => {
-      const payloadLines: CreatePoLineData[] = lines.map((l) => ({
-        itemId: l.itemId,
-        qtyOrdered: Number(l.qtyOrdered),
-        uom: l.uom,
-        unitCost: Number(l.unitCost),
-        taxRate: Number(l.taxRate) || undefined,
-      }));
+    // Parsed here, once. An empty field is an error naming its line, not a 0.
+    const parsed = buildDraftLines(lines);
+    if ("error" in parsed) {
+      toast.error(parsed.error);
+      return;
+    }
 
+    startTransition(async () => {
       const res = await createDraftPoAction({
         supplierId,
         expectedAt: expectedAt || null,
-        lines: payloadLines,
+        lines: parsed.lines,
       });
 
       if ("error" in res) {
@@ -209,6 +205,7 @@ export function DraftPoForm({
                 <TableRow key={line.id}>
                   <TableCell>
                     <select
+                      aria-label={`Item, line ${idx + 1}`}
                       value={line.itemId}
                       onChange={(e) => updateLine(line.id, { itemId: e.target.value })}
                       required
@@ -222,13 +219,17 @@ export function DraftPoForm({
                     </select>
                   </TableCell>
                   <TableCell>
+                    {/* A text input with a decimal keypad, not a number input: Chrome
+                        drops Arabic-Indic digits and "٫" from a number input as they
+                        are typed. `parseDecimal` decides what is a number, at submit. */}
                     <Input
-                      type="number"
-                      step="0.001"
-                      min="0.001"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       required
+                      aria-label={`Quantity, line ${idx + 1}`}
                       value={line.qtyOrdered}
-                      onChange={(e) => updateLine(line.id, { qtyOrdered: parseFloat(e.target.value) || 0 })}
+                      onChange={(e) => updateLine(line.id, { qtyOrdered: e.target.value })}
                     />
                   </TableCell>
                   <TableCell>
@@ -236,18 +237,20 @@ export function DraftPoForm({
                   </TableCell>
                   <TableCell>
                     <Input
-                      type="number"
-                      step="any"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       required
+                      aria-label={`Unit cost, line ${idx + 1}`}
                       value={line.unitCost}
-                      onChange={(e) => updateLine(line.id, { unitCost: parseFloat(e.target.value) || 0 })}
+                      onChange={(e) => updateLine(line.id, { unitCost: e.target.value })}
                     />
                   </TableCell>
                   <TableCell>
                     <select
+                      aria-label={`Tax rate, line ${idx + 1}`}
                       value={line.taxRate}
-                      onChange={(e) => updateLine(line.id, { taxRate: parseFloat(e.target.value) || 0 })}
+                      onChange={(e) => updateLine(line.id, { taxRate: e.target.value })}
                       className={selectCls}
                     >
                       <option value="0">0%</option>

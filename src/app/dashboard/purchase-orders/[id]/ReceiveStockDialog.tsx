@@ -16,7 +16,8 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
-import { postReceiptAction, type ReceiveLinePayload } from "./actions";
+import { postReceiptAction } from "./actions";
+import { buildReceiptLines, remainingToReceive } from "../decimal-fields";
 import type { UnitOfMeasure } from "@/server/catalog/uom";
 
 export type ReceiveDialogLine = {
@@ -39,21 +40,17 @@ export function ReceiveStockDialog({
   const [deliveryNote, setDeliveryNote] = useState("");
   const [expiryAt, setExpiryAt] = useState("");
 
-  const [receivedQtys, setReceivedQtys] = useState<Record<string, number>>(() => {
-    const init: Record<string, number> = {};
-    for (const l of lines) {
-      const remaining = Math.max(0, l.qtyOrdered - l.qtyReceived);
-      init[l.id] = remaining;
-    }
-    return init;
-  });
+  // What is still to arrive, per line, as the text to pre-fill.
+  const allRemaining = () =>
+    Object.fromEntries(lines.map((l) => [l.id, remainingToReceive(l.qtyOrdered, l.qtyReceived)]));
+
+  // Held as the TEXT the user typed and parsed once, at submit (#160) — see
+  // ../decimal-fields. Coercing to a number per keystroke wrote a 0 back under
+  // the cursor whenever the field was emptied.
+  const [receivedQtys, setReceivedQtys] = useState<Record<string, string>>(allRemaining);
 
   function resetQtys() {
-    const init: Record<string, number> = {};
-    for (const l of lines) {
-      init[l.id] = Math.max(0, l.qtyOrdered - l.qtyReceived);
-    }
-    setReceivedQtys(init);
+    setReceivedQtys(allRemaining());
     setDeliveryNote("");
     setExpiryAt("");
   }
@@ -65,38 +62,27 @@ export function ReceiveStockDialog({
     }
   }
 
-  function updateQty(lineId: string, val: number) {
+  function updateQty(lineId: string, val: string) {
     setReceivedQtys((prev) => ({ ...prev, [lineId]: val }));
   }
 
   function handleReceiveAll() {
-    const next: Record<string, number> = {};
-    for (const l of lines) {
-      next[l.id] = Math.max(0, l.qtyOrdered - l.qtyReceived);
-    }
-    setReceivedQtys(next);
+    setReceivedQtys(allRemaining());
   }
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const payloadLines: ReceiveLinePayload[] = lines
-      .filter((l) => (receivedQtys[l.id] ?? 0) > 0)
-      .map((l) => ({
-        poLineId: l.id,
-        receivedQty: Number(receivedQtys[l.id]),
-        uom: l.uom,
-        expiryAt: expiryAt || null,
-      }));
-
-    if (payloadLines.length === 0) {
-      toast.error("Enter at least one received quantity greater than 0");
+    // Parsed here, once. An empty field is an error naming its item, not a 0.
+    const parsed = buildReceiptLines(lines, receivedQtys, expiryAt);
+    if ("error" in parsed) {
+      toast.error(parsed.error);
       return;
     }
 
     startTransition(async () => {
       const res = await postReceiptAction(poId, {
         supplierDeliveryNote: deliveryNote || undefined,
-        lines: payloadLines,
+        lines: parsed.lines,
       });
 
       if ("error" in res) {
@@ -148,9 +134,12 @@ export function ReceiveStockDialog({
             </div>
 
             <div className="flex justify-between items-center pt-2">
-              <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              {/* A heading, not a <Label>: it names the table, and a label with
+                  no control is announced as an orphan. Each row's input
+                  carries its own accessible name. */}
+              <p id="receive-qty-heading" className="text-xs leading-none font-semibold uppercase tracking-wider text-muted-foreground">
                 Delivered quantities
-              </Label>
+              </p>
               <Button
                 type="button"
                 variant="ghost"
@@ -163,7 +152,7 @@ export function ReceiveStockDialog({
             </div>
 
             <div className="border rounded-md overflow-hidden">
-              <Table>
+              <Table aria-labelledby="receive-qty-heading">
                 <TableHeader>
                   <TableRow>
                     <TableHead className="eyebrow">Item</TableHead>
@@ -174,7 +163,7 @@ export function ReceiveStockDialog({
                 </TableHeader>
                 <TableBody>
                   {lines.map((l) => {
-                    const remaining = Math.max(0, l.qtyOrdered - l.qtyReceived);
+                    const remaining = remainingToReceive(l.qtyOrdered, l.qtyReceived);
                     return (
                       <TableRow key={l.id}>
                         <TableCell className="font-medium text-sm">
@@ -183,14 +172,17 @@ export function ReceiveStockDialog({
                         <TableCell className="text-sm font-mono">{l.qtyOrdered}</TableCell>
                         <TableCell className="text-sm font-mono text-muted-foreground">{l.qtyReceived}</TableCell>
                         <TableCell>
+                          {/* Text with a decimal keypad, not a number input, which
+                              drops Arabic-Indic digits and "٫" as they are typed. */}
                           <Input
-                            type="number"
-                            step="any"
-                            min="0"
-                            value={receivedQtys[l.id] ?? 0}
-                            onChange={(e) => updateQty(l.id, parseFloat(e.target.value) || 0)}
+                            type="text"
+                            inputMode="decimal"
+                            autoComplete="off"
+                            aria-label={`Quantity received now for ${l.itemNameEn}`}
+                            value={receivedQtys[l.id] ?? ""}
+                            onChange={(e) => updateQty(l.id, e.target.value)}
                             className="h-8 font-mono"
-                            placeholder={String(remaining)}
+                            placeholder={remaining}
                           />
                         </TableCell>
                       </TableRow>
