@@ -172,10 +172,12 @@ export function ReceiveStockDialog({
                         <TableCell className="text-sm font-mono">{l.qtyOrdered}</TableCell>
                         <TableCell className="text-sm font-mono text-muted-foreground">{l.qtyReceived}</TableCell>
                         <TableCell>
+                          {/* Text with a decimal keypad, not a number input, which
+                              drops Arabic-Indic digits and "٫" as they are typed. */}
                           <Input
-                            type="number"
-                            step="any"
-                            min="0"
+                            type="text"
+                            inputMode="decimal"
+                            autoComplete="off"
                             aria-label={`Quantity received now for ${l.itemNameEn}`}
                             value={receivedQtys[l.id] ?? ""}
                             onChange={(e) => updateQty(l.id, e.target.value)}

@@ -219,10 +219,13 @@ export function DraftPoForm({
                     </select>
                   </TableCell>
                   <TableCell>
+                    {/* A text input with a decimal keypad, not a number input: Chrome
+                        drops Arabic-Indic digits and "٫" from a number input as they
+                        are typed. `parseDecimal` decides what is a number, at submit. */}
                     <Input
-                      type="number"
-                      step="0.001"
-                      min="0.001"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       required
                       aria-label={`Quantity, line ${idx + 1}`}
                       value={line.qtyOrdered}
@@ -234,9 +237,9 @@ export function DraftPoForm({
                   </TableCell>
                   <TableCell>
                     <Input
-                      type="number"
-                      step="any"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       required
                       aria-label={`Unit cost, line ${idx + 1}`}
                       value={line.unitCost}

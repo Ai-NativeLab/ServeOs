@@ -1,4 +1,4 @@
-import { roundQty } from "@/server/inventory/uom";
+import { roundQty, QTY_SCALE } from "@/server/inventory/uom";
 import type { UnitOfMeasure } from "@/server/catalog/uom";
 import type { CreatePoLineData } from "./actions";
 import type { ReceiveLinePayload } from "./[id]/actions";
@@ -20,14 +20,48 @@ import type { ReceiveLinePayload } from "./[id]/actions";
  * `tests/e2e/purchasing.spec.ts`.
  */
 
-/** What was typed, as a number — or `null` when the field is empty or not a
- *  finite number. Never 0 for "nothing": that is the defect this replaces. */
+/**
+ * The digits and separators a buyer here actually types, as the plain form
+ * `Number` reads. Arabic-Indic digits (٠–٩) and their Persian/Urdu variants
+ * (۰–۹) become 0–9; the Arabic decimal separator (٫), a comma and the Arabic
+ * comma (،, what the comma key types on an Arabic layout) become ".".
+ *
+ * A comma is ALWAYS a decimal separator, never a thousands separator: "1,5" is
+ * one and a half. Anything with more than one separator ("1,234.5") is left
+ * for `parseDecimal` to refuse rather than guessed at — a wrong guess is an
+ * order a thousand times too large or too small.
+ */
+function normalizeDecimalText(raw: string): string {
+  return raw.trim()
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[\u066b,\u060c]/g, ".");
+}
+
+/** Digits with at most one decimal point and an optional sign. Deliberately
+ *  NOT everything `Number()` reads: that includes exponent notation ("1e3" is
+ *  a thousand), hex/binary/octal ("0x10" is sixteen) and "Infinity". */
+const PLAIN_DECIMAL = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+
+/** What was typed, as a number — or `null` when the field is empty or is not a
+ *  plain decimal number. Never 0 for "nothing": that is the defect this replaces. */
 export function parseDecimal(raw: string): number | null {
-  const text = raw.trim();
-  if (text === "") return null;
+  const text = normalizeDecimalText(raw);
+  if (!PLAIN_DECIMAL.test(text)) return null;
   const n = Number(text);
   return Number.isFinite(n) ? n : null;
 }
+
+/** Nothing typed at all — as opposed to something typed that is not a number.
+ *  The two get different messages: "enter a quantity" is the wrong thing to
+ *  say to someone looking at the "1e3" they just entered. */
+const isBlank = (raw: string) => raw.trim() === "";
+
+/** The smallest quantity that is still something once stored: quantities are
+ *  kept at `QTY_SCALE` decimals, so anything that rounds to 0 there IS 0. */
+const MIN_QTY = 1 / 10 ** QTY_SCALE;
+
+const NOT_A_NUMBER = "must be a plain number, like 2.5";
 
 export type DraftLineFields = {
   itemId: string;
@@ -60,10 +94,17 @@ export function buildDraftLines(lines: DraftLineFields[]): { lines: CreatePoLine
   for (const [i, line] of lines.entries()) {
     const n = i + 1;
     const qtyOrdered = parseDecimal(line.qtyOrdered);
-    if (qtyOrdered === null) return { error: `Line ${n}: enter a quantity` };
+    if (qtyOrdered === null) {
+      return { error: isBlank(line.qtyOrdered) ? `Line ${n}: enter a quantity` : `Line ${n}: quantity ${NOT_A_NUMBER}` };
+    }
     if (qtyOrdered <= 0) return { error: `Line ${n}: quantity must be greater than 0` };
+    // "Greater than zero" is judged on what will be STORED: 0.0004 passes the
+    // check above and is 0.000 at the 3 decimals the server snaps to.
+    if (roundQty(qtyOrdered) <= 0) return { error: `Line ${n}: quantity must be at least ${MIN_QTY}` };
     const unitCost = parseDecimal(line.unitCost);
-    if (unitCost === null) return { error: `Line ${n}: enter a unit cost` };
+    if (unitCost === null) {
+      return { error: isBlank(line.unitCost) ? `Line ${n}: enter a unit cost` : `Line ${n}: unit cost ${NOT_A_NUMBER}` };
+    }
     if (unitCost < 0) return { error: `Line ${n}: unit cost must be 0 or greater` };
     out.push({ itemId: line.itemId, qtyOrdered, uom: line.uom, unitCost, taxRate: parseDecimal(line.taxRate) || undefined });
   }
@@ -89,10 +130,22 @@ export function buildReceiptLines(
 ): { lines: ReceiveLinePayload[] } | { error: string } {
   const out: ReceiveLinePayload[] = [];
   for (const line of lines) {
-    const receivedQty = parseDecimal(typed[line.id] ?? "");
-    if (receivedQty === null) return { error: `Enter the quantity received for ${line.itemNameEn} (0 if none arrived)` };
+    const raw = typed[line.id] ?? "";
+    const receivedQty = parseDecimal(raw);
+    if (receivedQty === null) {
+      return {
+        error: isBlank(raw)
+          ? `Enter the quantity received for ${line.itemNameEn} (0 if none arrived)`
+          : `The quantity received for ${line.itemNameEn} ${NOT_A_NUMBER}`,
+      };
+    }
     if (receivedQty < 0) return { error: `The quantity received for ${line.itemNameEn} cannot be negative` };
     if (receivedQty === 0) continue;
+    // Typed as more than nothing, stored as nothing: not the same statement as
+    // a 0, so it is not skipped like one — the server would refuse it anyway.
+    if (roundQty(receivedQty) <= 0) {
+      return { error: `The quantity received for ${line.itemNameEn} must be at least ${MIN_QTY} (or 0 if none arrived)` };
+    }
     out.push({ poLineId: line.id, receivedQty, uom: line.uom, expiryAt: expiryAt || null });
   }
   if (out.length === 0) return { error: "Enter at least one received quantity greater than 0" };

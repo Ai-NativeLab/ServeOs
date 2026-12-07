@@ -76,9 +76,9 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
     await page.locator("#supplierId").selectOption({ label: supplierName });
     
     // Fill line item: qty 10, unit cost 12
-    const qtyInput = page.locator('table input[type="number"]').first();
+    const qtyInput = page.getByLabel("Quantity, line 1");
     await qtyInput.fill("10");
-    const costInput = page.locator('table input[type="number"]').nth(1);
+    const costInput = page.getByLabel("Unit cost, line 1");
     await costInput.fill("12");
 
     await expect(page.getByText("120.00 EGP")).toBeVisible();
@@ -157,8 +157,12 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
 
     await page.goto("/dashboard/purchase-orders/new");
     await page.locator("#supplierId").selectOption({ label: supplierName });
-    const qtyInput = page.locator('table input[type="number"]').first();
-    const costInput = page.locator('table input[type="number"]').nth(1);
+    // By label, not by input type: these are text inputs with a decimal keypad
+    // now, because a number input drops Arabic-Indic digits as they are typed.
+    const qtyInput = page.getByLabel("Quantity, line 1");
+    const costInput = page.getByLabel("Unit cost, line 1");
+    await expect(qtyInput).toHaveAttribute("inputmode", "decimal");
+    await expect(costInput).toHaveAttribute("inputmode", "decimal");
 
     // The three values the issue names, plus a leading-dot entry (".5" used to
     // become 5: the "." alone read as empty, was rewritten to 0, and the 5 landed after it).
@@ -169,10 +173,30 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
       await expect(costInput).toHaveValue(value);
     }
 
+    // Arabic-Indic digits, the Arabic decimal separator and a comma can be
+    // typed and stay as typed: ١٠ @ ١٢٫٥ = 125.00, and so does 10 @ 12,5.
+    for (const [qty, cost] of [["١٠", "١٢٫٥"], ["10", "12,5"]]) {
+      await typeInto(qtyInput, qty);
+      await expect(qtyInput).toHaveValue(qty);
+      await typeInto(costInput, cost);
+      await expect(costInput).toHaveValue(cost);
+      await expect(page.getByText("125.00 EGP").first()).toBeVisible();
+    }
+
+    // Exponent notation is not a quantity, and neither is one the server would
+    // store as 0.000. Both are refused at submit, on the page, with the reason.
+    await typeInto(qtyInput, "1e3");
+    await page.getByRole("button", { name: "Save draft PO" }).click();
+    await expect(page.getByText("Line 1: quantity must be a plain number, like 2.5")).toBeVisible();
+    await typeInto(qtyInput, "0.0004");
+    await page.getByRole("button", { name: "Save draft PO" }).click();
+    await expect(page.getByText("Line 1: quantity must be at least 0.001")).toBeVisible();
+    await expect(page).toHaveURL(/\/dashboard\/purchase-orders\/new/);
+
     // 10 @ 12.5 = 125.00, both typed.
     await typeInto(qtyInput, "10");
     await typeInto(costInput, "12.5");
-    await expect(page.getByText("125.00 EGP")).toBeVisible();
+    await expect(page.getByText("125.00 EGP").first()).toBeVisible();
     await page.getByRole("button", { name: "Save draft PO" }).click();
     await expect(page).toHaveURL(/\/dashboard\/purchase-orders\/[0-9a-f-]+/);
     await page.getByRole("button", { name: "Send to supplier" }).click();
@@ -180,7 +204,10 @@ test.describe("Purchasing & Suppliers Dashboard Flow", () => {
 
     // Receive 6.6 of the 10, typed key by key into the dialog.
     await page.getByRole("button", { name: "Receive stock" }).click();
-    const receiveInput = page.locator('div[role="dialog"] table input[type="number"]').first();
+    const receiveInput = page.getByRole("dialog").getByLabel(/^Quantity received now for /).first();
+    // Typed in Arabic-Indic digits first — the field keeps them — then as 6.6.
+    await typeInto(receiveInput, "٦٫٦");
+    await expect(receiveInput).toHaveValue("٦٫٦");
     await typeInto(receiveInput, "6.6");
     await expect(receiveInput).toHaveValue("6.6");
     await page.locator('div[role="dialog"] button:has-text("Post receipt")').click();
