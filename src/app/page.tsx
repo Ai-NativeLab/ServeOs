@@ -37,7 +37,8 @@ export default async function Home({
         permanentRedirect(`${productPath(productSlug)}${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`);
       }
     }
-    return renderStorefront({ slug, locale, branchId: branch, handoff });
+    const req = await storefrontRequest();
+    return renderStorefront({ slug, locale, branchId: branch, handoff, origin: req?.origin ?? null });
   }
 
   // Marketing lives at src/app/(marketing)/[lang]; the proxy rewrites the

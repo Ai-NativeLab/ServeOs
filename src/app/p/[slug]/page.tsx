@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
-import { buildItemMetadata } from "@/server/seo/metadata";
+import { buildItemMetadata, socialImage } from "@/server/seo/metadata";
+import { breadcrumbJsonLd, productJsonLd } from "@/lib/seo/json-ld";
+import { categoryPath } from "@/lib/seo/urls";
 import { loadProductPage } from "@/server/seo/pages";
 import { productPath } from "@/lib/seo/urls";
 import { renderStorefront } from "@/app/_components/storefront/render-storefront";
@@ -33,10 +35,27 @@ export default async function ProductPage({ params, searchParams }: Props) {
     permanentRedirect(`${productPath(page.slug)}${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`);
   }
   if (page.status === "missing") notFound();
-  const { product } = page.item;
+  const { product, category } = page.item;
+  const ar = req.locale === "ar";
+  const name = (ar ? product.nameAr : product.nameEn) || product.nameEn;
+  const url = `${req.origin}${productPath(product.slug)}`;
   const storefront = await renderStorefront({
-    slug: req.slug, locale: req.locale, branchId: branch,
+    slug: req.slug, locale: req.locale, branchId: branch, origin: req.origin,
     focus: { categoryId: product.categoryId, productId: product.id },
+    structuredData: [
+      productJsonLd({
+        name, description: (ar ? product.descriptionAr : product.descriptionEn) || product.descriptionEn,
+        url, image: socialImage([product.imageUrl], process.env.SUPABASE_URL),
+        price: Number(product.basePrice), currency: req.tenant.currency,
+        inStock: !product.trackStock || (product.stockQuantity ?? 0) > 0,
+        brand: product.brand, sku: product.sku, storeName: req.tenant.name,
+      }),
+      breadcrumbJsonLd([
+        { name: req.tenant.name, url: `${req.origin}/` },
+        { name: (ar ? category.nameAr : category.nameEn) || category.nameEn, url: `${req.origin}${categoryPath(category.slug)}` },
+        { name, url },
+      ]),
+    ],
   });
   return (
     <>

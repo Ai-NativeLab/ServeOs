@@ -18,6 +18,9 @@ import { RetailStorefront } from "./templates/RetailStorefront";
 import { PharmacyStorefront } from "./templates/PharmacyStorefront";
 import { TimberStorefront } from "./templates/TimberStorefront";
 import { EmptyState } from "@/components/dashboard/EmptyState";
+import { JsonLd } from "@/app/_components/JsonLd";
+import { businessJsonLd, type JsonLd as JsonLdData } from "@/lib/seo/json-ld";
+import { socialImage } from "@/server/seo/metadata";
 
 export type StorefrontFocus = {
   /** Show only this category (a category page, or a product page's category). */
@@ -32,8 +35,12 @@ export type StorefrontFocus = {
  * with one product's sheet open, so a crawler and a shopper see the same page.
  */
 export async function renderStorefront({
-  slug, locale, branchId, handoff, focus = {},
+  slug, locale, branchId, handoff, focus = {}, origin = null, structuredData = [],
 }: {
+  /** The request's origin; with it, the home page carries the store's JSON-LD. */
+  origin?: string | null;
+  /** Page-specific structured data (product, breadcrumbs). */
+  structuredData?: JsonLdData[];
   slug: string;
   locale: "en" | "ar";
   branchId?: string;
@@ -133,8 +140,26 @@ export async function renderStorefront({
   // has since unpublished simply drops out.
   const handoffLines = handoffToken ? resolveHandoffLines(menu, handoffToken.cart) : [];
 
+  // G2: the store itself, on its home page — Restaurant or Store (LocalBusiness)
+  // with the first branch's address, phone and hours.
+  const home = !focus.categoryId && !focus.productId;
+  const firstBranch = activeBranch ?? branches[0] ?? null;
+  const pageData: JsonLdData[] = [
+    ...(home && origin
+      ? [businessJsonLd({
+        vertical: resolvedVertical, name: tenant.name, description: tenant.tagline, url: `${origin}/`,
+        logo: socialImage([tenant.logoUrl], process.env.SUPABASE_URL),
+        image: socialImage([tenant.coverImageUrl], process.env.SUPABASE_URL),
+        telephone: firstBranch?.phone ?? null, address: firstBranch?.address ?? null, country: tenant.country,
+        cuisine: tenant.cuisine, currency: tenant.currency, openingHours: firstBranch?.openingHours ?? [],
+      })]
+      : []),
+    ...structuredData,
+  ];
+
   return (
     <>
+      {pageData.map((d, i) => <JsonLd key={i} data={d} />)}
       {handoffLines.length > 0 && (
         <HandoffCartSeed branchId={handoffToken?.branchId ?? activeBranch?.id ?? null} lines={handoffLines} />
       )}

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, permanentRedirect } from "next/navigation";
 import { buildItemMetadata } from "@/server/seo/metadata";
+import { breadcrumbJsonLd } from "@/lib/seo/json-ld";
 import { loadCategoryPage } from "@/server/seo/pages";
 import { categoryPath } from "@/lib/seo/urls";
 import { renderStorefront } from "@/app/_components/storefront/render-storefront";
@@ -34,7 +35,12 @@ export default async function CategoryPage({ params, searchParams }: Props) {
     permanentRedirect(`${categoryPath(page.slug)}${branch ? `?branch=${encodeURIComponent(branch)}` : ""}`);
   }
   if (page.status === "missing") notFound();
+  const { category } = page.item;
   return renderStorefront({
-    slug: req.slug, locale: req.locale, branchId: branch, focus: { categoryId: page.item.category.id },
+    slug: req.slug, locale: req.locale, branchId: branch, origin: req.origin, focus: { categoryId: category.id },
+    structuredData: [breadcrumbJsonLd([
+      { name: req.tenant.name, url: `${req.origin}/` },
+      { name: (req.locale === "ar" ? category.nameAr : category.nameEn) || category.nameEn, url: `${req.origin}${categoryPath(category.slug)}` },
+    ])],
   });
 }
