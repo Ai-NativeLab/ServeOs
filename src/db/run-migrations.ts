@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import type { Pool } from "pg";
 import { getMigrationStatus, readJournal, type MigrationStatus } from "./migration-status";
-import { partitionEnumAdditions, splitStatements } from "./migration-sql";
+import { concurrentIndexName, migrationMode, NO_TRANSACTION_MARKER, partitionEnumAdditions, splitStatements } from "./migration-sql";
+import type { MigrationEntry } from "./migration-status";
 
 /**
  * Applies pending migrations, one file at a time.
@@ -14,11 +15,14 @@ import { partitionEnumAdditions, splitStatements } from "./migration-sql";
  * `db:migrate` against an empty database could not get past it: every
  * environment had to be walked through by hand with `db:repair`.
  *
- * Two differences from drizzle, both required:
+ * Three differences from drizzle, all required:
  *
  *  - Each migration commits on its own, so later files see earlier ones.
  *  - `ALTER TYPE … ADD VALUE` runs first and outside the transaction, skipping
  *    values that already exist so a re-run is a no-op.
+ *  - A file marked `-- migrate:no-transaction` runs statement by statement
+ *    with no transaction at all, for `CREATE INDEX CONCURRENTLY` on a
+ *    populated table (see NO_TRANSACTION_MARKER).
  *
  * Everything else is deliberately identical. The ledger table, its schema and
  * the (hash, created_at) rows written to it match drizzle's format exactly, and
@@ -44,40 +48,80 @@ export async function applyMigrations(pool: Pool, migrationsFolder = "drizzle"):
     (entry) => watermark === null || entry.when > watermark,
   );
 
-  for (const entry of pending) {
-    const statements = splitStatements(readFileSync(`${migrationsFolder}/${entry.tag}.sql`, "utf8"));
-    const { enumAdditions, rest } = partitionEnumAdditions(statements);
+  for (const entry of pending) await applyMigration(pool, entry, migrationsFolder);
+}
 
-    // Committed individually, ahead of anything that might reference them.
-    // An enum value cannot be removed again, so this half is not rolled back if
-    // the rest of the migration fails — re-running skips what is already there.
-    for (const addition of enumAdditions) {
-      const exists = await pool.query(
-        `select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid
-          where t.typname = $1 and e.enumlabel = $2`,
-        [addition.type, addition.value],
-      );
-      if (exists.rowCount) continue;
-      await pool.query(addition.statement);
-    }
+/**
+ * Applies ONE migration and records it. Shared by `applyMigrations` and
+ * `db:repair --apply`, so both run a file the same way.
+ */
+export async function applyMigration(pool: Pool, entry: MigrationEntry, migrationsFolder = "drizzle"): Promise<void> {
+  const sql = readFileSync(`${migrationsFolder}/${entry.tag}.sql`, "utf8");
+  const mode = migrationMode(sql);
+  // The marker is an instruction to this runner, not SQL worth sending.
+  const statements = splitStatements(mode === "no-transaction" ? sql.replace(NO_TRANSACTION_MARKER, "") : sql);
+  const { enumAdditions, rest } = partitionEnumAdditions(statements);
 
-    // The DDL and its ledger row commit together — a half-applied migration
-    // that claims to be applied is the state `db:check` exists to catch.
+  // Committed individually, ahead of anything that might reference them.
+  // An enum value cannot be removed again, so this half is not rolled back if
+  // the rest of the migration fails — re-running skips what is already there.
+  for (const addition of enumAdditions) {
+    const exists = await pool.query(
+      `select 1 from pg_enum e join pg_type t on t.oid = e.enumtypid
+        where t.typname = $1 and e.enumlabel = $2`,
+      [addition.type, addition.value],
+    );
+    if (exists.rowCount) continue;
+    await pool.query(addition.statement);
+  }
+
+  if (mode === "no-transaction") {
+    // One session for the whole file, each statement its own transaction —
+    // see NO_TRANSACTION_MARKER for why, and for what that demands of the file.
     const client = await pool.connect();
     try {
-      await client.query("BEGIN");
-      for (const statement of rest) await client.query(statement);
+      for (const statement of rest) {
+        const index = concurrentIndexName(statement);
+        if (index) {
+          // A concurrent build that failed leaves an INVALID index behind, and
+          // `IF NOT EXISTS` would then skip it forever. Drop it and rebuild.
+          const invalid = await client.query(
+            `select 1 from pg_index i join pg_class c on c.oid = i.indexrelid
+              where c.relname = $1 and not i.indisvalid`,
+            [index],
+          );
+          if (invalid.rowCount) await client.query(`DROP INDEX CONCURRENTLY IF EXISTS "${index}"`);
+        }
+        await client.query(statement);
+      }
       await client.query(
         `insert into drizzle.__drizzle_migrations (hash, created_at) values ($1, $2)`,
         [entry.hash, entry.when],
       );
-      await client.query("COMMIT");
     } catch (cause) {
-      await client.query("ROLLBACK");
-      throw new Error(`migration ${entry.tag} failed and was rolled back`, { cause });
+      throw new Error(`migration ${entry.tag} failed part-way (no-transaction migration — re-running resumes it)`, { cause });
     } finally {
       client.release();
     }
+    return;
+  }
+
+  // The DDL and its ledger row commit together — a half-applied migration
+  // that claims to be applied is the state `db:check` exists to catch.
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    for (const statement of rest) await client.query(statement);
+    await client.query(
+      `insert into drizzle.__drizzle_migrations (hash, created_at) values ($1, $2)`,
+      [entry.hash, entry.when],
+    );
+    await client.query("COMMIT");
+  } catch (cause) {
+    await client.query("ROLLBACK");
+    throw new Error(`migration ${entry.tag} failed and was rolled back`, { cause });
+  } finally {
+    client.release();
   }
 }
 

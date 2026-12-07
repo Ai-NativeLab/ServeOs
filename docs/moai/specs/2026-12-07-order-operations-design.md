@@ -63,14 +63,15 @@ orders (a small shop self-organises; claiming and handing over are the same
 action). *Would change it:* a merchant asking that staff may only claim for
 themselves — that is an `orders:assign` permission and a one-line check.
 
-## 4. Data model (migration 0056)
+## 4. Data model (migrations 0056 and 0057)
 
 ```
 orders
   + assigned_user_id  uuid null  → users(id) ON DELETE SET NULL
   + assigned_at       timestamptz null
-  + is_open           boolean GENERATED ALWAYS AS
-                      (status IN ('pending','confirmed','preparing','ready','out_for_delivery')) STORED
+  + is_open           boolean not null default true
+                      -- kept in step with status by trigger orders_set_is_open:
+                      -- status NOT IN ('completed','rejected','cancelled')
 
 order_notes            (RLS, tenant-isolated)
   id, tenant_id → tenants, order_id → orders ON DELETE CASCADE,
@@ -104,6 +105,39 @@ order_edit_events      (RLS, tenant-isolated)
   before/after of an edit, including the address, lives in the tenant-scoped
   `order_edit_events` row.
 
+### Migration and locks (#227 review)
+
+Production migrates during the Vercel build while the previous deployment is
+still serving, so nothing here may hold a write-blocking lock on `orders` for
+longer than a catalog change.
+
+- **0056 (one transaction)** adds the columns, the two tables, the trigger and
+  the policies. `is_open` is an ordinary column with a constant default, which
+  Postgres stores in the catalog — **no table rewrite** (verified: the table's
+  filenode is unchanged after the migration on a 12,000-order database). A
+  STORED generated column, the first version of this migration, rewrites the
+  whole table under ACCESS EXCLUSIVE. The assignee foreign key is added
+  `NOT VALID`, so it does not scan the table either.
+- **0057 (`-- migrate:no-transaction`)** validates that foreign key (SHARE
+  UPDATE EXCLUSIVE: reads and writes continue), builds the three `orders`
+  indexes with `CREATE INDEX CONCURRENTLY`, and backfills `is_open = false` on
+  closed orders 5,000 rows per committed batch, per tenant (FORCE RLS: the
+  migrating role sees no rows without `app.tenant_id`). The migration runner
+  gained this mode for it (`src/db/migration-sql.ts`): each statement commits
+  on its own, an INVALID index a failed concurrent build left behind is dropped
+  and rebuilt, and the ledger row is written last, so a failure part-way
+  resumes on the next run.
+- **What still locks:** 0056's `ALTER TABLE orders ADD COLUMN` takes ACCESS
+  EXCLUSIVE for a catalog-only change — milliseconds, but it queues behind any
+  long-running transaction on `orders` and blocks the writes queued behind it
+  while it waits. Do not deploy while a long report or export is running.
+- **Why not a partial index on `status`:** it could never be used (enum
+  equality and the enum-to-text cast are not leakproof — below). Hence the
+  boolean column. Its invariant is one-sided: an open order is never `false`;
+  a closed order may read `true` until the backfill reaches it, which costs
+  index size, never a wrong answer, because every query pairs `is_open` with
+  its status condition.
+
 ### Indexes and why
 
 **The constraint that shapes all of this: under RLS, only a leakproof operator
@@ -120,7 +154,7 @@ plan walks every order the tenant has.
 | Index | Serves |
 |---|---|
 | `orders_tenant_placed (tenant_id, placed_at, id)` | The list order (`placed_at DESC, id DESC`, read as a backward scan) and its keyset cursor; date-range filters; the bounded newest-first walk every text search and low-cardinality filter rides on. |
-| `orders_tenant_open_placed (tenant_id, placed_at, id) WHERE is_open` | The live queue — the pending / preparing / ready tabs and the sidebar's pending count. `is_open` is a generated boolean column; a bare boolean *is* leakproof, so this partial index is reachable where a status index is not. It holds only orders still in play: tens of rows, however long the history grows. |
+| `orders_tenant_open_placed (tenant_id, placed_at, id) WHERE is_open` | The live queue — the pending / preparing / ready tabs and the sidebar's pending count. `is_open` is a trigger-maintained boolean column; a bare boolean *is* leakproof, so this partial index is reachable where a status index is not. It holds only orders still in play: tens of rows, however long the history grows. |
 | `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at, id) WHERE assigned_user_id IS NOT NULL` | "My orders". Partial: almost every historical row is unassigned. |
 | `order_notes_order (order_id, created_at)` | Notes on a detail page; per-order note counts for one list page. |
 | `order_edit_events_order (order_id, created_at)` | Edit history on a detail page. |
@@ -142,7 +176,7 @@ walk, which stops at the page size.
 walk, with no trigram index — and a trigram index would not help.** `ILIKE` is
 not leakproof, so a `pg_trgm` GIN index on `customer_name` would be ignored
 under RLS exactly as the status index was (and would need `CREATE EXTENSION`
-inside a deploy-blocking migration). The search is instead bounded three ways:
+inside a migration). The search is instead bounded three ways:
 tenant, every other filter, and a newest-first walk that stops at the page
 size. Measured in section 10: a common term returns in under a millisecond; a
 term matching nothing reads the whole tenant slice, 100–180 ms at 300,000

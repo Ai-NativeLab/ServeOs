@@ -760,7 +760,7 @@ RLS: enabled + forced (policy `orders_isolation`)
 | `status_token` | text | yes |  |  |
 | `scheduled_for` | timestamp with time zone |  |  |  |
 | `cancel_reason` | text |  |  |  |
-| `is_open` | boolean | yes | generated | `GENERATED ALWAYS AS (status IN ('pending','confirmed','preparing','ready','out_for_delivery')) STORED`. For indexing only — see `orders_tenant_open_placed` |
+| `is_open` | boolean | yes | `true` | Set by trigger `orders_set_is_open`: `status NOT IN ('completed','rejected','cancelled')`. For indexing only — see `orders_tenant_open_placed` |
 | `assigned_user_id` | uuid |  |  | FK → `users.id` (set null). The staff member the order is assigned to |
 | `assigned_at` | timestamp with time zone |  |  |  |
 | `placed_at` | timestamp with time zone | yes | `now()` |  |
@@ -768,7 +768,7 @@ RLS: enabled + forced (policy `orders_isolation`)
 
 Unique: `(status_token)`
 
-Indexes (G7): `orders_tenant_placed (tenant_id, placed_at, id)`; `orders_tenant_open_placed (tenant_id, placed_at, id) WHERE is_open`; `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at, id) WHERE assigned_user_id IS NOT NULL`. Hand-appended in migration 0037 and not declared in the Drizzle schema: `orders_tenant_branch_placed`, `orders_order_number`, `orders_customer_phone`.
+Indexes (G7, built `CONCURRENTLY` in migration 0057): `orders_tenant_placed (tenant_id, placed_at, id)`; `orders_tenant_open_placed (tenant_id, placed_at, id) WHERE is_open`; `orders_tenant_assignee_placed (tenant_id, assigned_user_id, placed_at, id) WHERE assigned_user_id IS NOT NULL`. Hand-appended in migration 0037 and not declared in the Drizzle schema: `orders_tenant_branch_placed`, `orders_order_number`, `orders_customer_phone`.
 
 ### `src/server/payments/offline/methods.schema.ts`
 

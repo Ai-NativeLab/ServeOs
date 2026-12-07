@@ -47,7 +47,7 @@ while iterating; the full suite once at the end.
 - [x] Spec and plan committed.
 
 ### Task 1 — Search, filters, pagination
-- [x] Migration 0056 (all schema for the package: columns, two tables, indexes,
+- [x] Migrations 0056 + 0057 (0057 builds the `orders` indexes CONCURRENTLY — #227 review; all schema for the package: columns, two tables, indexes,
       RLS blocks hand-appended per `drizzle/0019_*.sql`); `db:migrate:test`,
       `db:check:test`.
 - [x] RLS isolation tests for `order_notes` and `order_edit_events`.

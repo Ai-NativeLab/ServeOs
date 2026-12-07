@@ -120,7 +120,7 @@ function conditions(filters: OrderSearchFilters, timezone: string): SQL[] {
 
 export const UNASSIGNED = "unassigned";
 
-/** Mirrors the generated column `orders.is_open` (schema.ts). */
+/** The statuses for which `orders.is_open` is true (trigger `orders_set_is_open`, schema.ts). */
 const OPEN_STATUSES: ReadonlySet<OrderStatus> = new Set(["pending", "confirmed", "preparing", "ready", "out_for_delivery"]);
 
 /**

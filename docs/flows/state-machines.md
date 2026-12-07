@@ -68,7 +68,7 @@ Further locks on the first column, each with its own refusal reason:
 
 An edit does not move the order's status. It recomputes totals through `src/lib/order-totals.ts` only when the first column changed, reverses and re-deducts stock per changed line through the inventory module, and writes one `order_edit_events` row (full before/after) plus an `order.edited` audit event.
 
-`orders.is_open` is a generated column, true for `pending`, `confirmed`, `preparing`, `ready`, `out_for_delivery`. It exists for indexing (a status condition cannot use an index under RLS); it is not a second status and is never written.
+`orders.is_open` is set by the trigger `orders_set_is_open` on every insert and update: false for `completed`, `rejected`, `cancelled`, true otherwise. It exists for indexing (a status condition cannot use an index under RLS); it is not a second status and application code never writes it.
 
 ## 2. Payment status (`payment_status`)
 

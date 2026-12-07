@@ -165,7 +165,7 @@ describe("searchOrders row extras", () => {
   });
 });
 
-describe("orders.is_open (generated)", () => {
+describe("orders.is_open (trigger-maintained)", () => {
   it("is true exactly for the statuses still in play, and follows a status change", async () => {
     const { withTenant } = await import("@/db/with-tenant");
     const { orders } = await import("./schema");
@@ -181,5 +181,16 @@ describe("orders.is_open (generated)", () => {
     await withTenant(f.tenantId, (tx) => tx.update(orders).set({ status: "completed" }).where(eq(orders.id, ids[0])));
     const [after] = await withTenant(f.tenantId, (tx) => tx.select({ isOpen: orders.isOpen }).from(orders).where(eq(orders.id, ids[0])));
     expect(after.isOpen).toBe(false);
+  });
+
+  it("cannot be written false on an open order — the trigger owns it", async () => {
+    const { withTenant } = await import("@/db/with-tenant");
+    const { orders } = await import("./schema");
+    const { eq } = await import("drizzle-orm");
+    const f = await seedOrderingTenant("so-open-w");
+    const [id] = await insertOrders(f, [{ status: "pending", isOpen: false }]);
+    await withTenant(f.tenantId, (tx) => tx.update(orders).set({ isOpen: false }).where(eq(orders.id, id)));
+    const [row] = await withTenant(f.tenantId, (tx) => tx.select({ isOpen: orders.isOpen }).from(orders).where(eq(orders.id, id)));
+    expect(row.isOpen).toBe(true);
   });
 });
