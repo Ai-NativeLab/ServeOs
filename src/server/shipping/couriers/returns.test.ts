@@ -12,6 +12,8 @@ import { InvalidTransitionError } from "@/server/ordering/errors";
 import { orders } from "@/server/ordering/schema";
 import { getRevenueTrend } from "@/server/analytics/service";
 import { issueRefund } from "@/server/pos/refund";
+import { refundLines } from "@/server/pos/refund-schema";
+import { products } from "@/server/catalog/schema";
 import { PosRefundError } from "@/server/pos/errors";
 import { activateFiscal } from "@/server/pos/test-helpers";
 import { ROLE_PERMISSIONS } from "@/server/rbac/permissions";
@@ -114,6 +116,35 @@ describe("courier returns (S6, D7)", () => {
     const docs = await withTenant(s.tenantId, (tx) => tx.select().from(etaSubmissions).where(eq(etaSubmissions.refundId, refund.refundId)));
     expect(docs).toEqual([expect.objectContaining({ docType: "return_receipt", status: "pending" })]);
     expect(refundOwedFor(order)).toBeNull();
+  });
+
+  it("a PAID order the courier returned gets no new e-receipt from the reconciliation sweep (review item 3)", async () => {
+    const s = await shippedOrder("ret-fiscal-paid", { paymentStatus: "paid" });
+    await activateFiscal(s.tenantId);
+    await withTenant(s.tenantId, (tx) => tx.update(orders).set({ placedAt: afterActivation(s.tenantId) }).where(eq(orders.id, s.orderId)));
+    await refuseAndReturn(s.tenantId, s.tracking);
+    await reconcileMissingReceipts({ tenantId: s.tenantId }, { olderThanMs: -60_000 });
+    expect(await withTenant(s.tenantId, (tx) => tx.select().from(etaSubmissions))).toEqual([]);
+  });
+
+  it("refunding a returned order never restocks again, whatever the request says (review item 4)", async () => {
+    const s = await shippedOrder("ret-no-double-restock", { paymentStatus: "paid", quantity: 1, stock: 4 });
+    await withTenant(s.tenantId, (tx) => tx.update(products).set({ trackStock: true }).where(eq(products.id, s.shirt.id)));
+    await refuseAndReturn(s.tenantId, s.tracking);
+    expect(await onHand(s.tenantId, s.stock!.itemId, s.stock!.locationId)).toBe(4);
+    // The product's stock count as the return left it (the ledger projects onto it).
+    const [afterReturn] = await withTenant(s.tenantId, (tx) => tx.select().from(products).where(eq(products.id, s.shirt.id)));
+    const order = await getOrder(s.tenantId, s.orderId);
+    await issueRefund(
+      { tenantId: s.tenantId, branchId: s.branch.id, actorUserId: s.ownerId, permissions: ROLE_PERMISSIONS.owner },
+      { orderId: s.orderId, kind: "full", lines: [{ orderItemId: order.items[0].id, quantity: 1, amount: Number(order.total), restock: true }],
+        payments: [{ method: "other", amount: Number(order.total), reference: "InstaPay" }], reasonCode: "other", clientRefundId: "ret-restock" },
+    );
+    expect(await onHand(s.tenantId, s.stock!.itemId, s.stock!.locationId)).toBe(4);
+    const [p] = await withTenant(s.tenantId, (tx) => tx.select().from(products).where(eq(products.id, s.shirt.id)));
+    expect(p.stockQuantity).toBe(afterReturn.stockQuantity);
+    const lines = await withTenant(s.tenantId, (tx) => tx.select().from(refundLines));
+    expect(lines.map((l) => l.restock)).toEqual([false]);
   });
 
   it("the returned-order ceiling applies only to returned orders: a paid online order still has nothing refundable", async () => {

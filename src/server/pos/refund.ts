@@ -176,6 +176,12 @@ export async function issueRefund(
     if (!order) throw new PosRefundError("Unknown order");
     if (order.status === "cancelled" || order.status === "rejected")
       throw new PosRefundError("A voided order has no settled money to refund");
+    // S6 review item 4: the courier return already put this order's stock back
+    // (`reverseOrderDeductions` on reaching `returned`). A refund line asking to
+    // restock it again would count the same goods twice, so for a returned
+    // order no line restocks, whatever the request (or the UI) says — and the
+    // refund line records `restock = false`, which is what happened.
+    const lineRestock = (l: RefundLineInput) => order.status !== "returned" && l.restock;
     if (
       order.paymentStatus === "unpaid" ||
       order.paymentStatus === "pending_verification"
@@ -348,7 +354,7 @@ export async function issueRefund(
           quantity: l.quantity,
           amount: money(l.amount),
           vatAmount: lineVats[i],
-          restock: l.restock,
+          restock: lineRestock(l),
         })),
       );
     }
@@ -368,7 +374,7 @@ export async function issueRefund(
     //    NOTE for merge coordination: feat/inventory-core-and-recipes reworks
     //    stock math — this restock path must be realigned to the new inventory
     //    core when that branch lands, or line restocks will double-count.
-    await restockRefundedLines(tx, lines, restockCaps);
+    await restockRefundedLines(tx, lines.map((l) => ({ ...l, restock: lineRestock(l) })), restockCaps);
 
     // 8. payment_status is DERIVED from the math, never set by hand. If this
     //    refund clears net-paid, the order is fully refunded; else partially.

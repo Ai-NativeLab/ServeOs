@@ -80,6 +80,14 @@ describe("the dashboard's customer directory", () => {
     expect(entries[0]).toMatchObject({ orderCount: 3, orderValue: "100.00" });
   });
 
+  it("leaves an order the courier returned out of the value, as a cancelled one (S6 review item 3)", async () => {
+    const shop = await seedShop("dir-returned");
+    await order(shop, { name: "Mona", phone: "01012345678", total: "100" });
+    await order(shop, { name: "Mona", phone: "01012345678", total: "250", status: "returned" });
+    const { entries } = await listCustomerDirectory(shop.tenantId);
+    expect(entries[0]).toMatchObject({ orderCount: 2, orderValue: "100.00" });
+  });
+
   it("does not turn anonymous till sales into a customer", async () => {
     const shop = await seedShop("dir-5");
     await order(shop, { name: "Walk-in", phone: "000000000", channel: "pos" });

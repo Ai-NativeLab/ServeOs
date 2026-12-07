@@ -29,8 +29,8 @@ import { customers, type Customer } from "./schema";
  * covers account addresses only.
  */
 
-/** Orders that count toward what a customer has spent. */
-const COUNTS_AS_SPEND = sql`${orders.status} NOT IN ('cancelled', 'rejected')`;
+/** Orders that count toward what a customer has spent: not cancelled, rejected or returned by a courier (S6). */
+const COUNTS_AS_SPEND = sql`${orders.status} NOT IN ('cancelled', 'rejected', 'returned')`;
 
 export const DIRECTORY_PAGE_SIZE = 25;
 /** Orders per page on a customer's detail view; the totals cover every order. */
@@ -64,7 +64,7 @@ export type DirectoryEntry = {
   email: string | null;
   status: Customer["status"] | null;
   orderCount: number;
-  /** Total of their orders that were not cancelled or rejected. Refunds are not deducted. */
+  /** Total of their orders that were not cancelled, rejected or returned. Refunds are not deducted. */
   orderValue: string;
   lastOrderAt: Date | null;
   /** Account creation for a registered customer; first order for a guest. */
