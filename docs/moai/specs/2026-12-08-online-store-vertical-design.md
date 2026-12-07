@@ -133,8 +133,18 @@ offered beside pickup and delivery. Restaurants and timber never see it.
   taking orders overnight while pickup and delivery keep today's hours rule;
 - fee = `computeShippingFee` in `src/lib/order-totals.ts`: the zone fee, or 0 when the
   merchandise subtotal after discounts reaches the free-shipping threshold. It flows
-  into `computeOrderTotals` in the existing `deliveryFee` slot, so totals, VAT,
-  receipts, fiscal documents and reports treat it exactly like a delivery fee;
+  into `computeOrderTotals` in the existing `deliveryFee` slot, so totals, receipts,
+  fiscal documents and reports treat it exactly like a delivery fee. Like every
+  delivery fee in ServeOS today it is added **after** VAT and bears no VAT: the ETA
+  receipt carries it as the delivery fee line with no `taxableItems`. Changing that
+  is a tax decision for the owner (see *Owner decisions* below), not this package's;
+- e-invoicing: a shipped order's fee uses the tenant's existing `feeLines.delivery`
+  configuration — there is no separate shipping fee line. The fiscal design is
+  fail-closed (a non-zero fee with no configuration is `FeeLineConfigMissingError`,
+  never a dropped charge, and the tenant configures it), so with ETA active the
+  online-store setup checklist adds *Configure the delivery fee for e-invoicing*
+  (linking to the Fiscal screen, done once `feeLines.delivery` is set) before
+  *Start accepting orders*;
 - the order snapshots: `shipping_zone_id`, `shipping_zone_name_snapshot`,
   `shipping_address` (jsonb), `shipping_eta_min_days`, `shipping_eta_max_days`; and,
   so every existing screen shows the destination without change,
@@ -180,6 +190,16 @@ the site claims a feature only once it is in production).
 
 The demo band and screenshot matrix stay on the four trades that have demo tenants
 (`DEMO_TRADES`); there is no online-store demo tenant in S1.
+
+## Owner decisions (open)
+
+- **VAT on delivery and shipping fees.** Every delivery fee in ServeOS — and so every
+  shipping fee — is added after VAT, bears no VAT, and is sent to ETA as a fee line
+  with no `taxableItems`. Whether Egyptian VAT should apply to these fees is a tax
+  question for the owner (with the accountant). Making them taxable would move the fee
+  into `computeOrderTotals`' taxable base and give the fee line a T1 tax in
+  `src/server/fiscal/build-document.ts`; it applies to delivery and shipping together
+  and is not part of S1.
 
 ## Out of scope (separate packages)
 

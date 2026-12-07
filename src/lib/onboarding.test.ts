@@ -39,3 +39,29 @@ describe("onboardingSteps without premises (online store, S1)", () => {
     expect(steps.map((s) => s.key)).toEqual(["branch", "menu", "hours", "live"]);
   });
 });
+
+describe("onboardingSteps — e-invoicing the shipping fee (S1)", () => {
+  const base = { branchCount: 1, publishedProductCount: 1, hasOpeningHours: false, acceptingOrders: true, premises: false, shippingZoneCount: 1 };
+
+  it("asks an online store with ETA active to configure the delivery fee line, before going live", () => {
+    const steps = onboardingSteps({ ...base, etaActive: true, deliveryFeeLineConfigured: false });
+    expect(steps.map((s) => s.key)).toEqual(["menu", "shipping", "einvoice-fee", "live"]);
+    const step = steps.find((s) => s.key === "einvoice-fee");
+    expect(step).toMatchObject({ label: "Configure the delivery fee for e-invoicing", href: "/dashboard/fiscal", done: false });
+  });
+
+  it("marks it done once the delivery fee line is configured", () => {
+    const steps = onboardingSteps({ ...base, etaActive: true, deliveryFeeLineConfigured: true });
+    expect(steps.find((s) => s.key === "einvoice-fee")?.done).toBe(true);
+  });
+
+  it("does not ask when ETA is not active", () => {
+    expect(onboardingSteps({ ...base, etaActive: false }).map((s) => s.key)).toEqual(["menu", "shipping", "live"]);
+  });
+
+  it("leaves the premises checklist unchanged", () => {
+    const steps = onboardingSteps({ ...base, premises: true, etaActive: true, deliveryFeeLineConfigured: false });
+    expect(steps.map((s) => s.key)).toEqual(["branch", "menu", "hours", "live"]);
+  });
+});
+
