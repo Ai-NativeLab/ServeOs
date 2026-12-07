@@ -2,7 +2,7 @@ import { and, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from "drizzl
 import { withTenant } from "@/db/with-tenant";
 import { users } from "@/server/auth/schema";
 import { branches } from "@/server/branches/schema";
-import { normalizePhone } from "@/lib/phone";
+import { normalizePhone, phoneSearchCore } from "@/lib/phone";
 import {
   orders, orderStatusEnum, orderChannelEnum, paymentStatusEnum, paymentMethodEnum, fulfillmentTypeEnum,
   type Order, type OrderStatus, type FulfillmentType,
@@ -83,7 +83,9 @@ function textCondition(raw: string): SQL | undefined {
   const digits = normalizePhone(numeric).replace(/^\+/, "");
   const looksNumeric = digits.length > 0 && /^[\d\s+\-().٠-٩۰-۹‎‏‪-‮⁦-⁩]+$/.test(numeric);
   if (looksNumeric) {
-    const byPhone = sql`${orders.customerPhone} LIKE ${`%${digits}%`}`;
+    // Matched on the number's core, so `+2010…` finds a stored `010…` and
+    // the reverse (see `phoneSearchCore`).
+    const byPhone = sql`${orders.customerPhone} LIKE ${`%${phoneSearchCore(normalizePhone(numeric))}%`}`;
     // `#12` can only be an order number. integer is 32-bit: a longer digit
     // string cannot be one, and passing it would be a cast error, not a miss.
     const asNumber = digits.length <= 9 ? Number(digits) : null;

@@ -57,6 +57,14 @@ describe("csvCell", () => {
     // An ordinary value containing those characters later on is untouched.
     expect(csvCell("Mona = best")).toBe("Mona = best");
   });
+
+  it("defuses the full-width forms too, which some spreadsheets read as = + - @", () => {
+    expect(csvCell("\uFF1DHYPERLINK(1)")).toBe("'\uFF1DHYPERLINK(1)"); // ＝
+    expect(csvCell("\uFF0B1+1")).toBe("'\uFF0B1+1"); // ＋
+    expect(csvCell("\uFF0D1+1")).toBe("'\uFF0D1+1"); // －
+    expect(csvCell("\uFF20SUM(A1)")).toBe("'\uFF20SUM(A1)"); // ＠
+    expect(csvCell(" \uFF1D1+1")).toBe("' \uFF1D1+1");
+  });
 });
 
 describe("exportOrdersCsv", () => {

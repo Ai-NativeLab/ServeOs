@@ -27,7 +27,9 @@ const EOL = "\r\n";
  * Excel. Such a cell is prefixed with an apostrophe, which every spreadsheet
  * reads as "this is text" (the OWASP mitigation). Tab and carriage return are
  * guarded too, as are the trigger characters behind leading whitespace, which
- * Excel skips. The cost is that a phone stored as `+20…` exports as `'+20…`:
+ * Excel skips, and so are the full-width forms ＝ ＋ － ＠ (U+FF1D, FF0B, FF0D,
+ * FF20), which some spreadsheets fold to their ASCII meaning (#227 review).
+ * The cost is that a phone stored as `+20…` exports as `'+20…`:
  * safety over prettiness, deliberately.
  *
  * Numbers are formatted by us and pass through unguarded.
@@ -35,7 +37,7 @@ const EOL = "\r\n";
 export function csvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "number") return String(value);
-  const guarded = /^[\t\r]|^\s*[=+\-@]/.test(value) ? `'${value}` : value;
+  const guarded = /^[\t\r]|^\s*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]/.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded;
 }
 

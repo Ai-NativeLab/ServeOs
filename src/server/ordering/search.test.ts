@@ -61,6 +61,21 @@ describe("searchOrders", () => {
     expect(await allNumbers(f.tenantId, { q: "#3" })).toEqual([3]);
   });
 
+  it("matches a phone typed in international form against one stored in local form, and the reverse", async () => {
+    const f = await seedOrderingTenant("so-intl");
+    await insertOrders(f, [
+      { customerName: "EG local", customerPhone: "01012345678" },
+      { customerName: "SA intl", customerPhone: "+966512345678" },
+      { customerName: "SA local", customerPhone: "0598765432" },
+      { customerName: "EG intl", customerPhone: "+201187654321" },
+    ]);
+    expect(await allNumbers(f.tenantId, { q: "+201012345678" })).toEqual([1]);
+    expect(await allNumbers(f.tenantId, { q: "00201012345678" })).toEqual([1]);
+    expect(await allNumbers(f.tenantId, { q: "0512345678" })).toEqual([2]);
+    expect(await allNumbers(f.tenantId, { q: "+966 59 876 5432" })).toEqual([3]);
+    expect(await allNumbers(f.tenantId, { q: "01187654321" })).toEqual([4]);
+  });
+
   it("treats LIKE wildcards in the search term as literal characters", async () => {
     const f = await seedOrderingTenant("so-like");
     await insertOrders(f, [{ customerName: "100% Juice Bar" }, { customerName: "Plain Name" }, { customerName: "under_score" }]);

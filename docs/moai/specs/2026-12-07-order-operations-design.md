@@ -192,8 +192,10 @@ change of its own.
 `src/server/ordering/search.ts`.
 
 - **Free text `q`:** digits (any script, with the separators a pasted phone
-  carries) → order number equals **or** phone contains the digits; `#123` is
-  an order number only. Anything else → customer name contains
+  carries) → order number equals **or** phone contains the number's core —
+  the subscriber digits without `+20`/`0020`/`+966`/`00966` or the trunk `0`
+  (`phoneSearchCore`), so `+2010…` finds a stored `010…` and the reverse
+  (#227 review); `#123` is an order number only. Anything else → customer name contains
   (case-insensitive), with `%`, `_` and `\` escaped.
 - **The status select is single-valued; the quick tabs are named status sets**
   (`preparing` = confirmed + preparing, `ready` = ready + out for delivery).
@@ -402,8 +404,9 @@ byte-order mark, CRLF rows, streamed in keyset batches of 500. **Row cap
 bounded at cap + 1), so a truncated export says so three ways: the file name
 (`orders-<date>-first-10000-rows.csv`), an `X-Export-Truncated: true` header,
 and a final notice row in English and Arabic; the list page states the cap next
-to the button. Every text cell beginning with `=`, `+`, `-`, `@`, tab or
-carriage return — including behind leading whitespace — is prefixed with an
+to the button. Every text cell beginning with `=`, `+`, `-`, `@` (or their
+full-width forms `＝ ＋ － ＠`), tab or carriage return — including behind
+leading whitespace — is prefixed with an
 apostrophe (so a phone exported as `+20…` reads `'+20…`: safety over
 prettiness). One `data.exported` audit event per export, written before the
 first byte, with the filters, the row cap and the exported field names; the
