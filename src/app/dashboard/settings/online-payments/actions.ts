@@ -4,7 +4,9 @@ import { revalidatePath } from "next/cache";
 import { requirePaymentGatewayPermission } from "../../payment-gateway-permission";
 import { domainErrorValue } from "../../action-errors";
 import { headersFingerprint } from "@/server/audit/fingerprint";
-import { connectGateway, testGatewayConnection, disconnectGateway, setPaymentWindow } from "@/server/payments/gateway/config";
+import { redirect } from "next/navigation";
+import { buildTenantUrl } from "@/lib/urls";
+import { connectGateway, testGatewayConnection, disconnectGateway, setPaymentWindow, startPaymentPreview } from "@/server/payments/gateway/config";
 
 const PATH = "/dashboard/settings/online-payments";
 
@@ -71,4 +73,21 @@ export async function setPaymentWindowAction(formData: FormData) {
   } catch (e) {
     return domainErrorValue(e);
   }
+}
+
+/**
+ * #49 review: test mode is never offered to shoppers. The owner previews it
+ * through a 30-minute token the storefront turns into a cookie on the store's
+ * own host (`/api/payments/preview`).
+ */
+export async function startPaymentPreviewAction() {
+  let target: string;
+  try {
+    const { tenantId, tenant, user } = await requirePaymentGatewayPermission();
+    const token = await startPaymentPreview({ tenantId, userId: user.id, fingerprint: headersFingerprint(await headers()) });
+    target = buildTenantUrl(tenant.slug, `/api/payments/preview?token=${encodeURIComponent(token)}`);
+  } catch (e) {
+    return domainErrorValue(e);
+  }
+  redirect(target);
 }

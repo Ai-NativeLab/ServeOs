@@ -2,7 +2,7 @@ import { requirePaymentGatewayPermission } from "../../payment-gateway-permissio
 import { getGatewaySummary, PAYMENT_WINDOW_MIN, PAYMENT_WINDOW_MAX } from "@/server/payments/gateway/config";
 import { credentialsKeyConfigured } from "@/server/payments/gateway/credentials";
 import { gatewayWebhookUrl } from "@/server/payments/gateway/urls";
-import { connectGatewayAction, testGatewayAction, disconnectGatewayAction, setPaymentWindowAction } from "./actions";
+import { connectGatewayAction, testGatewayAction, disconnectGatewayAction, setPaymentWindowAction, startPaymentPreviewAction } from "./actions";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { ToastForm } from "@/components/dashboard/ToastForm";
 import { SubmitButton } from "@/components/dashboard/SubmitButton";
@@ -47,7 +47,7 @@ export default async function OnlinePaymentsSettingsPage() {
                 {summary.mode === "live" ? (
                   <span className="font-semibold">Live</span>
                 ) : (
-                  <span className="font-semibold text-amber-700 dark:text-amber-300">Test mode — payments are not real money</span>
+                  <span className="font-semibold text-amber-700 dark:text-amber-300">Test mode — not offered to customers</span>
                 )}
               </p>
               <p className="text-xs text-muted-foreground">
@@ -70,6 +70,17 @@ export default async function OnlinePaymentsSettingsPage() {
               />
             </div>
           </div>
+          {summary.mode !== "live" && (
+            <div className="mt-4 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
+              <p>
+                In test mode, customers do not see card or wallet at checkout — a test payment would hand over real goods.
+                Preview it yourself: this opens your store with card and wallet enabled for you only, for 30 minutes.
+              </p>
+              <ToastForm action={startPaymentPreviewAction} successMessage="Opening your store" className="mt-2">
+                <SubmitButton variant="outline" size="sm">Preview checkout (test mode)</SubmitButton>
+              </ToastForm>
+            </div>
+          )}
           <ToastForm action={setPaymentWindowAction} successMessage="Payment window saved" className="mt-4 flex items-end gap-2">
             <div className="grid gap-1.5">
               <Label htmlFor="window">Time to pay (minutes)</Label>

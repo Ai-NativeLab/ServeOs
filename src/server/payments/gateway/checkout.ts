@@ -52,7 +52,11 @@ export type StartPaymentResult = { checkoutUrl: string; attemptId: string };
 
 export async function startOrderPayment(
   tenantId: string,
-  input: { orderId: string; payerEmail?: string | null; now?: Date; fingerprint?: AuditFingerprint },
+  input: {
+    orderId: string; payerEmail?: string | null; now?: Date; fingerprint?: AuditFingerprint;
+    /** The owner's verified preview of a TEST-mode gateway (`./preview`). Never set for a shopper. */
+    preview?: boolean;
+  },
 ): Promise<StartPaymentResult> {
   const now = input.now ?? new Date();
   // Outside any transaction: both read through their own connection.
@@ -80,6 +84,15 @@ export async function startOrderPayment(
     const [{ n }] = await tx.select({ n: count() }).from(paymentAttempts).where(eq(paymentAttempts.orderId, order.id));
     if (Number(n) >= MAX_PAYMENT_ATTEMPTS) throw new PaymentNotStartableError("too_many_attempts");
 
+    // #49 review: a TEST-mode gateway takes test money, so it is only for the
+    // owner's preview — this request carries one, or the order was placed as
+    // one (its earlier attempts were test-mode, which no shopper can create).
+    if (conn.config.mode !== "live" && !input.preview) {
+      const [testAttempt] = await tx.select({ id: paymentAttempts.id }).from(paymentAttempts)
+        .where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.mode, "test"))).limit(1);
+      if (!testAttempt) throw new PaymentNotStartableError("test_mode");
+    }
+
     let payerEmail = input.payerEmail?.trim() || null;
     if (!payerEmail) {
       const [last] = await tx.select({ payerEmail: paymentAttempts.payerEmail }).from(paymentAttempts)
@@ -90,7 +103,7 @@ export async function startOrderPayment(
 
     const amountMinor = toMinorUnits(order.total);
     const [attempt] = await tx.insert(paymentAttempts).values({
-      tenantId, orderId: order.id, provider, method: order.paymentMethod,
+      tenantId, orderId: order.id, provider, method: order.paymentMethod, mode: conn.config.mode === "live" ? "live" : "test",
       amount: order.total, amountMinor, currency: tenant.currency, payerEmail,
       expiresAt: new Date(now.getTime() + windowMs),
     }).returning();

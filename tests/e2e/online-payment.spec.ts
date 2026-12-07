@@ -37,7 +37,8 @@ test.beforeAll(async () => {
   ownerId = owner.id;
   if (await getGatewaySummary(tenantId)) await disconnectGateway({ tenantId, userId: ownerId });
   await connectGateway({ tenantId, userId: ownerId }, {
-    provider: "fake", mode: "test", secretKey: "fake-secret", publicKey: "pk_fake", apiKey: "fake-api", hmacSecret: "fake-hmac-secret",
+    // Live: a test-mode store offers shoppers no online payment (#49 review). The fake provider never exists in production.
+    provider: "fake", mode: "live", secretKey: "fake-secret", publicKey: "pk_fake", apiKey: "fake-api", hmacSecret: "fake-hmac-secret",
     cardIntegrationId: "1", walletIntegrationId: "2",
   });
 });

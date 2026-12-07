@@ -60,7 +60,8 @@ export async function POST(req: NextRequest) {
   if (!conn || !(conn.gateway instanceof FakeGateway)) return notFound();
 
   const outcome = String((await req.formData()).get("outcome") ?? "");
-  const callback = conn.gateway.callback({ gatewayOrderId, amountMinor, currency: q.get("currency") ?? "EGP", success: outcome === "pay" });
+  // A fake connection in live mode pays like a live one (the fake never exists in production).
+  const callback = conn.gateway.callback({ gatewayOrderId, amountMinor, currency: q.get("currency") ?? "EGP", success: outcome === "pay", isLive: conn.config.mode === "live" });
   await ingestGatewayWebhook("fake", callback);
   return NextResponse.redirect(back, 303);
 }

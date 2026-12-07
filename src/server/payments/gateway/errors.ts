@@ -93,6 +93,7 @@ export class GatewayConfigInvalidError extends DomainError {
       mode: "Choose test or live mode.",
       window: "The payment window must be between 10 and 120 minutes.",
       encryption: "Online payment can't be connected yet: the platform's credential key is not configured. Contact ServeOS support.",
+      previewLive: "Preview is for test mode only. In live mode, try checkout on your store as a customer would.",
     };
     const ar: Record<string, string> = {
       secretKey: "أدخل المفتاح السري (Secret key).",
@@ -103,6 +104,7 @@ export class GatewayConfigInvalidError extends DomainError {
       mode: "اختر وضع الاختبار أو الوضع الفعلي.",
       window: "يجب أن تكون مهلة الدفع بين 10 و120 دقيقة.",
       encryption: "لا يمكن ربط الدفع الإلكتروني بعد: مفتاح تشفير بيانات الدخول غير مُعدّ على المنصة. تواصل مع دعم ServeOS.",
+      previewLive: "المعاينة لوضع الاختبار فقط. في الوضع الفعلي جرّب الدفع من متجرك كما يفعل العميل.",
     };
     return (locale === "ar" ? ar : en)[this.field] ?? (locale === "ar" ? "إعدادات غير صحيحة" : "Invalid settings");
   }
@@ -111,7 +113,7 @@ export class GatewayConfigInvalidError extends DomainError {
 /** The shopper cannot (re)start payment: already paid, expired, cancelled, or too many attempts. */
 export class PaymentNotStartableError extends DomainError {
   readonly code = "payment_not_startable";
-  constructor(readonly reason: "paid" | "expired" | "cancelled" | "too_many_attempts" | "not_gateway") {
+  constructor(readonly reason: "paid" | "expired" | "cancelled" | "too_many_attempts" | "not_gateway" | "test_mode" | "starting") {
     super(`Payment cannot be started: ${reason}`);
     this.name = "PaymentNotStartableError";
   }
@@ -122,6 +124,8 @@ export class PaymentNotStartableError extends DomainError {
       cancelled: "This order was cancelled.",
       too_many_attempts: "Too many payment attempts for this order. Please contact the store.",
       not_gateway: "This order is not paid online.",
+      test_mode: "Online payment isn't available for this store right now. Please contact the store.",
+      starting: "A payment for this order is being started in another window. Try again in a moment.",
     } as const;
     const ar = {
       paid: "تم دفع هذا الطلب بالفعل.",
@@ -129,6 +133,8 @@ export class PaymentNotStartableError extends DomainError {
       cancelled: "تم إلغاء هذا الطلب.",
       too_many_attempts: "محاولات دفع كثيرة لهذا الطلب. يرجى التواصل مع المتجر.",
       not_gateway: "هذا الطلب لا يُدفع إلكترونياً.",
+      test_mode: "الدفع الإلكتروني غير متاح لهذا المتجر الآن. يرجى التواصل مع المتجر.",
+      starting: "يجري بدء دفع لهذا الطلب في نافذة أخرى. حاول مرة أخرى بعد قليل.",
     } as const;
     return (locale === "ar" ? ar : en)[this.reason];
   }

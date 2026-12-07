@@ -58,7 +58,7 @@ describe("gateway webhook — the paid path", () => {
     expect(st.tenders[0]).toMatchObject({
       method: "card", amount: st.order.total, takenByUserId: null, gatewayProvider: "paymob", processorTxnId: "192036465", status: "captured",
     });
-    expect(st.tenders[0].processorMeta).toMatchObject({ gatewayOrderId: attempt.gatewayOrderId, last4: "2346", sourceType: "card", isLive: false, merchantCommissionRaw: 150 });
+    expect(st.tenders[0].processorMeta).toMatchObject({ gatewayOrderId: attempt.gatewayOrderId, last4: "2346", sourceType: "card", isLive: true, merchantCommissionRaw: 150 });
     expect(st.events).toHaveLength(1);
     expect(st.events[0]).toMatchObject({ signatureValid: true, outcome: "applied", orderId, kind: "payment" });
     const [att] = await withTenant(s.tenantId, (tx) => tx.select().from(paymentAttempts).where(eq(paymentAttempts.id, attempt.id)));

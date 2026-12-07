@@ -1,4 +1,4 @@
-import { headers } from "next/headers";
+import { headers, cookies } from "next/headers";
 import { currentCustomer } from "@/server/customers/require-customer";
 import { isTenantServable, getCheckoutPricing } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { getCheckoutGatewayMethods } from "@/server/payments/gateway/config";
+import { PREVIEW_COOKIE, verifyPreviewToken } from "@/server/payments/gateway/preview";
 
 export default async function CheckoutPage({
   searchParams,
@@ -44,6 +45,8 @@ export default async function CheckoutPage({
   }
 
   const caps = getCapabilities(tenant.vertical as VerticalId);
+  // #49 review: a test-mode gateway is shown only to the owner's verified preview.
+  const gatewayPreview = verifyPreviewToken((await cookies()).get(PREVIEW_COOKIE)?.value, tenant.id);
   const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, gatewayMethods] = await Promise.all([
     listBranches(tenant.id),
     getCheckoutPricing(tenant.id),
@@ -63,7 +66,7 @@ export default async function CheckoutPage({
     // (EG AND activation `active`) asks for it. A non-EG tenant pays no query.
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
     // #49: empty unless the store connected its own Paymob account.
-    getCheckoutGatewayMethods(tenant.id),
+    getCheckoutGatewayMethods(tenant.id, { preview: gatewayPreview }),
   ]);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =

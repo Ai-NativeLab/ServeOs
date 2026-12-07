@@ -150,7 +150,9 @@ async function apply(tx: Tx, tenantId: string, config: PaymentGatewayConfig, p: 
   if (p.status === "authorized") return flag(tx, tenantId, order, attempt, p, "authorized_not_captured", finish);
 
   // 4. A captured payment. Every check before money is recorded.
-  if (!p.isLive && config.mode === "live") return flag(tx, tenantId, order, attempt, p, "test_payment_on_live", finish);
+  // #49 review: a not-live (test) payment pays only an attempt created in test
+  // mode — i.e. the owner's preview — and never on a live connection.
+  if (!p.isLive && (config.mode === "live" || attempt.mode !== "test")) return flag(tx, tenantId, order, attempt, p, "test_payment_on_live", finish);
   if (p.amountMinor !== attempt.amountMinor || p.currency !== attempt.currency || attempt.amountMinor !== toMinorUnits(order.total)) {
     return flag(tx, tenantId, order, attempt, p, "amount_mismatch", finish);
   }

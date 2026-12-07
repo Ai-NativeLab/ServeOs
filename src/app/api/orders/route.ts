@@ -10,6 +10,7 @@ import { isUuid } from "@/lib/uuid";
 import { paymentMethodEnum } from "@/server/ordering/schema";
 import { startOrderPayment, isPayerEmail, PayerEmailRequiredError } from "@/server/payments/gateway/checkout";
 import { GatewayPaymentStartError } from "@/server/payments/gateway/errors";
+import { PREVIEW_COOKIE, verifyPreviewToken } from "@/server/payments/gateway/preview";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -42,7 +43,11 @@ export async function POST(req: NextRequest) {
 
   // A signed-in customer attaches to the order — resolved from the session
   // cookie against THIS tenant, never from the request body.
-  const customerToken = (await cookies()).get(CUSTOMER_COOKIE)?.value;
+  const jar = await cookies();
+  const customerToken = jar.get(CUSTOMER_COOKIE)?.value;
+  // #49 review: the owner's test-mode preview, proven by a token verified for
+  // THIS store — never by a body field.
+  const gatewayPreview = verifyPreviewToken(jar.get(PREVIEW_COOKIE)?.value, tenant.id);
   const customerSession = customerToken ? await validateCustomerSession(tenant.id, customerToken) : null;
 
   // Build the order input from an explicit allowlist — never spread the raw
@@ -93,6 +98,7 @@ export async function POST(req: NextRequest) {
     // Storefront placement — the actor stays a `customer`; capture the request
     // fingerprint (IP/UA) for the audit trail.
     audit: { fingerprint: webFingerprint(req) },
+    gatewayPreview,
   };
 
   // #49: paying online needs an email for Paymob. Checked BEFORE the order
@@ -111,7 +117,7 @@ export async function POST(req: NextRequest) {
     // payment can still fail — the shopper then lands on the order page, which
     // offers "Pay now" until the deadline. Either way the answer is 201.
     try {
-      const { checkoutUrl } = await startOrderPayment(tenant.id, { orderId: result.orderId, payerEmail, fingerprint: webFingerprint(req) });
+      const { checkoutUrl } = await startOrderPayment(tenant.id, { orderId: result.orderId, payerEmail, fingerprint: webFingerprint(req), preview: gatewayPreview });
       return NextResponse.json({ ...result, payment: { checkoutUrl } }, { status: 201 });
     } catch (pe) {
       if (pe instanceof GatewayPaymentStartError || pe instanceof DomainError) {

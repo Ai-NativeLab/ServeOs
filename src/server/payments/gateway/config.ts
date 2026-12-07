@@ -8,6 +8,7 @@ import { sealCredentials, openCredentials, credentialsKeyConfigured } from "./cr
 import { buildGateway, type GatewayConnection } from "./registry";
 import { GatewayAccountInUseError, GatewayConfigInvalidError, GatewayConnectionTestError, GatewayNotConnectedError } from "./errors";
 import type { GatewayMethod, GatewayMode, GatewayProvider, PaymentGateway } from "./types";
+import { mintPreviewToken, PREVIEW_TTL_MS } from "./preview";
 
 /**
  * Connecting, testing and disconnecting a tenant's OWN gateway account (#49,
@@ -257,16 +258,20 @@ export async function getGatewaySummary(tenantId: string): Promise<GatewaySummar
  * was — when nothing is connected, the connection is disabled, or the platform
  * cannot decrypt credentials at all.
  */
-export async function getCheckoutGatewayMethods(tenantId: string): Promise<GatewayMethod[]> {
+export async function getCheckoutGatewayMethods(tenantId: string, opts: { preview?: boolean } = {}): Promise<GatewayMethod[]> {
   const cfg = await readConfig(tenantId);
   if (!cfg || !cfg.enabled || !credentialsKeyConfigured()) return [];
+  // #49 review: a test-mode gateway is never offered to shoppers — a test
+  // payment would buy real goods. Only the owner's preview (`./preview`) sees it.
+  if (cfg.mode !== "live" && !opts.preview) return [];
   return [...(cfg.cardIntegrationId ? ["card" as const] : []), ...(cfg.walletIntegrationId ? ["wallet" as const] : [])];
 }
 
 /** What `placeOrder` needs to accept a card/wallet order: the methods on offer and how long the shopper has to pay. */
-export async function getGatewayCheckoutTerms(tenantId: string): Promise<{ methods: GatewayMethod[]; windowMinutes: number }> {
+export async function getGatewayCheckoutTerms(tenantId: string, opts: { preview?: boolean } = {}): Promise<{ methods: GatewayMethod[]; windowMinutes: number }> {
   const cfg = await readConfig(tenantId);
   if (!cfg || !cfg.enabled || !credentialsKeyConfigured()) return { methods: [], windowMinutes: 0 };
+  if (cfg.mode !== "live" && !opts.preview) return { methods: [], windowMinutes: 0 };
   return {
     methods: [...(cfg.cardIntegrationId ? ["card" as const] : []), ...(cfg.walletIntegrationId ? ["wallet" as const] : [])],
     windowMinutes: cfg.paymentWindowMinutes,
@@ -286,4 +291,27 @@ export async function resolveGatewayTenant(provider: GatewayProvider, merchantAc
     .where(and(eq(paymentGatewayAccounts.provider, provider), eq(paymentGatewayAccounts.merchantAccountId, merchantAccountId)))
     .limit(1);
   return row?.tenantId ?? null;
+}
+
+/**
+ * #49 review: mints the owner's preview token for a TEST-mode connection (see
+ * `./preview`) and audits it. Refused on a live connection — a live store is
+ * previewed like any shopper sees it.
+ */
+export async function startPaymentPreview(actor: GatewayActor): Promise<string> {
+  const cfg = await readConfig(actor.tenantId);
+  if (!cfg || !cfg.enabled) throw new GatewayNotConnectedError();
+  if (cfg.mode === "live") throw new GatewayConfigInvalidError("previewLive");
+  const token = mintPreviewToken(actor.tenantId, actor.userId);
+  await withTenant(actor.tenantId, (tx) => recordAuditEvent(
+    { tenantId: actor.tenantId, actorUserId: actor.userId, fingerprint: actor.fingerprint ?? emptyFingerprint() },
+    {
+      action: "payment_gateway.preview_started", entityType: "payment_gateway", entityId: cfg.id,
+      summary: `Owner preview of ${cfg.provider} test mode started (${PREVIEW_TTL_MS / 60_000} minutes)`,
+      metadata: { provider: cfg.provider, mode: cfg.mode, minutes: PREVIEW_TTL_MS / 60_000 },
+      actorType: "user",
+    },
+    tx,
+  ));
+  return token;
 }

@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { cookies } from "next/headers";
+import { PREVIEW_COOKIE, verifyPreviewToken } from "@/server/payments/gateway/preview";
 import { getTenantBySlug } from "@/server/tenancy";
 import { getOrderByToken } from "@/server/ordering/service";
 import { webFingerprint } from "@/server/audit/fingerprint";
@@ -26,7 +28,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
 
   try {
     await expireIfOverdue(tenant.id, order);
-    const { checkoutUrl } = await startOrderPayment(tenant.id, { orderId: order.id, fingerprint: webFingerprint(req) });
+    const preview = verifyPreviewToken((await cookies()).get(PREVIEW_COOKIE)?.value, tenant.id);
+    const { checkoutUrl } = await startOrderPayment(tenant.id, { orderId: order.id, fingerprint: webFingerprint(req), preview });
     return NextResponse.json({ checkoutUrl });
   } catch (e) {
     if (e instanceof DomainError) return NextResponse.json({ error: e.messageFor(locale), code: e.code }, { status: 422 });

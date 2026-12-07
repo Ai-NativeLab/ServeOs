@@ -32,7 +32,9 @@ describe("connectGateway", () => {
     const [row] = await withTenant(s.tenantId, (tx) => tx.select().from(paymentGatewayConfigs));
     for (const v of ALL_SECRET_VALUES) expect(row.credentialsCiphertext).not.toContain(v);
     expect(await resolveGatewayTenant("paymob", s.paymob.profileId)).toBe(s.tenantId);
-    expect(await getCheckoutGatewayMethods(s.tenantId)).toEqual(["card"]);
+    // #49 review: a TEST-mode connection is offered to the owner's preview only, never to shoppers.
+    expect(await getCheckoutGatewayMethods(s.tenantId)).toEqual([]);
+    expect(await getCheckoutGatewayMethods(s.tenantId, { preview: true })).toEqual(["card"]);
 
     const audits = await auditRows(s.tenantId);
     const connected = audits.find((a) => a.action === "payment_gateway.connected");

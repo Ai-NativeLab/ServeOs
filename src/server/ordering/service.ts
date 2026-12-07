@@ -150,6 +150,12 @@ export type PlaceOrderInput = {
    * the resulting `pos.replay.price_drift` audit event for diagnosis only.
    */
   replay?: { occurredAt: Date; lineSnapshots: LineSnapshot[]; catalogVersion?: number };
+  /**
+   * #49 review: the store owner's preview of a TEST-mode gateway, proven by a
+   * verified preview token (`@/server/payments/gateway/preview`) — set by the
+   * order route only, never from a request body field.
+   */
+  gatewayPreview?: boolean;
   /** Runs inside the SAME transaction after the order is written. POS uses this
    *  to make tenders + receipt atomic with the order. Throwing rolls everything back. */
   onPlaced?: (tx: Parameters<Parameters<typeof withTenant>[1]>[0], placed: PlaceOrderResult) => Promise<void>;
@@ -231,7 +237,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   let gatewayWindowMinutes = 0;
   if (isGatewayPaid) {
     if ((input.channel ?? "web") !== "web") throw new PaymentMethodNotEnabledError(paymentMethod);
-    const terms = await getGatewayCheckoutTerms(tenantId);
+    const terms = await getGatewayCheckoutTerms(tenantId, { preview: input.gatewayPreview === true });
     if (!terms.methods.includes(paymentMethod)) throw new PaymentMethodNotEnabledError(paymentMethod);
     gatewayWindowMinutes = terms.windowMinutes;
   } else if (paymentMethod !== "cash") {

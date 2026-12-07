@@ -89,7 +89,8 @@ export async function seedGatewayTenant(opts: { price?: string; mode?: "test" | 
   setGatewayTransportForTests(paymob);
   if (opts.connect !== false) {
     await connectGateway({ tenantId: t.id, userId: owner.id }, {
-      provider: "paymob", mode: opts.mode ?? "test", ...TEST_KEYS,
+      // Live by default: a test-mode store offers shoppers no online payment (#49 review).
+      provider: "paymob", mode: opts.mode ?? "live", ...TEST_KEYS,
       cardIntegrationId: opts.card === false ? null : "4097558",
       walletIntegrationId: opts.wallet === false ? null : "5000001",
     });
@@ -110,7 +111,7 @@ export function paymobCallback(input: {
     is_refunded: input.isRefunded ?? false, is_3d_secure: true, integration_id: input.sourceType === "wallet" ? 5000001 : 4097558,
     profile_id: Number(input.profileId), has_parent_transaction: input.hasParent ?? false,
     order: { id: Number(input.gatewayOrderId), merchant_order_id: "ignored" },
-    created_at: "2026-12-07T10:00:00.000000", currency: input.currency ?? "EGP", is_live: input.isLive ?? false,
+    created_at: "2026-12-07T10:00:00.000000", currency: input.currency ?? "EGP", is_live: input.isLive ?? true,
     owner: 1, error_occured: false, merchant_commission: 150,
     source_data: input.sourceType === "wallet" ? { pan: "01010101010", type: "wallet", sub_type: "wallet" } : { pan: "2346", type: "card", sub_type: "MasterCard" },
   };
