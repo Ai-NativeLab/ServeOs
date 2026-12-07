@@ -7,7 +7,7 @@ import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/s
 import { computeLineTotal, totalsAfterPromotions } from "@/lib/order-totals";
 import { evaluatePromotions, type AppliedPromotion, type PromotionEvaluation, type PromotionLine } from "@/lib/promotions";
 import { loadPromotionRulesTx, loadClaimedRulesTx, asRungAtTill } from "@/server/promotions/service";
-import { recordPromotionUses } from "@/server/promotions/redeem";
+import { recordPromotionUses, releasePromotionUses } from "@/server/promotions/redeem";
 import { CouponRejectedError, PromotionChangedError } from "@/server/promotions/errors";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
@@ -990,6 +990,10 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
       .returning();
     if (!updated) throw new InvalidTransitionError(order.status, "cancelled");
     await restockOrderItems(tx, tenantId, order.id, caps);
+    await releasePromotionUses(tx, {
+      tenantId, branchId: updated.branchId, orderId: order.id,
+      audit: { fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorUserId: null, actorType: "customer" },
+    });
     await tx.insert(orderStatusEvents).values({
       tenantId, orderId: order.id, fromStatus: order.status, toStatus: "cancelled",
       changedByUserId: null, reason: "cancelled_by_customer",
@@ -1098,7 +1102,15 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
       .where(and(eq(orders.id, orderId), eq(orders.status, order.status)))
       .returning();
     if (!updated) throw new InvalidTransitionError(order.status, to);
-    if (to === "cancelled" || to === "rejected") await restockOrderItems(tx, tenantId, orderId, caps);
+    if (to === "cancelled" || to === "rejected") {
+      await restockOrderItems(tx, tenantId, orderId, caps);
+      // Every cancel/reject is before fulfilment (completed is terminal), so
+      // the uses the order took go back (review #5).
+      await releasePromotionUses(tx, {
+        tenantId, branchId: updated.branchId, orderId,
+        audit: { fingerprint: audit?.fingerprint ?? emptyFingerprint(), actorUserId: userId, actorType: "user" },
+      });
+    }
     // WhatsApp orders announce confirmed/ready/out_for_delivery back into the
     // chat — enqueued here so the row commits with the transition, sent later
     // by the scheduled worker (Phase 3, D7).

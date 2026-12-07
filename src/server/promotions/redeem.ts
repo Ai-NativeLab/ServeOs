@@ -113,7 +113,7 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
           key ? sql`customer_phone_key(${orderPromotions.customerPhone}) = ${key}` : undefined,
         ].filter((c) => c !== undefined);
         const [{ n }] = await tx.select({ n: count() }).from(orderPromotions)
-          .where(and(eq(orderPromotions.promotionId, live.id), or(...who)));
+          .where(and(eq(orderPromotions.promotionId, live.id), isNull(orderPromotions.releasedAt), or(...who)));
         if (Number(n) >= live.perCustomerLimit) {
           if (!input.replay) throw new CouponRejectedError("exhausted");
           overLimit = true;
@@ -174,5 +174,42 @@ export async function recordPromotionUses(tx: Tx, input: RecordPromotionUsesInpu
         actorType: input.audit.actorType,
       }, tx);
     }
+  }
+}
+
+export type ReleasePromotionUsesInput = {
+  tenantId: string;
+  branchId: string;
+  orderId: string;
+  audit: { fingerprint: AuditFingerprint; actorUserId: string | null; actorType: AuditActorType };
+};
+
+/**
+ * Gives back the uses an order took (review #5) — called when the order is
+ * cancelled or rejected before fulfilment (a POS sale is voided the same
+ * way), so a customer's one-use code is not lost to the merchant's action.
+ * Each row is released once (`released_at`), which also takes it out of the
+ * per-customer count. Refunds never call this: goods were handed over.
+ * Runs on the transition's own transaction.
+ */
+export async function releasePromotionUses(tx: Tx, input: ReleasePromotionUsesInput): Promise<void> {
+  const released = await tx.update(orderPromotions).set({ releasedAt: new Date() })
+    .where(and(eq(orderPromotions.orderId, input.orderId), isNull(orderPromotions.releasedAt)))
+    .returning();
+  for (const row of released) {
+    if (row.promotionId) {
+      await tx.update(promotions).set({ usageCount: sql`GREATEST(${promotions.usageCount} - 1, 0)` })
+        .where(eq(promotions.id, row.promotionId));
+    }
+    await recordAuditEvent(
+      { tenantId: input.tenantId, branchId: input.branchId, actorUserId: input.audit.actorUserId, fingerprint: input.audit.fingerprint },
+      {
+        action: "promotion.use_released", entityType: "order", entityId: input.orderId,
+        summary: `${row.code ? `Coupon ${row.code}` : `Offer "${row.nameEn}"`} use given back: the order was cancelled before fulfilment`,
+        metadata: { promotionId: row.promotionId, code: row.code, orderPromotionId: row.id },
+        actorType: input.audit.actorType,
+      },
+      tx,
+    );
   }
 }
