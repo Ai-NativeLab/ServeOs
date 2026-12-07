@@ -137,6 +137,9 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | POST | `/api/payment-proof` | None (storefront host, same-site `Origin` required) | — | Shopper uploads a payment receipt image for an offline payment: JPEG/PNG/WebP by content, max 4 MB, capped per address and per store per hour; stored in the private `payment-proofs` bucket; returns `{ id }` to send as `paymentProofId` |
 | GET | `/api/whatsapp/webhook` | Meta verify token | — | Meta subscription handshake (`hub.verify_token`) |
 | POST | `/api/whatsapp/webhook` | Meta HMAC signature | — | Inbound WhatsApp messages/statuses |
+| POST | `/api/payments/webhook/paymob` | Paymob HMAC (tenant's own secret) | — | Online payment callbacks; marks card/wallet orders paid (#49) |
+| GET | `/api/payments/worker` | `Bearer $CRON_SECRET` | — | Expires unpaid online orders past their payment window, releases stock |
+| POST | `/api/orders/[token]/pay` | status token | — | Shopper retries payment on an unpaid online order before it expires |
 
 
 ## 4. Server Actions catalog

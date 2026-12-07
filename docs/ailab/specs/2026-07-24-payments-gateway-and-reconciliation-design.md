@@ -512,3 +512,12 @@ Fees are NOT stored as a number: Paymob's callback does not carry them (they are
 ### A12. Plan gating
 
 None. Neither this spec nor the roadmap ties online payment to a plan, so `src/server/entitlements` is not touched: every plan can connect its own Paymob account. Online orders still pass `placeOrder`'s existing `online_ordering` feature check, exactly as cash web orders do.
+
+### A13. Environment and operations
+
+| Name | Where | Purpose |
+|---|---|---|
+| `PAYMENT_CREDENTIALS_KEY` | Vercel env (prod, QA) | base64 of 32 random bytes (`openssl rand -base64 32`). Seals merchant gateway keys. Without it, connecting is refused and checkout offers no online method. Losing or changing it makes every stored connection unreadable (merchants reconnect). |
+| `PAYMENT_GATEWAY_FAKE` | local dev / e2e only | `1` enables the fake provider and `/api/payments/fake-checkout`. Ignored when `NODE_ENV=production`. |
+| `PAYMENTS_WORKER_URL` | GitHub repo variable | `https://<prod host>/api/payments/worker`, called every 15 min by `.github/workflows/payments-worker.yml` with the existing `CRON_SECRET`. |
+| `ROOT_DOMAIN` | existing | Builds the webhook URL (`https://<ROOT_DOMAIN>/api/payments/webhook/paymob`) and each order's return URL. |

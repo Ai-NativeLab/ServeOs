@@ -47,6 +47,8 @@ RLS only binds a role that is not a superuser and lacks `BYPASSRLS`. A superuser
 | WhatsApp webhook | HMAC SHA-256 over the raw body (`x-hub-signature-256`). |
 | Resend webhook | Svix signature (`svix-id`, `svix-timestamp`, `svix-signature`). |
 | Notifications worker | `Authorization: Bearer $CRON_SECRET`. |
+| Payment gateway webhook (#49) | Paymob HMAC-SHA512 over the documented field list, `hmac` query parameter, verified with the **tenant's own** HMAC secret (constant-time). |
+| Payments worker (#49) | `Authorization: Bearer $CRON_SECRET`. |
 
 Passwords (staff and customers) are hashed with **scrypt** (`src/server/auth/password.ts`).
 
