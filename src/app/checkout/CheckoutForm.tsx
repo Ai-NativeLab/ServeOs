@@ -172,6 +172,9 @@ export function CheckoutForm({
   // when the store asks for one, and the code the shopper types.
   const [codeAsk, setCodeAsk] = useState<{ phone: string; sentTo: string } | null>(null);
   const [phoneCode, setPhoneCode] = useState("");
+  // The bot check's honeypot (G6, #236): off-screen, never focused by a
+  // person, so only a script that fills every input sends a value.
+  const honeypotRef = useRef<HTMLInputElement>(null);
   // A code belongs to the number it was sent to: editing the phone drops the box.
   const codeSentTo = codeAsk && codeAsk.phone === phone ? codeAsk.sentTo : null;
 
@@ -439,6 +442,7 @@ export function CheckoutForm({
           // Order protection (G6, #236): the code the shopper typed, or a resend.
           phoneCode: codeSentTo !== null && !opts.resendCode && phoneCode.trim() ? phoneCode.trim() : undefined,
           resendPhoneCode: opts.resendCode ? true : undefined,
+          website: honeypotRef.current?.value || undefined,
           lines: cart.lines.map((l) => ({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
@@ -1023,6 +1027,11 @@ export function CheckoutForm({
           </div>
         )}
       </div>
+
+      <input
+        ref={honeypotRef} name="website" type="text" tabIndex={-1} autoComplete="off" aria-hidden="true"
+        defaultValue="" className="absolute -start-[9999px] h-px w-px overflow-hidden opacity-0"
+      />
 
       {codeSentTo !== null && (
         <div className="grid gap-2 rounded-lg border border-border p-3" data-testid="phone-code">

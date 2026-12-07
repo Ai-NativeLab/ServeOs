@@ -4,6 +4,7 @@ import { phoneKey } from "@/lib/phone";
 import { localDateKey } from "@/server/branches/slots";
 import { orders } from "@/server/ordering/schema";
 import type { Locale } from "@/lib/i18n";
+import { canIssueCheckoutTokens } from "@/server/missed-orders/checkout-token";
 import { findBlockedPhone } from "./blocklist";
 import { requirePhoneConfirmation } from "./phone-confirmation";
 import type { OrderProtection } from "./settings";
@@ -48,8 +49,10 @@ export function isProtectedShopperOrder(input: {
 
 /**
  * The checks that run before `placeOrder` opens its transaction, cheapest and
- * most decisive first: the blocklist (neutral `OrderNotAcceptedError`), then
- * — for a storefront order only — the phone code.
+ * most decisive first: the bot check (storefront only; before the blocklist,
+ * so an automated client never learns whether a number is blocked), the
+ * blocklist (neutral `OrderNotAcceptedError`), then — storefront only — the
+ * phone code.
  */
 export async function assertShopperMayOrder(tenantId: string, input: {
   phone: string;
@@ -58,10 +61,26 @@ export async function assertShopperMayOrder(tenantId: string, input: {
   locale: Locale;
   now: Date;
 }): Promise<void> {
+  if (input.protection.botCheck && input.storefront && looksAutomated(input.storefront, input.protection.minSecondsOnPage, input.now)) {
+    throw new OrderNotAcceptedError("bot_suspected");
+  }
   if (await findBlockedPhone(tenantId, input.phone)) throw new OrderNotAcceptedError("blocked_phone");
   if (input.protection.phoneConfirmation && input.storefront) {
     await requirePhoneConfirmation(tenantId, { phone: input.phone, storefront: input.storefront, locale: input.locale, now: input.now });
   }
+}
+
+/**
+ * The bot check (spec §6): the hidden honeypot field was filled; or the
+ * submission carries no valid checkout token although this deployment signs
+ * them (a script that never loaded the store's checkout page); or it arrived
+ * sooner after the page was served than `minSeconds` — timed by the token's
+ * own signed issue time, never a client clock.
+ */
+export function looksAutomated(storefront: StorefrontContext, minSeconds: number, now: Date): boolean {
+  if (storefront.honeypot) return true;
+  if (!storefront.sessionId || storefront.tokenIssuedAt === null) return canIssueCheckoutTokens();
+  return now.getTime() - storefront.tokenIssuedAt < minSeconds * 1000;
 }
 
 /**

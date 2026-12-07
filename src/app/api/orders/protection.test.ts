@@ -53,6 +53,18 @@ describe("/api/orders order protection (G6)", () => {
     expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "blocked_phone", reasonDetail: "order_not_accepted" });
   });
 
+  it("an automated submission gets the same neutral refusal, kept as bot_suspected only when it carries this store's token", async () => {
+    placeOrderMock.mockImplementationOnce(async () => { throw new OrderNotAcceptedError("bot_suspected"); });
+    captureMock.mockClear();
+    const res = await POST(req({ checkoutToken: issueCheckoutToken("t-1"), website: "x" }));
+    expect(await res.json()).toMatchObject({ code: "order_not_accepted", error: "We could not place this order. Please contact the store." });
+    expect(captureMock.mock.lastCall?.[1]).toMatchObject({ reason: "bot_suspected" });
+    placeOrderMock.mockImplementationOnce(async () => { throw new OrderNotAcceptedError("bot_suspected"); });
+    captureMock.mockClear();
+    await POST(req({ website: "x" }));
+    expect(captureMock).not.toHaveBeenCalled();
+  });
+
   it("a per-phone limit refusal is kept as phone_limit", async () => {
     placeOrderMock.mockImplementationOnce(async () => { throw new PhoneOrderLimitError(2); });
     captureMock.mockClear();
