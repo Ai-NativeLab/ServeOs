@@ -204,6 +204,16 @@ export const en = {
   "checkout.payerEmail": "Email (for your payment)",
   "checkout.emailRequiredOnline": "Please enter your email — it is needed to pay online.",
   "checkout.placeAndPay": "Place order and pay — {total}",
+  "checkout.depositNow": "Deposit to pay now",
+  "checkout.balanceOnDelivery": "Balance due on delivery",
+  "checkout.balanceOnPickup": "Balance due on pickup",
+  "checkout.depositHelp": "This order needs a {percent}% deposit ({amount}) paid now by card, wallet or transfer. You pay the rest on delivery or pickup.",
+  "checkout.depositNoMethod": "This order needs a deposit, but the store has no online or transfer payment set up. Please contact the store.",
+  "order.depositDue": "Deposit to pay now",
+  "order.depositPaid": "Deposit paid",
+  "order.balanceOnDelivery": "Balance due on delivery",
+  "order.balanceOnPickup": "Balance due on pickup",
+  "order.balancePaid": "Balance paid",
 
   // ── order status page ─────────────────────────────────────────────────────
   "order.notFound": "Order not found",

@@ -30,6 +30,10 @@ import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
 import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway/schema";
 import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
 import { attemptInFlight } from "@/server/payments/gateway/timing";
+import { getDepositPolicy, depositRequiredByCustomerRisk } from "@/server/payments/deposits/policy";
+import { DepositPaymentMethodError } from "@/server/payments/deposits/errors";
+import { orderPayments } from "@/server/pos/tender-schema";
+import { computeDeposit, depositApplies } from "@/lib/deposit";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
@@ -289,6 +293,12 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // The inventory FIFO deduction below still applies `allowNegative` on every
   // channel as the transactional backstop.
   const channel = input.channel ?? "web";
+  // #232: read outside the transaction (its own connection), web orders only.
+  // The customer-risk hook cannot assess anyone yet (no order protection), so
+  // an enabled policy applies to every shopper.
+  const depositPolicy = channel === "web" && depositRequiredByCustomerRisk({ customerId: input.customerId, customerPhone: input.customerPhone }) !== "deposit_waived"
+    ? await getDepositPolicy(tenantId)
+    : null;
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
 
   let scheduledFor: Date | null = null;
@@ -564,6 +574,14 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       throw new TotalMismatchError(input.expectedTotal, totals.total);
     }
 
+    // #232: the deposit, from the server's own total, decided once here and
+    // stored on the order. A deposit is paid online or by transfer — never in
+    // cash on delivery, which would make it no deposit at all.
+    const depositAmount = depositPolicy && depositApplies(depositPolicy, { channel, fulfillmentType: input.fulfillmentType, total: money(totals.total) })
+      ? computeDeposit(money(totals.total), depositPolicy.percent)
+      : null;
+    if (depositAmount !== null && paymentMethod === "cash") throw new DepositPaymentMethodError();
+
     // 5. Order number (per-tenant max+1). Acquire the per-tenant advisory lock
     // only now — after all validation I/O — so concurrent checkouts serialize
     // for just the read-max-then-insert window, not the whole transaction. No
@@ -647,6 +665,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       statusToken,
       scheduledFor,
       paymentDueAt: isGatewayPaid ? new Date(now.getTime() + gatewayWindowMinutes * 60_000) : null,
+      depositAmount,
       // Replay: the till's own clock, not whenever the reconnect happened to
       // flush this event — see the `replay` field's doc comment.
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
@@ -1192,8 +1211,12 @@ export async function confirmOrderPayment(
     // Mirrors markPaid's terminal-state guard: a cancelled/rejected order can't be paid.
     if (order.status === "cancelled" || order.status === "rejected") throw new PaymentAlreadyResolvedError();
     // Guarded UPDATE serializes against concurrent writers (see cancelOrderByToken).
+    // #232: a confirmed offline DEPOSIT is part of the money, not all of it —
+    // it becomes a tender (so the balance, the refund ceiling and every report
+    // are sums), and the order is partially paid until the balance is recorded.
+    const isDeposit = order.depositAmount !== null;
     const [updated] = await tx.update(orders)
-      .set({ paymentStatus: "paid", updatedAt: new Date() })
+      .set({ paymentStatus: isDeposit ? "partially_paid" : "paid", updatedAt: new Date() })
       .where(and(
         eq(orders.id, orderId),
         eq(orders.paymentStatus, "pending_verification"),
@@ -1201,6 +1224,13 @@ export async function confirmOrderPayment(
       ))
       .returning();
     if (!updated) throw new PaymentAlreadyResolvedError();
+    if (isDeposit) {
+      await tx.insert(orderPayments).values({
+        tenantId, orderId, method: "other", amount: updated.depositAmount as string,
+        reference: `${updated.paymentMethod}:${updated.paymentReference ?? ""}`.slice(0, 200),
+        takenByUserId: userId, shiftId: null, clientPaymentId: `deposit:${orderId}`,
+      });
+    }
 
     // Accepting money is a financial state change with a named actor, so it
     // belongs in the chain (D1). The rejection path is audited too, via the
@@ -1221,6 +1251,7 @@ export async function confirmOrderPayment(
           paymentMethod: updated.paymentMethod,
           paymentReference: updated.paymentReference ?? null,
           total: updated.total,
+          ...(isDeposit ? { deposit: updated.depositAmount } : {}),
         },
         actorType: userId ? "user" : "system",
       },

@@ -13,14 +13,16 @@ import { GatewayNotConnectedError, GatewayPaymentStartError, PaymentNotStartable
 import { DomainError, type Locale } from "@/shared/errors";
 import type { GatewayMethod, GatewayProvider } from "./types";
 import { attemptInFlight, GATEWAY_WINDOW_MARGIN_MS, MIN_GATEWAY_WINDOW_MS } from "./timing";
+import { amountDueUpFront } from "@/lib/deposit";
 
 /**
  * Sends the shopper to pay for ONE order: on first checkout and on every retry
  * (addendum §A5). Each call creates a new attempt and a new gateway intention.
  *
  * THE AMOUNT IS THE ORDER'S STORED TOTAL — what `placeOrder` computed with
- * `computeOrderTotals` and wrote to `orders.total`. Nothing the browser sends
- * reaches it.
+ * `computeOrderTotals` and wrote to `orders.total` — or, for a deposit order
+ * (#232), its stored `deposit_amount` (`amountDueUpFront`). Nothing the
+ * browser sends reaches it.
  */
 
 export const MAX_PAYMENT_ATTEMPTS = 5;
@@ -89,7 +91,7 @@ export async function startOrderPayment(
     // as it is; one whose start is still talking to the gateway (another tab,
     // seconds ago) is waited for rather than doubled.
     const mode = conn.config.mode === "live" ? "live" : "test";
-    const amountNow = toMinorUnits(order.total);
+    const amountNow = toMinorUnits(amountDueUpFront(order));
     const [open] = await tx.select().from(paymentAttempts)
       .where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")))
       .orderBy(desc(paymentAttempts.createdAt)).limit(1);
@@ -122,10 +124,11 @@ export async function startOrderPayment(
     }
     if (!isPayerEmail(payerEmail)) throw new PayerEmailRequiredError();
 
-    const amountMinor = toMinorUnits(order.total);
+    const amount = amountDueUpFront(order);
+    const amountMinor = toMinorUnits(amount);
     const [attempt] = await tx.insert(paymentAttempts).values({
       tenantId, orderId: order.id, provider, method: order.paymentMethod, mode: conn.config.mode === "live" ? "live" : "test",
-      amount: order.total, amountMinor, currency: tenant.currency, payerEmail,
+      amount, amountMinor, currency: tenant.currency, payerEmail,
       expiresAt: new Date(now.getTime() + windowMs),
     }).returning();
     return { reuse: null, order, attempt, amountMinor, payerEmail, windowMs };
@@ -151,7 +154,7 @@ export async function startOrderPayment(
       // One line for the whole order: Paymob requires items to sum to the
       // amount, and per-line VAT/discount/delivery rounding must never make a
       // payment fail to start.
-      items: [{ name: `Order #${order.orderNumber}`, amountMinor, quantity: 1 }],
+      items: [{ name: order.depositAmount !== null ? `Deposit for order #${order.orderNumber}` : `Order #${order.orderNumber}`, amountMinor, quantity: 1 }],
       notificationUrl: gatewayWebhookUrl(provider),
       returnUrl: orderReturnUrl(tenant.slug, order.statusToken),
       expiresInSeconds: windowMs / 1000,
@@ -179,7 +182,7 @@ export async function startOrderPayment(
         summary: failure
           ? `Online payment could not start for order #${order.orderNumber} (${failure.outcome})`
           : `Shopper sent to ${provider} to pay order #${order.orderNumber}`,
-        metadata: { attemptId: attempt.id, provider, method, amount: order.total, gatewayOrderId, ...(failure ? { outcome: failure.outcome } : {}) },
+        metadata: { attemptId: attempt.id, provider, method, amount: attempt.amount, gatewayOrderId, ...(order.depositAmount !== null ? { deposit: true } : {}), ...(failure ? { outcome: failure.outcome } : {}) },
         actorType: "customer",
       },
       tx,

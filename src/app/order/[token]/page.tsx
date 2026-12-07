@@ -18,6 +18,7 @@ import { orderFiscalView } from "./order-fiscal";
 import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
 import { OnlinePaymentPanel } from "./OnlinePaymentPanel";
+import { orderDepositView } from "./order-deposit";
 import { onlinePaymentState } from "./online-payment-state";
 import { expireIfOverdue } from "@/server/payments/gateway/expiry";
 import { paymentInFlight, paymentMayBeInProgress } from "@/server/payments/gateway/checkout";
@@ -80,6 +81,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
   const onlinePayment = onlinePaymentState(order);
+  const depositView = orderDepositView(order);
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
@@ -168,6 +170,18 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             <div className="flex justify-between font-display font-bold text-ink">
               <span>{t("order.total")}</span><span className="font-mono">{money(Number(order.total), currency)}</span>
             </div>
+            {depositView && (
+              <>
+                <div className="flex justify-between text-ink">
+                  <span>{t(depositView.depositPaid ? "order.depositPaid" : "order.depositDue")}</span>
+                  <span className="font-mono">{money(Number(depositView.deposit), currency)}</span>
+                </div>
+                <div className="flex justify-between font-semibold text-ink">
+                  <span>{t(depositView.balancePaid ? "order.balancePaid" : depositView.balanceLabel)}</span>
+                  <span className="font-mono">{money(Number(depositView.balance), currency)}</span>
+                </div>
+              </>
+            )}
           </div>
         </section>
 

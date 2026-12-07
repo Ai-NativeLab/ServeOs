@@ -223,6 +223,16 @@ export const ar: ArabicMessages = {
   "checkout.payerEmail": "البريد الإلكتروني (للدفع)",
   "checkout.emailRequiredOnline": "أدخل بريدك الإلكتروني — مطلوب للدفع الإلكتروني.",
   "checkout.placeAndPay": "تأكيد الطلب والدفع — {total}",
+  "checkout.depositNow": "العربون المطلوب الآن",
+  "checkout.balanceOnDelivery": "المبلغ المتبقي عند التوصيل",
+  "checkout.balanceOnPickup": "المبلغ المتبقي عند الاستلام",
+  "checkout.depositHelp": "يتطلب هذا الطلب عربوناً بنسبة {percent}% ({amount}) يُدفع الآن بالبطاقة أو المحفظة أو بالتحويل، والباقي تدفعه عند التوصيل أو الاستلام.",
+  "checkout.depositNoMethod": "يتطلب هذا الطلب عربوناً، لكن المتجر لم يفعّل الدفع الإلكتروني أو التحويل. يرجى التواصل مع المتجر.",
+  "order.depositDue": "العربون المطلوب الآن",
+  "order.depositPaid": "تم دفع العربون",
+  "order.balanceOnDelivery": "المبلغ المتبقي عند التوصيل",
+  "order.balanceOnPickup": "المبلغ المتبقي عند الاستلام",
+  "order.balancePaid": "تم دفع المبلغ المتبقي",
 
   // ── order status page ─────────────────────────────────────────────────────
   "order.notFound": "الطلب غير موجود",

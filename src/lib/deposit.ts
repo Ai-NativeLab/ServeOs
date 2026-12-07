@@ -65,6 +65,15 @@ export function depositApplies(
   return true;
 }
 
+/**
+ * What the shopper pays before the order is fulfilled: the deposit when one
+ * was taken at placement, otherwise the whole total. The gateway is asked for
+ * exactly this and the webhook accepts exactly this.
+ */
+export function amountDueUpFront(order: { depositAmount: string | null; total: string }): string {
+  return order.depositAmount ?? order.total;
+}
+
 /** What is still owed on an order: its total less every tender received (never negative). */
 export function balanceDue(total: string, tenders: string[]): string {
   const paid = tenders.reduce((n, t) => n + toMinor(t), 0);

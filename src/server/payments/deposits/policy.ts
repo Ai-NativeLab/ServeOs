@@ -100,3 +100,14 @@ export async function saveDepositPolicy(
     return next;
   });
 }
+
+/**
+ * HOOK — "a deposit only for customers whose history is poor" (design §2).
+ * Order protection (customer risk scoring) does not exist on this base, so
+ * nothing can be assessed and the policy applies to every shopper. The order
+ * protection package replaces this body; `placeOrder` already asks it.
+ */
+export type CustomerRiskVerdict = "not_assessed" | "deposit_required" | "deposit_waived";
+export function depositRequiredByCustomerRisk(_customer: { customerId?: string; customerPhone: string }): CustomerRiskVerdict {
+  return "not_assessed";
+}
