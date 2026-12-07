@@ -7,6 +7,6 @@ export { ReviewNotFoundError } from "./errors";
 export {
   getReviewableOrder, submitReview, listApprovedReviews, ratingsForProducts,
   listReviewsForModeration, reviewCounts, approveReview, hideReview, replyToReview,
-  sanitizeReviewText, firstNameOf, REVIEW_BODY_MAX, REPLY_MAX, STOREFRONT_REVIEWS_LIMIT,
+  sanitizeReviewText, firstNameOf, publicReviewerName, REVIEW_BODY_MAX, REPLY_MAX, STOREFRONT_REVIEWS_LIMIT,
   type ReviewableOrder, type SubmitReviewInput, type SubmitReviewResult, type StorefrontReview, type ModerationRow,
 } from "./service";

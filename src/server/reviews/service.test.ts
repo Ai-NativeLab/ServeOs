@@ -8,10 +8,13 @@ import { placeOrder } from "@/server/ordering/service";
 import { createBranch, updateBranchOrdering } from "@/server/branches/service";
 import { updateProduct, getPublishedMenu } from "@/server/catalog/service";
 import { seedCatalogTenant, seedProduct } from "@/server/catalog/test-fixtures";
+import { getCatalogVersion } from "@/server/catalog/version";
+import { refunds, refundLines } from "@/server/pos/refund-schema";
 import { productReviews } from "./schema";
+import { ReviewNotFoundError } from "./errors";
 import {
   getReviewableOrder, submitReview, listReviewsForModeration, approveReview, hideReview, replyToReview,
-  listApprovedReviews, sanitizeReviewText, firstNameOf,
+  listApprovedReviews, sanitizeReviewText, firstNameOf, publicReviewerName,
 } from "./service";
 
 async function events(tenantId: string, action: string) {
@@ -21,7 +24,22 @@ async function events(tenantId: string, action: string) {
 
 const origin = { ip: "203.0.113.9", userAgent: "vitest" };
 
-async function boughtAndCompleted(status: "completed" | "ready" = "completed") {
+/** A refund against the order, written as issueRefund writes it: itemised lines, or headerless with the order marked refunded. */
+async function refund(ctx: { tenantId: string; userId: string; branch: { id: string } }, orderId: string, lines: Array<{ orderItemId: string; quantity: number }>) {
+  await withTenant(ctx.tenantId, async (tx) => {
+    const [r] = await tx.insert(refunds).values({
+      tenantId: ctx.tenantId, orderId, branchId: ctx.branch.id, kind: lines.length ? "partial" : "full", reasonCode: "other",
+      totalAmount: "1", byUserId: ctx.userId, clientRefundId: `r-${Math.random()}`,
+    }).returning();
+    if (lines.length) {
+      await tx.insert(refundLines).values(lines.map((l) => ({ tenantId: ctx.tenantId, refundId: r.id, orderItemId: l.orderItemId, quantity: l.quantity, amount: "1" })));
+    } else {
+      await tx.update(orders).set({ paymentStatus: "refunded" }).where(eq(orders.id, orderId));
+    }
+  });
+}
+
+async function boughtAndCompleted(status: "completed" | "ready" = "completed", customerName = "  Mona   El-Sayed ") {
   const ctx = await seedCatalogTenant();
   const branch = await createBranch(ctx.tenantId, { name: "Main" });
   await updateBranchOrdering(ctx.tenantId, branch.id, { acceptingOrders: true, openingHours: [] });
@@ -30,7 +48,7 @@ async function boughtAndCompleted(status: "completed" | "ready" = "completed") {
   await updateProduct(ctx.tenantId, tea.id, { isPublished: true });
   await updateProduct(ctx.tenantId, cake.id, { isPublished: true });
   const placed = await placeOrder(ctx.tenantId, {
-    branchId: branch.id, fulfillmentType: "pickup", customerName: "  Mona   El-Sayed ", customerPhone: "01012345678",
+    branchId: branch.id, fulfillmentType: "pickup", customerName, customerPhone: "01012345678",
     lines: [{ productId: tea.id, quantity: 1, selectedOptionIds: [] }, { productId: cake.id, quantity: 2, selectedOptionIds: [] }],
   });
   await withTenant(ctx.tenantId, (tx) => tx.update(orders).set({ status }).where(eq(orders.id, placed.orderId)));
@@ -180,5 +198,116 @@ describe("reviews — moderation and display", () => {
     expect(await db.select().from(productReviews)).toHaveLength(0);
     const [r] = await withTenant(a.tenantId, (tx) => tx.select().from(productReviews));
     await expect(approveReview(b.tenantId, r.id)).rejects.toThrow();
+  });
+});
+
+describe("reviews — refunded and duplicate lines (review #4)", () => {
+  it("a fully refunded line cannot be reviewed; a partly refunded one still can", async () => {
+    const ctx = await boughtAndCompleted();
+    const { tenantId, token, teaLine, cakeLine, placed } = ctx;
+    await refund(ctx, placed.orderId, [{ orderItemId: teaLine.id, quantity: 1 }, { orderItemId: cakeLine.id, quantity: 1 }]);
+    expect(await submitReview(tenantId, { statusToken: token, orderItemId: teaLine.id, rating: 5 }, origin))
+      .toEqual({ ok: false, code: "refunded" });
+    expect(await submitReview(tenantId, { statusToken: token, orderItemId: cakeLine.id, rating: 5 }, origin)).toEqual({ ok: true });
+    const order = await getReviewableOrder(tenantId, token);
+    expect(order?.lines.find((l) => l.orderItemId === teaLine.id)).toMatchObject({ reviewable: false, refunded: true });
+    expect(order?.lines.find((l) => l.orderItemId === cakeLine.id)).toMatchObject({ refunded: false });
+  });
+
+  it("a fully refunded order (a refund with no lines) has no reviewable line", async () => {
+    const ctx = await boughtAndCompleted();
+    await refund(ctx, ctx.placed.orderId, []);
+    expect(await submitReview(ctx.tenantId, { statusToken: ctx.token, orderItemId: ctx.cakeLine.id, rating: 5 }, origin))
+      .toEqual({ ok: false, code: "refunded" });
+    expect((await getReviewableOrder(ctx.tenantId, ctx.token))?.lines.every((l) => l.refunded && !l.reviewable)).toBe(true);
+  });
+
+  it("a review whose line is later refunded leaves the storefront and the rating", async () => {
+    const ctx = await boughtAndCompleted();
+    const { tenantId, token, teaLine, tea, audit, placed } = ctx;
+    await submitReview(tenantId, { statusToken: token, orderItemId: teaLine.id, rating: 5, body: "Great" }, origin);
+    const [r] = await listReviewsForModeration(tenantId, { status: "pending" });
+    await approveReview(tenantId, r.id, audit);
+    expect(await listApprovedReviews(tenantId, tea.id)).toHaveLength(1);
+
+    await refund(ctx, placed.orderId, [{ orderItemId: teaLine.id, quantity: 1 }]);
+    expect(await listApprovedReviews(tenantId, tea.id)).toEqual([]);
+    const menu = await getPublishedMenu(tenantId);
+    expect(menu.categories.flatMap((c) => c.products).find((p) => p.id === tea.id)?.rating).toBeNull();
+    // The merchant still sees it, marked.
+    expect((await listReviewsForModeration(tenantId))[0]).toMatchObject({ id: r.id, refunded: true });
+  });
+
+  it("two lines for the same product in one order allow one review", async () => {
+    const ctx = await seedCatalogTenant();
+    const branch = await createBranch(ctx.tenantId, { name: "Main" });
+    await updateBranchOrdering(ctx.tenantId, branch.id, { acceptingOrders: true, openingHours: [] });
+    const tea = await seedProduct(ctx.tenantId, ctx.category.id, { nameEn: "Tea", nameAr: "شاي" });
+    await updateProduct(ctx.tenantId, tea.id, { isPublished: true });
+    const placed = await placeOrder(ctx.tenantId, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "Hana", customerPhone: "01012345678",
+      lines: [{ productId: tea.id, quantity: 1, selectedOptionIds: [] }, { productId: tea.id, quantity: 3, selectedOptionIds: [] }],
+    });
+    await withTenant(ctx.tenantId, (tx) => tx.update(orders).set({ status: "completed" }).where(eq(orders.id, placed.orderId)));
+    const lines = await withTenant(ctx.tenantId, (tx) => tx.select().from(orderItems).where(eq(orderItems.orderId, placed.orderId)));
+    expect(lines).toHaveLength(2);
+    expect(await submitReview(ctx.tenantId, { statusToken: placed.statusToken, orderItemId: lines[0].id, rating: 4 }, origin)).toEqual({ ok: true });
+    expect(await submitReview(ctx.tenantId, { statusToken: placed.statusToken, orderItemId: lines[1].id, rating: 1 }, origin))
+      .toEqual({ ok: false, code: "already_reviewed" });
+    const order = await getReviewableOrder(ctx.tenantId, placed.statusToken);
+    expect(order?.lines.map((l) => [l.reviewable, l.review?.rating ?? null])).toEqual([[false, 4], [false, 4]]);
+  });
+});
+
+describe("reviews — public reviewer name (review #11)", () => {
+  it("never publishes something that looks like a phone number or an email address", () => {
+    expect(publicReviewerName("Mona")).toBe("Mona");
+    expect(publicReviewerName("أحمد")).toBe("أحمد");
+    for (const bad of ["01012345678", "+201012345678", "+20", "٠١٠١٢٣٤٥٦٧٨", "mona@example.com", "mona@", "", "  ", "(010)", "user123456"]) {
+      expect(publicReviewerName(bad)).toBeNull();
+    }
+  });
+
+  it("derives the stored name from the order's customer name, and falls back to none for a phone or email", async () => {
+    for (const [customerName, stored] of [["01012345678", ""], ["sara@example.com hi", ""], ["Sara Ali", "Sara"]] as const) {
+      const ctx = await boughtAndCompleted("completed", customerName);
+      await submitReview(ctx.tenantId, { statusToken: ctx.token, orderItemId: ctx.teaLine.id, rating: 5 }, origin);
+      const [r] = await listReviewsForModeration(ctx.tenantId);
+      await approveReview(ctx.tenantId, r.id, ctx.audit);
+      const [shown] = await listApprovedReviews(ctx.tenantId, ctx.tea.id);
+      expect(shown.firstName).toBe(stored === "" ? null : stored);
+      expect(JSON.stringify(shown)).not.toMatch(/0101|@/);
+    }
+  });
+
+  it("hides a phone-like name already stored before this rule", async () => {
+    const ctx = await boughtAndCompleted();
+    await submitReview(ctx.tenantId, { statusToken: ctx.token, orderItemId: ctx.teaLine.id, rating: 5 }, origin);
+    await withTenant(ctx.tenantId, (tx) => tx.update(productReviews).set({ reviewerFirstName: "+201012345678" }));
+    const [r] = await listReviewsForModeration(ctx.tenantId);
+    await approveReview(ctx.tenantId, r.id, ctx.audit);
+    expect((await listApprovedReviews(ctx.tenantId, ctx.tea.id))[0].firstName).toBeNull();
+  });
+});
+
+describe("reviews — moderation edges (review #12)", () => {
+  it("approving or hiding a review does not bump the catalog version (POS and import previews stay valid)", async () => {
+    const { tenantId, token, teaLine, cakeLine, audit } = await boughtAndCompleted();
+    await submitReview(tenantId, { statusToken: token, orderItemId: teaLine.id, rating: 5 }, origin);
+    await submitReview(tenantId, { statusToken: token, orderItemId: cakeLine.id, rating: 1 }, origin);
+    const before = await getCatalogVersion(tenantId);
+    const [a, b] = await listReviewsForModeration(tenantId);
+    await approveReview(tenantId, a.id, audit);
+    await hideReview(tenantId, b.id, audit);
+    expect(await getCatalogVersion(tenantId)).toBe(before);
+  });
+
+  it("a malformed review id is 'not found', not a database error", async () => {
+    const { tenantId, audit } = await boughtAndCompleted();
+    for (const bad of ["not-a-uuid", "", "1; drop table x"]) {
+      await expect(approveReview(tenantId, bad, audit)).rejects.toBeInstanceOf(ReviewNotFoundError);
+      await expect(hideReview(tenantId, bad, audit)).rejects.toBeInstanceOf(ReviewNotFoundError);
+      await expect(replyToReview(tenantId, bad, "hi", audit)).rejects.toBeInstanceOf(ReviewNotFoundError);
+    }
   });
 });

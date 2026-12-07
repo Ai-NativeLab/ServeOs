@@ -27,6 +27,35 @@ function Stars({ n }: { n: number }) {
 }
 
 /**
+ * One approved review. A reviewer with no publishable name (the order carried a
+ * phone number or an email address as the name) shows the neutral label.
+ */
+export function ReviewItem({ review: r }: { review: StorefrontReview }) {
+  const { t, locale } = useI18n();
+  return (
+    <li className="rounded-xl border border-border p-3 text-sm">
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-medium text-ink" dir="auto">{r.firstName ?? t("reviews.anonymous")}</span>
+        <span className="flex items-center gap-2">
+          <span className="sr-only">{t("review.star", { n: r.rating })}</span>
+          <Stars n={r.rating} />
+          <time className="text-xs text-muted-foreground" dateTime={r.createdAt}>
+            {new Date(r.createdAt).toLocaleDateString(locale === "ar" ? "ar-EG" : "en-GB")}
+          </time>
+        </span>
+      </div>
+      {r.body && <p className="mt-1.5 whitespace-pre-line text-ink" dir="auto">{r.body}</p>}
+      {r.reply && (
+        <div className="mt-2 rounded-lg bg-secondary px-3 py-2">
+          <div className="text-xs font-medium text-muted-foreground">{t("reviews.storeReply")}</div>
+          <p className="mt-0.5 whitespace-pre-line text-ink" dir="auto">{r.reply}</p>
+        </div>
+      )}
+    </li>
+  );
+}
+
+/**
  * G9: approved reviews of the open product, loaded when the sheet opens (the
  * menu itself carries only the average and count). Reviewer first name only;
  * text is plain and React escapes it.
@@ -60,25 +89,7 @@ export function ProductReviews({ productId, rating }: { productId: string; ratin
       {current?.reviews && current.reviews.length > 0 && (
         <ul className="mt-3 space-y-3">
           {current.reviews.map((r) => (
-            <li key={r.id} className="rounded-xl border border-border p-3 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium text-ink" dir="auto">{r.firstName}</span>
-                <span className="flex items-center gap-2">
-                  <span className="sr-only">{t("review.star", { n: r.rating })}</span>
-                  <Stars n={r.rating} />
-                  <time className="text-xs text-muted-foreground" dateTime={r.createdAt}>
-                    {new Date(r.createdAt).toLocaleDateString(locale === "ar" ? "ar-EG" : "en-GB")}
-                  </time>
-                </span>
-              </div>
-              {r.body && <p className="mt-1.5 whitespace-pre-line text-ink" dir="auto">{r.body}</p>}
-              {r.reply && (
-                <div className="mt-2 rounded-lg bg-secondary px-3 py-2">
-                  <div className="text-xs font-medium text-muted-foreground">{t("reviews.storeReply")}</div>
-                  <p className="mt-0.5 whitespace-pre-line text-ink" dir="auto">{r.reply}</p>
-                </div>
-              )}
-            </li>
+            <ReviewItem key={r.id} review={r} />
           ))}
         </ul>
       )}

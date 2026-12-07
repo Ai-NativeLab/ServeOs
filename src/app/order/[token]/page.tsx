@@ -253,7 +253,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             <ul className="mt-3 space-y-4">
               {reviewable.lines.map((line) => (
                 <li key={line.orderItemId}>
-                  {line.review ? (
+                  {line.refunded && !line.review ? (
+                    <p className="text-muted-foreground">{text(line.nameEn, line.nameAr)} — {t("review.refunded")}</p>
+                  ) : line.review ? (
                     <p className="text-ink">
                       {text(line.nameEn, line.nameAr)} — {t("review.yourRating", { n: line.review.rating })} ·{" "}
                       <span className="text-muted-foreground">

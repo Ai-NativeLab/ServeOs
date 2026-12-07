@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LocaleProvider } from "@/lib/i18n/client";
-import { RatingSummary, ProductReviews } from "./ProductReviews";
+import { RatingSummary, ProductReviews, ReviewItem } from "./ProductReviews";
 
 const render = (locale: "en" | "ar", el: React.ReactElement) =>
   renderToStaticMarkup(React.createElement(LocaleProvider, { locale }, el));
@@ -27,5 +27,12 @@ describe("storefront rating", () => {
     const html = render("ar", React.createElement(ProductReviews, { productId: "p", rating: { average: 4, count: 3 } }));
     expect(html).toContain("التقييمات");
     expect(html).toContain("جارٍ تحميل التقييمات");
+  });
+
+  it("names the reviewer, or says 'A customer' / 'عميل' when no name may be shown", () => {
+    const review = { id: "r", firstName: "Mona", rating: 5, body: null, reply: null, createdAt: "2026-12-01T00:00:00.000Z" };
+    expect(render("en", React.createElement(ReviewItem, { review }))).toContain(">Mona<");
+    expect(render("en", React.createElement(ReviewItem, { review: { ...review, firstName: null } }))).toContain(">A customer<");
+    expect(render("ar", React.createElement(ReviewItem, { review: { ...review, firstName: null } }))).toContain(">عميل<");
   });
 });

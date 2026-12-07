@@ -9,8 +9,9 @@ export const reviewStatusEnum = pgEnum("review_status", ["pending", "approved", 
 
 /**
  * G9: a buyer's rating of one product they received. One per ORDER LINE
- * (`order_item_id` unique), so a product bought twice can be reviewed once
- * per purchase. Written only through `submitReview`, which proves purchase by
+ * (`order_item_id` unique) and one per product per order (`order_id,
+ * product_id` unique), so a product bought in two orders can be reviewed once
+ * per order. Written only through `submitReview`, which proves purchase by
  * the completed order's status link. Every review starts `pending`; only
  * `approved` ones are shown and counted. The reviewer is stored and shown by
  * first name only.
@@ -33,6 +34,8 @@ export const productReviews = pgTable("product_reviews", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   uniqueIndex("product_reviews_order_item").on(t.orderItemId),
+  // Two lines of the same product in one order are one purchase: one review.
+  uniqueIndex("product_reviews_order_product").on(t.orderId, t.productId),
   index("product_reviews_product_status").on(t.tenantId, t.productId, t.status),
   index("product_reviews_status_created").on(t.tenantId, t.status, t.createdAt),
   check("product_reviews_rating_range", sql`${t.rating} BETWEEN 1 AND 5`),

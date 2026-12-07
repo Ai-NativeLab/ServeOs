@@ -54,7 +54,10 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-medium text-ink">{r.productNameEn} <span className="text-muted-foreground" dir="rtl">/ {r.productNameAr}</span></div>
-                  <div className="text-xs text-muted-foreground">{r.firstName} · {r.createdAt.toISOString().slice(0, 10)}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {r.firstName || "A customer"} · {r.createdAt.toISOString().slice(0, 10)}
+                    {r.refunded && <span className="text-destructive"> · Refunded — not shown on the store</span>}
+                  </div>
                 </div>
                 <span className="inline-flex items-center gap-0.5" aria-label={`${r.rating} of 5 stars`}>
                   {[1, 2, 3, 4, 5].map((i) => (

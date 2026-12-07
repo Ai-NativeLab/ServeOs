@@ -2,12 +2,13 @@
 import { getI18n } from "@/lib/i18n/server";
 import type { MessageKey } from "@/lib/i18n";
 import { listApprovedReviews, submitReview, type StorefrontReview } from "@/server/reviews/service";
+import { isUuid } from "@/lib/uuid";
 import { storefrontOrigin, storefrontTenantFromHost } from "./storefront-host";
 
 /** The product sheet's review list — approved reviews of a product of THIS store. */
 export async function loadProductReviewsAction(productId: string): Promise<StorefrontReview[]> {
   const tenant = await storefrontTenantFromHost();
-  if (!tenant || typeof productId !== "string" || !/^[0-9a-f-]{36}$/i.test(productId)) return [];
+  if (!tenant || !isUuid(productId)) return [];
   return listApprovedReviews(tenant.id, productId);
 }
 
@@ -17,6 +18,7 @@ const ERRORS: Record<string, MessageKey> = {
   not_found: "review.errNotFound",
   not_completed: "review.errNotCompleted",
   already_reviewed: "review.errAlready",
+  refunded: "review.errRefunded",
 };
 
 /**
