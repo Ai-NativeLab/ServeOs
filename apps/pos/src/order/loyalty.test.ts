@@ -1,9 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { isUsablePhone, planTillRedemption, claimTenders, fullRefundTenders, type TillCustomer } from "./loyalty";
+import { isUsablePhone, planTillRedemption, claimTenders, fullRefundTenders, tillSpendBlock, type TillCustomer } from "./loyalty";
 
 const customer: TillCustomer = {
   phone: "01012345678", name: "Mona", credit: 30, points: 800,
-  rules: { creditEnabled: true, pointsEnabled: true, pointValue: "0.10", minRedeemPoints: 100, maxRedeemPercent: 50, earnPoints: 1, earnPerAmount: "10.00", expiryMonths: 12 },
+  rules: { creditEnabled: true, pointsEnabled: true, pointValue: "0.10", minRedeemPoints: 100, maxRedeemPercent: 50, earnPoints: 1, earnPerAmount: "10.00", expiryMonths: 12, tillSpendEnabled: true, tillSpendLimit: "100.00" },
+  verification: "otp",
 };
 
 describe("till loyalty helpers (G13)", () => {
@@ -38,5 +39,22 @@ describe("fullRefundTenders", () => {
     expect(fullRefundTenders(tenders, [{ method: "points", amount: "57.00" }])).toEqual([
       { method: "store_credit", amount: 30 }, { method: "cash", amount: 27 },
     ]);
+  });
+});
+
+describe("the till's spend check (review #3)", () => {
+  const byName: TillCustomer = { ...customer, credit: 300, verification: "name" };
+
+  it("without a code, the plan stays within the merchant's per-sale cap", () => {
+    expect(planTillRedemption(byName, 570, { credit: true, points: false })).toEqual({ points: 0, pointsValueMinor: 0, creditMinor: 10_000 });
+    expect(planTillRedemption(byName, 570, { credit: true, points: true })).toEqual({ points: 800, pointsValueMinor: 8000, creditMinor: 2000 });
+    expect(planTillRedemption({ ...customer, credit: 300 }, 570, { credit: true, points: false }).creditMinor).toBe(30_000);
+  });
+
+  it("says what stops a spend: switched off, or a name not yet confirmed", () => {
+    expect(tillSpendBlock({ ...customer, verification: "off" }, false)).toMatch(/switched off/);
+    expect(tillSpendBlock(byName, false)).toMatch(/Confirm/);
+    expect(tillSpendBlock(byName, true)).toBeNull();
+    expect(tillSpendBlock(customer, false)).toBeNull();
   });
 });

@@ -211,15 +211,29 @@ export type RecordSaleInput = {
 /** The till's customer lookup (G13). `offline` ⇒ balances cannot be confirmed, so none can be spent. */
 export type LoyaltyLookupResult =
   | {
+    /** `name` is masked by the server ("Mona H."). */
     ok: true; phone: string; name: string | null; credit: number; points: number;
-    rules: { creditEnabled: boolean; pointsEnabled: boolean; pointValue: string; minRedeemPoints: number; maxRedeemPercent: number; earnPoints: number; earnPerAmount: string; expiryMonths: number };
+    rules: {
+      creditEnabled: boolean; pointsEnabled: boolean; pointValue: string; minRedeemPoints: number; maxRedeemPercent: number;
+      earnPoints: number; earnPerAmount: string; expiryMonths: number; tillSpendEnabled: boolean; tillSpendLimit: string;
+    };
+    /** How a spend is authorised (review #3): a WhatsApp code, the cashier confirming the name, or not at all. */
+    verification: "otp" | "name" | "off";
   }
   | { ok: false; offline: boolean; message?: string };
 
-/** The server's hold on a balance for one sale (G13). */
+/** The server's hold on a balance for one sale (G13). `verification: "otp"` ⇒ it pays nothing until `loyaltyVerify` succeeds. */
 export type LoyaltyClaimResult =
-  | { ok: true; claimId: string; credit: number; points: number; pointsValue: number }
+  | { ok: true; claimId: string; credit: number; points: number; pointsValue: number; verification: "otp" | "name" }
   | { ok: false; offline: boolean; message?: string };
+
+/** The customer's code for a held balance (review #3). */
+export type LoyaltyVerifyResult =
+  | { ok: true }
+  | { ok: false; offline: true }
+  | { ok: false; offline: false; reason: "wrong_code" | "expired" | "locked" | "not_found" };
+
+export type LoyaltyClaimRequest = { phone: string; credit: number; points: number; ticketTotal: number; nameConfirmed?: boolean };
 
 /**
  * `applyCoupon`'s answer. `rule` is the coupon with its code filled in, ready
@@ -1263,7 +1277,7 @@ export class PosMain {
       });
       if (res.ok) {
         const d = (await res.json()) as Omit<Extract<LoyaltyLookupResult, { ok: true }>, "ok">;
-        return { ok: true, phone: d.phone, name: d.name, credit: d.credit, points: d.points, rules: d.rules };
+        return { ok: true, phone: d.phone, name: d.name, credit: d.credit, points: d.points, rules: d.rules, verification: d.verification };
       }
       const d = (await res.json().catch(() => ({}))) as { error?: string };
       return { ok: false, offline: false, message: d.error };
@@ -1273,16 +1287,33 @@ export class PosMain {
   }
 
   /** Holds store credit / points for this sale (G13). A refusal, or no network, means the balance is not used. */
-  async loyaltyClaim(req: { phone: string; credit: number; points: number; ticketTotal: number }): Promise<LoyaltyClaimResult> {
+  async loyaltyClaim(req: LoyaltyClaimRequest): Promise<LoyaltyClaimResult> {
     if (!this.device) throw new Error("Not paired");
     if (!this.cashier?.token) return { ok: false, offline: true };
     try {
       const res = await fetch(`${this.baseUrl}/api/pos/v1/loyalty/claim`, {
         method: "POST", headers: this.authHeaders(), body: JSON.stringify(req), signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
       });
-      if (res.ok) return { ok: true, ...((await res.json()) as { claimId: string; credit: number; points: number; pointsValue: number }) };
+      if (res.ok) return { ok: true, ...((await res.json()) as Omit<Extract<LoyaltyClaimResult, { ok: true }>, "ok">) };
       const d = (await res.json().catch(() => ({}))) as { error?: string };
       return { ok: false, offline: false, message: d.error };
+    } catch {
+      return { ok: false, offline: true };
+    }
+  }
+
+  /** The customer's WhatsApp code for a held balance (review #3). Online only. */
+  async loyaltyVerify(claimId: string, code: string): Promise<LoyaltyVerifyResult> {
+    if (!this.device) throw new Error("Not paired");
+    if (!this.cashier?.token) return { ok: false, offline: true };
+    try {
+      const res = await fetch(`${this.baseUrl}/api/pos/v1/loyalty/claims/${encodeURIComponent(claimId)}/verify`, {
+        method: "POST", headers: this.authHeaders(), body: JSON.stringify({ code }), signal: AbortSignal.timeout(CLAIM_TIMEOUT_MS),
+      });
+      if (res.ok) return { ok: true };
+      const d = (await res.json().catch(() => ({}))) as { reason?: string };
+      const reason = d.reason === "wrong_code" || d.reason === "expired" || d.reason === "locked" ? d.reason : "not_found";
+      return { ok: false, offline: false, reason };
     } catch {
       return { ok: false, offline: true };
     }

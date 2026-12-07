@@ -15,6 +15,8 @@ export function parseLoyaltySettingsForm(f: FormData): LoyaltyRules {
     minRedeemPoints: int(f, "minRedeemPoints"),
     maxRedeemPercent: int(f, "maxRedeemPercent"),
     expiryMonths: int(f, "expiryMonths"),
+    tillSpendEnabled: f.get("tillSpendEnabled") === "on",
+    tillSpendLimit: str(f, "tillSpendLimit"),
   };
 }
 

@@ -22,6 +22,10 @@ export const loyaltyPrograms = pgTable("loyalty_programs", {
   minRedeemPoints: integer("min_redeem_points").notNull().default(100),
   maxRedeemPercent: integer("max_redeem_percent").notNull().default(50),
   expiryMonths: integer("expiry_months").notNull().default(12),
+  /** Review #3: a till may spend a balance at all. */
+  tillSpendEnabled: boolean("till_spend_enabled").notNull().default(true),
+  /** Review #3: the per-sale cap when the customer cannot get a code (no WhatsApp sender). */
+  tillSpendLimit: numeric("till_spend_limit").notNull().default("100.00"),
   updatedByUserId: uuid("updated_by_user_id"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -93,6 +97,16 @@ export const loyaltyClaims = pgTable("loyalty_claims", {
   creditAmount: numeric("credit_amount").notNull().default("0"),
   points: integer("points").notNull().default(0),
   pointsValue: numeric("points_value").notNull().default("0"),
+  /**
+   * How the customer authorised the spend (review #3): `otp` — a code sent to
+   * the wallet's WhatsApp, `verifiedAt` set once it was entered; `name` — the
+   * cashier confirmed the masked name (no sender configured), within the cap.
+   */
+  verification: text("verification").notNull().default("name"),
+  otpHash: text("otp_hash"),
+  otpExpiresAt: timestamp("otp_expires_at", { withTimezone: true }),
+  otpAttempts: integer("otp_attempts").notNull().default(0),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }),
   redeemedOrderId: uuid("redeemed_order_id"),
   redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
   releasedAt: timestamp("released_at", { withTimezone: true }),

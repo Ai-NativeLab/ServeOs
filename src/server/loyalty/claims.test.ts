@@ -55,8 +55,8 @@ describe("till claims: spending needs the server", () => {
     const s = await till();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
     const results = await Promise.allSettled([
-      claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total }),
-      claimLoyalty({ ...s.ctx, deviceId: randomUUID() }, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total }),
+      claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total, nameConfirmed: true }),
+      claimLoyalty({ ...s.ctx, deviceId: randomUUID() }, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total, nameConfirmed: true }),
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
@@ -67,7 +67,7 @@ describe("till claims: spending needs the server", () => {
   it("a sale redeems its claim: credit tendered, claim spent, points earned only on the money paid", async () => {
     const s = await till();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total, nameConfirmed: true });
     const cash = round2(s.total - 50);
     const receipt = await s.sale({
       payments: [
@@ -95,7 +95,7 @@ describe("till claims: spending needs the server", () => {
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
     await expect(s.sale({ payments: [{ clientPaymentId: "p", method: "store_credit", amount: s.total }], loyalty: { phone: PHONE } }))
       .rejects.toThrow(/Unknown tender method/);
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 20, points: 0, ticketTotal: s.total });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 20, points: 0, ticketTotal: s.total, nameConfirmed: true });
     const cash = round2(s.total - 30);
     await expect(s.sale({
       payments: [{ clientPaymentId: "p1", method: "store_credit", amount: 30 }, { clientPaymentId: "p2", method: "cash", amount: cash, tenderedAmount: cash }],
@@ -103,7 +103,7 @@ describe("till claims: spending needs the server", () => {
     })).rejects.toBeInstanceOf(LoyaltyValidationError);
     expect(await withTenant(s.tenantId, (tx) => tx.select().from(orders))).toHaveLength(0);
     // A claim held by another till cannot be redeemed here.
-    const other = await claimLoyalty({ ...s.ctx, deviceId: randomUUID() }, { phone: PHONE, credit: 30, points: 0, ticketTotal: s.total });
+    const other = await claimLoyalty({ ...s.ctx, deviceId: randomUUID() }, { phone: PHONE, credit: 30, points: 0, ticketTotal: s.total, nameConfirmed: true });
     const cash2 = round2(s.total - 30);
     await expect(s.sale({
       payments: [{ clientPaymentId: "p1", method: "store_credit", amount: 30 }, { clientPaymentId: "p2", method: "cash", amount: cash2, tenderedAmount: cash2 }],
@@ -114,17 +114,17 @@ describe("till claims: spending needs the server", () => {
   it("points: minimum, maximum share and the balance are enforced on the claim", async () => {
     const s = await till();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "points", amount: 1000, reason: "x" });
-    await expect(claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 50, ticketTotal: s.total })).rejects.toBeInstanceOf(LoyaltyValidationError);
+    await expect(claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 50, ticketTotal: s.total, nameConfirmed: true })).rejects.toBeInstanceOf(LoyaltyValidationError);
     // 50% of 114.00 = 57.00 → at most 570 points
-    await expect(claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 600, ticketTotal: s.total })).rejects.toBeInstanceOf(LoyaltyValidationError);
-    const ok = await claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 570, ticketTotal: s.total });
+    await expect(claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 600, ticketTotal: s.total, nameConfirmed: true })).rejects.toBeInstanceOf(LoyaltyValidationError);
+    const ok = await claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 570, ticketTotal: s.total, nameConfirmed: true });
     expect(ok.pointsValue).toBe(57);
   });
 
   it("releasing a claim gives the balance back; only the holding till can", async () => {
     const s = await till();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total, nameConfirmed: true });
     expect(await releaseLoyaltyClaim({ ...s.ctx, deviceId: randomUUID() }, claim.claimId)).toBe(false);
     expect(await releaseLoyaltyClaim(s.ctx, claim.claimId)).toBe(true);
     expect(await releaseLoyaltyClaim(s.ctx, claim.claimId)).toBe(false);
@@ -134,7 +134,7 @@ describe("till claims: spending needs the server", () => {
   it("replay is never refused: a sale whose claim was released still records and debits, audited", async () => {
     const s = await till();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total, nameConfirmed: true });
     await releaseStaleLoyaltyClaims(new Date(Date.now() + 25 * 3_600_000));
     // Meanwhile the balance was spent elsewhere.
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: -50, reason: "spent" });
@@ -157,7 +157,7 @@ describe("refunding a sale paid with a balance", () => {
   it("the credit share must go back to credit; points can never come back as cash", async () => {
     const s = await till();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 50, reason: "x" });
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.total, nameConfirmed: true });
     const cash = round2(s.total - 50);
     const receipt = await s.sale({
       payments: [{ clientPaymentId: "p1", method: "store_credit", amount: 50 }, { clientPaymentId: "p2", method: "cash", amount: cash, tenderedAmount: cash }],

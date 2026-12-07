@@ -44,7 +44,8 @@ key every channel already produces:
 - **Spending online** requires a signed-in account with a verified phone. A typed phone is never
   enough to spend.
 - **Spending at the till** requires an online claim (§6) against a phone the customer states in
-  person. OTP confirmation at the till is out of scope (§12).
+  person, and the customer's authorisation (§6a): a one-time code to the number's WhatsApp when the
+  store has a sender, otherwise the cashier confirming the masked name within a per-sale cap.
 
 ## 3. The ledger
 
@@ -127,8 +128,10 @@ without a loyalty tender; only who paid changes. The amount still to collect on 
 Every till sale is replayed and a replay is never refused, so a balance can only be protected
 **before** the sale (same reasoning as coupon claims).
 
-- `GET /api/pos/v1/loyalty/lookup?phone=` — the wallet's spendable balances, the programme rules
-  and a display name (the registered account's, else the latest order's). Read-only.
+- `GET /api/pos/v1/loyalty/lookup?phone=` — the wallet's spendable balances, the programme rules,
+  how a spend will be authorised (`verification`: `otp` | `name` | `off`, §6a) and a **masked**
+  display name — first name and the initial of the last ("Mona H."), from the registered account,
+  else the latest order. Typing a number into a till never reveals who owns it. Read-only.
 - `POST /api/pos/v1/loyalty/claim` `{phone, credit, points}` — under the wallet lock, checks the
   amounts against the balance less other held claims and the programme rules (minimum, maximum
   share of the ticket total sent), then **holds** them (`loyalty_claims`). A hold has no time
@@ -162,6 +165,31 @@ Every till sale is replayed and a replay is never refused, so a balance can only
   when the event replays.
 - Applying a balance needs no extra permission (it is the customer's money); every claim, redeem
   and release is audited with the cashier.
+
+### 6a. The customer authorises a till spend (review #3)
+
+**Decision — a default for the owner to confirm.** A phone number is not proof that the person at
+the counter owns the balance, so:
+
+- **With a WhatsApp sender** (the platform's code channel is WhatsApp, `OTP_CHANNEL=whatsapp`, and
+  the store has an active linked number — the same test as phone verification's
+  `resolveOtpProvider`): the claim sends a six-digit code through the existing `OtpProvider`
+  (`purpose: "till_spend"`, the message names the amount) to the wallet's number. The hold pays
+  nothing until `POST /api/pos/v1/loyalty/claims/{id}/verify` accepts the code (ten minutes, five
+  tries; the fifth wrong code releases the hold; a code that cannot be sent releases it at once;
+  the daily sweep releases a hold whose code expired unentered). No per-sale cap applies. A live
+  sale on an unverified hold is refused; a replayed one is debited and is an anomaly
+  (`claim_unverified`).
+- **Without one** (today, for every store, until Meta's authentication template is approved): the
+  cashier must confirm the masked name with the customer (`nameConfirmed: true` on the claim, a
+  checkbox at the till), and a claim may not exceed the merchant's **per-sale cap**
+  (`tillSpendLimit`, default **100.00**). The `loyalty.claimed` audit event records the check
+  (`name_confirmed`), the masked name shown and the cap.
+- The merchant can switch spending at the till **off** (`tillSpendEnabled`, default on): the claim
+  is refused; looking up and earning still work.
+- Both settings are on the loyalty settings page (`loyalty:manage`). Audit events:
+  `loyalty.claim_verified`, `loyalty.claim_code_wrong`, and `loyalty.claim_released` with reasons
+  `otp_failed`, `otp_send_failed`, `code_expired`.
 
 ## 7. Cancellations and refunds
 
@@ -228,7 +256,7 @@ fiscal documents are byte-identical; existing ordering, POS, refund and fiscal t
 
 ## 13. Out of scope
 
-OTP confirmation of the customer's phone at the till; points as a price reduction (discount) for
+Points as a price reduction (discount) for
 VAT; earning or spending in the WhatsApp chat (WhatsApp orders do earn on completion); refunds of
 web orders (no refund path exists); expiring store credit; tiers, birthday bonuses, referral points;
 points on delivery fees; transferring balances between phones; a customer-facing ledger history

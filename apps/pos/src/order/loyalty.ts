@@ -3,10 +3,20 @@ import { planRedemption, toMinor, fromMinor, DEFAULT_LOYALTY_RULES, type Redempt
 /** What the till learned from `window.pos.loyaltyLookup` (G13). */
 export type TillCustomer = {
   phone: string;
+  /** Masked by the server: first name and the initial of the last ("Mona H."). */
   name: string | null;
   credit: number;
   points: number;
-  rules: { creditEnabled: boolean; pointsEnabled: boolean; pointValue: string; minRedeemPoints: number; maxRedeemPercent: number; earnPoints: number; earnPerAmount: string; expiryMonths: number };
+  rules: {
+    creditEnabled: boolean; pointsEnabled: boolean; pointValue: string; minRedeemPoints: number; maxRedeemPercent: number;
+    earnPoints: number; earnPerAmount: string; expiryMonths: number; tillSpendEnabled: boolean; tillSpendLimit: string;
+  };
+  /**
+   * How a spend is authorised (review #3): `otp` — a code goes to the
+   * customer's WhatsApp; `name` — the cashier confirms the masked name, up to
+   * `rules.tillSpendLimit` a sale; `off` — the merchant turned it off.
+   */
+  verification: "otp" | "name" | "off";
 };
 
 /** A number worth looking up — the till's sentinel and fragments are not. Mirrors the server's `walletKey`. */
@@ -20,14 +30,31 @@ export function isUsablePhone(phone: string): boolean {
  * and minimum, then credit), on the ticket's FINAL total.
  */
 export function planTillRedemption(customer: TillCustomer, ticketTotal: number, use: { credit: boolean; points: boolean }): RedemptionPlan {
-  return planRedemption({
+  const rules = { ...DEFAULT_LOYALTY_RULES, ...customer.rules };
+  const plan = planRedemption({
     totalMinor: toMinor(ticketTotal),
     creditMinor: toMinor(customer.credit),
     points: customer.points,
-    rules: { ...DEFAULT_LOYALTY_RULES, ...customer.rules },
+    rules,
     useCredit: use.credit,
     usePoints: use.points,
   });
+  if (customer.verification !== "name") return plan;
+  // No code can reach the customer: the server allows at most the merchant's
+  // per-sale cap, so ask for no more (points first, as the plan does).
+  const limit = toMinor(rules.tillSpendLimit);
+  const value = toMinor(rules.pointValue);
+  let points = value > 0 ? Math.min(plan.points, Math.floor(limit / value)) : 0;
+  if (points < Math.max(1, rules.minRedeemPoints)) points = 0;
+  const pointsValueMinor = points * value;
+  return { points, pointsValueMinor, creditMinor: Math.max(0, Math.min(plan.creditMinor, limit - pointsValueMinor)) };
+}
+
+/** Why the till may not spend this customer's balance right now, or null when it may (review #3). */
+export function tillSpendBlock(customer: TillCustomer, nameConfirmed: boolean): string | null {
+  if (customer.verification === "off") return "Paying with credit or points at the till is switched off for this store";
+  if (customer.verification === "name" && !nameConfirmed) return "Confirm the customer's name before using the balance";
+  return null;
 }
 
 export type BalanceTender = { method: "store_credit" | "points"; amount: number };

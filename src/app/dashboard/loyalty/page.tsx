@@ -94,6 +94,18 @@ export default async function LoyaltyPage({ searchParams }: { searchParams: Prom
                 Points are earned on what the customer paid after discounts (VAT included, delivery excluded) when an order completes,
                 and are paid out as a tender — the receipt&apos;s amounts and VAT do not change. Store credit never expires.
               </p>
+              <fieldset className="grid gap-2 rounded-lg border border-border p-3">
+                <legend className="px-1 text-xs font-medium text-muted-foreground">Spending at the till</legend>
+                <label className="flex items-center gap-2"><input type="checkbox" name="tillSpendEnabled" defaultChecked={rules.tillSpendEnabled} /> Customers may pay with credit or points at the till</label>
+                <label className="grid gap-1">
+                  Most a till may take from a balance per sale without a code ({cur})
+                  <input name="tillSpendLimit" inputMode="decimal" defaultValue={rules.tillSpendLimit} className={inputCls} />
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  With a WhatsApp number linked for one-time codes, the customer receives a code to give the cashier and this limit does not apply.
+                  Without one, the cashier confirms the customer&apos;s name (shown as first name and last initial) and the limit applies.
+                </p>
+              </fieldset>
               <SubmitButton size="sm">Save</SubmitButton>
             </ToastForm>
           </Card>

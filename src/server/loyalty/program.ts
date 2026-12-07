@@ -17,6 +17,8 @@ export function rulesFromRow(row: LoyaltyProgram): LoyaltyRules {
     minRedeemPoints: row.minRedeemPoints,
     maxRedeemPercent: row.maxRedeemPercent,
     expiryMonths: row.expiryMonths,
+    tillSpendEnabled: row.tillSpendEnabled,
+    tillSpendLimit: Number(row.tillSpendLimit).toFixed(2),
   };
 }
 
@@ -54,6 +56,7 @@ function validate(rules: LoyaltyRules): void {
   intIn(rules.minRedeemPoints, 1, 10_000_000, "Minimum points");
   intIn(rules.maxRedeemPercent, 1, 100, "Maximum share");
   intIn(rules.expiryMonths, 1, 60, "Expiry");
+  moneyMin(rules.tillSpendLimit, "Till spending limit");
 }
 
 /**
@@ -66,6 +69,8 @@ export async function updateLoyaltyProgram(actor: LoyaltyActor, rules: LoyaltyRu
     ...rules,
     earnPerAmount: Number(rules.earnPerAmount).toFixed(2),
     pointValue: Number(rules.pointValue).toFixed(2),
+    tillSpendEnabled: rules.tillSpendEnabled ?? DEFAULT_LOYALTY_RULES.tillSpendEnabled,
+    tillSpendLimit: Number(rules.tillSpendLimit ?? DEFAULT_LOYALTY_RULES.tillSpendLimit).toFixed(2),
   };
   validate(next);
   return withTenant(actor.tenantId, async (tx) => {

@@ -19,7 +19,7 @@ describe("an offline till sale replays with its loyalty block (G13)", () => {
     await updateLoyaltyProgram(actor, { ...DEFAULT_LOYALTY_RULES, creditEnabled: true, pointsEnabled: true });
     await adjustLoyaltyBalance(actor, { phone: PHONE, currency: "credit", amount: 30, reason: "x" });
     const total = computeCartTotals(await getCheckoutPricing(tenantId), [{ unitPrice: 100, quantity: 1 }], 0).total;
-    const claim = await claimLoyalty(ctx, { phone: PHONE, credit: 30, points: 0, ticketTotal: total });
+    const claim = await claimLoyalty(ctx, { phone: PHONE, credit: 30, points: 0, ticketTotal: total, nameConfirmed: true });
     const cash = Math.round((total - 30) * 100) / 100;
     const event = {
       eventId: crypto.randomUUID(), deviceId: ctx.deviceId, seq: 1, type: "sale.recorded",

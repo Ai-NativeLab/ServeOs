@@ -421,6 +421,7 @@ export const ar: ArabicMessages = {
   "email.otp.body": "أدخل هذا الرمز في صفحة حسابك لتأكيد رقم هاتفك:",
   "email.otp.expiry": "تنتهي صلاحية الرمز خلال {duration}. لا تشاركه مع أي شخص.",
   "otp.whatsappMessage": "{store}: رمز التحقق الخاص بك هو {code}. تنتهي صلاحيته خلال {duration}. لا تشاركه مع أي شخص.",
+  "otp.tillSpendMessage": "{store}: لدفع {amount} من نقاطك أو رصيدك في المتجر، أعطِ الكاشير هذا الرمز: {code}. ينتهي خلال {duration}. إن لم تكن في المتجر فلا تشاركه.",
   // Coupons and promotions (#225).
   "checkout.couponLabel": "كود الخصم",
   "checkout.couponPlaceholder": "أدخل الكود",

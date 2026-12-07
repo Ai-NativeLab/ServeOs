@@ -26,6 +26,14 @@ export type LoyaltyRules = {
   maxRedeemPercent: number;
   /** How long an earning stays spendable, 1–60 months. */
   expiryMonths: number;
+  /** Whether a till may spend a balance at all (review #3). Earning at the till is unaffected. */
+  tillSpendEnabled: boolean;
+  /**
+   * The most a till may spend from a balance in one sale when the customer
+   * cannot be sent a one-time code (no WhatsApp sender) and the cashier only
+   * confirms the masked name. e.g. "100.00".
+   */
+  tillSpendLimit: string;
 };
 
 export const DEFAULT_LOYALTY_RULES: LoyaltyRules = {
@@ -37,6 +45,8 @@ export const DEFAULT_LOYALTY_RULES: LoyaltyRules = {
   minRedeemPoints: 100,
   maxRedeemPercent: 50,
   expiryMonths: 12,
+  tillSpendEnabled: true,
+  tillSpendLimit: "100.00",
 };
 
 export function toMinor(amount: number | string): number {
@@ -183,6 +193,19 @@ export function pointsToExpire(entries: PointsEntry[], heldPoints: number, now: 
     }
   }
   return out;
+}
+
+/**
+ * What the till may show of a customer's name (review #3): the first name and
+ * the initial of the last — "Mona Ahmed Hassan" → "Mona H." — enough for the
+ * cashier to confirm with the person at the counter, not enough to learn who
+ * owns a number by typing it in.
+ */
+export function maskName(name: string | null | undefined): string | null {
+  const parts = (name ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts.length === 1) return parts[0];
+  return `${parts[0]} ${Array.from(parts[parts.length - 1])[0]}.`;
 }
 
 /** `date` plus whole calendar months (clamped to the month's last day). */

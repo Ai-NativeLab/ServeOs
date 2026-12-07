@@ -390,6 +390,7 @@ export const en = {
   "email.otp.body": "Enter this code on your account page to confirm your phone number:",
   "email.otp.expiry": "The code expires in {duration}. Never share it with anyone.",
   "otp.whatsappMessage": "{store}: your verification code is {code}. It expires in {duration}. Never share it with anyone.",
+  "otp.tillSpendMessage": "{store}: to pay {amount} from your points or store credit at the counter, give the cashier this code: {code}. It expires in {duration}. If you are not at the store, do not share it.",
   // Coupons and promotions (#225).
   "checkout.couponLabel": "Promo code",
   "checkout.couponPlaceholder": "Enter a code",

@@ -456,6 +456,13 @@
       "when": 1796679129172,
       "tag": "0064_loyalty_append_only",
       "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "7",
+      "when": 1796679327081,
+      "tag": "0065_loyalty_till_spend_check",
+      "breakpoints": true
     }
   ]
 }

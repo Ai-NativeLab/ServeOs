@@ -73,7 +73,7 @@ describe("replayed till sales debit what was tendered (review #1)", () => {
   it("hold 1.00, tender 500 in credit: the wallet is debited 500, the anomaly is audited, the owner alerted, and a refund must give 500 back to credit", async () => {
     const s = await store();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 1000, reason: "x" });
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 1, points: 0, ticketTotal: s.totalFor(5) });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 1, points: 0, ticketTotal: s.totalFor(5), nameConfirmed: true });
     const sale = await s.replay({ quantity: 5, balance: [{ method: "store_credit", amount: 500 }], loyalty: { phone: PHONE, claimId: claim.claimId } });
 
     const rows = await ledgerFor(s.tenantId, sale.orderId);
@@ -114,7 +114,7 @@ describe("replayed till sales debit what was tendered (review #1)", () => {
   it("a tender within the hold debits the tendered amount, not the hold, and is no anomaly", async () => {
     const s = await store();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "credit", amount: 100, reason: "x" });
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.totalFor(1) });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 50, points: 0, ticketTotal: s.totalFor(1), nameConfirmed: true });
     const sale = await s.replay({ balance: [{ method: "store_credit", amount: 30 }], loyalty: { phone: PHONE, claimId: claim.claimId } });
     const rows = await ledgerFor(s.tenantId, sale.orderId);
     expect(rows.filter((r) => r.entryType === "redeem").map((r) => r.amount)).toEqual(["-30.00"]);
@@ -136,7 +136,7 @@ describe("replayed till sales debit what was tendered (review #1)", () => {
     const s = await store();
     await adjustLoyaltyBalance(s.actor, { phone: PHONE, currency: "points", amount: 2000, reason: "x" });
     // The till claimed against a ticket total it reported as 200.00; the sale's real total is 114.00.
-    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 1000, ticketTotal: 200 });
+    const claim = await claimLoyalty(s.ctx, { phone: PHONE, credit: 0, points: 1000, ticketTotal: 200, nameConfirmed: true });
     const sale = await s.replay({ balance: [{ method: "points", amount: 100 }], loyalty: { phone: PHONE, claimId: claim.claimId } });
     const rows = await ledgerFor(s.tenantId, sale.orderId);
     expect(rows.filter((r) => r.entryType === "redeem").map((r) => [r.amount, r.valueAmount])).toEqual([["-1000", "100.00"]]);
