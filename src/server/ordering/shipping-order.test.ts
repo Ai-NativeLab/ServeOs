@@ -179,4 +179,23 @@ describe("placeOrder — shipping (S1)", () => {
     const pickup = await getOrder(tenantId, p.orderId);
     expect(pickup).toMatchObject({ fulfillmentType: "pickup", deliveryFee: "0.00", shippingZoneId: null, shippingAddress: null });
   });
+
+  it("ships outside a retailer's opening hours — only the pause switch stops a shipped order", async () => {
+    const { tenantId, branch, product } = await premisesTenant("ship-afterhours");
+    const z = await createShippingZone(tenantId, zone);
+    // Open 10:00–11:00 every day; 03:00 Cairo time is closed.
+    await updateBranchOrdering(tenantId, branch.id, {
+      openingHours: Array.from({ length: 7 }, (_, day) => ({ day, open: "10:00", close: "11:00", closed: false })),
+    });
+    const night = new Date("2026-12-09T01:00:00Z");
+    await expect(placeOrder(tenantId, {
+      branchId: branch.id, fulfillmentType: "pickup", customerName: "Ahmed", customerPhone: "01012345678",
+      lines: [{ productId: product.id, quantity: 1, selectedOptionIds: [] }], now: night,
+    })).rejects.toMatchObject({ code: "branch_not_accepting_orders" });
+    await expect(placeOrder(tenantId, shipped(branch.id, product.id, z.id, { now: night }))).resolves.toBeTruthy();
+
+    await updateBranchOrdering(tenantId, branch.id, { acceptingOrders: false });
+    await expect(placeOrder(tenantId, shipped(branch.id, product.id, z.id, { now: night })))
+      .rejects.toMatchObject({ code: "branch_not_accepting_orders" });
+  });
 });

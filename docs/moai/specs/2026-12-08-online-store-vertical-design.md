@@ -128,7 +128,9 @@ offered beside pickup and delivery. Restaurants and timber never see it.
 - the address is required: governorate (from the zone's list), city/district, street
   address; building/floor and landmark optional; each trimmed and length-capped;
 - a shipped order is not scheduled (`scheduledFor` refused): it ships, it is not
-  timed to a slot;
+  timed to a slot. For the same reason opening hours do not bound it — only the
+  branch's pause switch (and `isActive`) does, so a retailer's shipping keeps
+  taking orders overnight while pickup and delivery keep today's hours rule;
 - fee = `computeShippingFee` in `src/lib/order-totals.ts`: the zone fee, or 0 when the
   merchandise subtotal after discounts reaches the free-shipping threshold. It flows
   into `computeOrderTotals` in the existing `deliveryFee` slot, so totals, VAT,

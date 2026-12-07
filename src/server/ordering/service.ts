@@ -334,7 +334,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // 1. Branch + orderability
     const [branch] = await tx.select().from(branches).where(eq(branches.id, input.branchId)).limit(1);
     if (!branch) throw new OrderValidationError("unknown branch");
-    if (scheduledFor) {
+    if (input.fulfillmentType === "shipping") {
+      // A parcel is not handed over at the counter, so opening hours do not
+      // bound it — only the branch being live and not paused (S1).
+      if (!branch.isActive || !branch.acceptingOrders) throw new BranchNotAcceptingOrdersError();
+    } else if (scheduledFor) {
       if (!isBranchOrderableAt(branch, tz, scheduledFor)) throw new InvalidScheduleError("closed_at_time");
     } else if (!isBranchOrderableAt(branch, tz, now)) {
       throw new BranchNotAcceptingOrdersError();
