@@ -6,3 +6,5 @@ export { businessDayWindow, localDate, previousDate, type BusinessDayWindow } fr
 export { orderTenderLayer, type OrderTenderTotals } from "./order-tender";
 export { exceptionFingerprint, type ExceptionDraft } from "./types";
 export { cashDrawerLayer, type CashDrawerTotals, type DrawerRow } from "./cash-drawer";
+export { settlementBatches, settlementLines, type SettlementBatchRow, type SettlementLineRow } from "./schema";
+export { importSettlement, settlementLayer, SETTLEMENT_LAG_DAYS, SettlementImportError, type SettlementAvailability, type SettlementTotals } from "./settlement";

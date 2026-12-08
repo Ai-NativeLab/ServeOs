@@ -82,11 +82,27 @@ export type ParsedWebhook = {
   };
 };
 
+/**
+ * One transaction a payout settles (#50). Money is signed integer minor units:
+ * a refund line's `grossMinor` is negative, and `netMinor = grossMinor − feeMinor`.
+ * `type` defaults to `payment`.
+ */
+export type SettlementLine = {
+  processorTxnId: string;
+  type?: "payment" | "refund" | "fee" | "adjustment";
+  grossMinor: number;
+  feeMinor: number;
+  netMinor: number;
+};
+
 export type SettlementBatch = {
   externalBatchId: string;
+  /** YYYY-MM-DD: the day the bank credit landed. */
   payoutDate: string;
   currency: string;
-  lines: { processorTxnId: string; grossMinor: number; feeMinor: number; netMinor: number }[];
+  /** The bank credit the provider reports for the batch, when it reports one. */
+  reportedNetMinor?: number;
+  lines: SettlementLine[];
 };
 
 /**

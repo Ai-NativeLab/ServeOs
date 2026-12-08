@@ -105,3 +105,60 @@ export const reconciliationExceptions = pgTable("reconciliation_exceptions", {
 
 export type ReconciliationRun = typeof reconciliationRuns.$inferSelect;
 export type ReconciliationException = typeof reconciliationExceptions.$inferSelect;
+
+export type SettlementLineType = "payment" | "refund" | "fee" | "adjustment";
+export type SettlementMatchStatus = "matched" | "unmatched_in_serveos" | "amount_mismatch" | "fee_only" | "adjustment" | "duplicate";
+
+/**
+ * One payout the gateway reports (design Part B, canonical name). Imported once
+ * per `(tenant, provider, external_batch_id)`; append-only — matching happens
+ * at import and is never rewritten.
+ */
+export const settlementBatches = pgTable("settlement_batches", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(),
+  externalBatchId: text("external_batch_id").notNull(),
+  payoutDate: date("payout_date", { mode: "string" }).notNull(),
+  currency: text("currency").notNull(),
+  /** Σ over the lines, minor units. */
+  grossMinor: bigint("gross_minor", { mode: "number" }).notNull(),
+  feeMinor: bigint("fee_minor", { mode: "number" }).notNull(),
+  netMinor: bigint("net_minor", { mode: "number" }).notNull(),
+  /** The bank credit the provider itself reports for the batch, when it does. */
+  reportedNetMinor: bigint("reported_net_minor", { mode: "number" }),
+  lineCount: integer("line_count").notNull(),
+  importedByUserId: uuid("imported_by_user_id"),
+  fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("settlement_batches_external").on(t.tenantId, t.provider, t.externalBatchId),
+  index("settlement_batches_payout").on(t.tenantId, t.payoutDate),
+]);
+
+/** One transaction a payout claims to settle, matched to a tender or refund by `processor_txn_id`. Signed: a refund's gross is negative; net = gross − fee. */
+export const settlementLines = pgTable("settlement_lines", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  batchId: uuid("batch_id").notNull().references(() => settlementBatches.id, { onDelete: "cascade" }),
+  provider: text("provider").notNull(),
+  processorTxnId: text("processor_txn_id").notNull(),
+  type: text("type").$type<SettlementLineType>().notNull(),
+  grossMinor: bigint("gross_minor", { mode: "number" }).notNull(),
+  feeMinor: bigint("fee_minor", { mode: "number" }).notNull(),
+  netMinor: bigint("net_minor", { mode: "number" }).notNull(),
+  matchStatus: text("match_status").$type<SettlementMatchStatus>().notNull(),
+  /** What ServeOS recorded for the matched row (tender amount, or the refund amount negated). */
+  expectedMinor: bigint("expected_minor", { mode: "number" }),
+  orderPaymentId: uuid("order_payment_id"),
+  refundPaymentId: uuid("refund_payment_id"),
+  orderId: uuid("order_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  check("settlement_lines_type", sql`${t.type} in ('payment','refund','fee','adjustment')`),
+  index("settlement_lines_txn").on(t.tenantId, t.provider, t.processorTxnId),
+  index("settlement_lines_batch").on(t.batchId),
+]);
+
+export type SettlementBatchRow = typeof settlementBatches.$inferSelect;
+export type SettlementLineRow = typeof settlementLines.$inferSelect;

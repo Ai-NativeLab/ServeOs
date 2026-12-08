@@ -26,6 +26,8 @@ export type FakeGatewayOptions = {
   checkoutBase?: string;
   /** What `inquireTransaction` does: answer from the fake's ledger (default), or not. */
   inquiry?: "ok" | "unreachable" | "not_found";
+  /** What `fetchSettlement` returns (#50). Absent: it throws `GatewaySettlementUnsupportedError`, as Paymob does. */
+  settlement?: SettlementBatch[];
 };
 
 /**
@@ -113,9 +115,10 @@ export class FakeGateway implements PaymentGateway {
     return paymob.parseWebhook(raw);
   }
 
-  async fetchSettlement(_range: { from: Date; to: Date }): Promise<SettlementBatch[]> {
-    void _range;
-    throw new GatewaySettlementUnsupportedError("fake");
+  async fetchSettlement(range: { from: Date; to: Date }): Promise<SettlementBatch[]> {
+    this.calls.push({ op: "fetchSettlement", input: range });
+    if (!this.opts.settlement) throw new GatewaySettlementUnsupportedError("fake");
+    return this.opts.settlement.map((b) => ({ ...b, lines: b.lines.map((l) => ({ ...l })) }));
   }
 
   async inquireTransaction(input: { processorTxnId: string }): Promise<TransactionInquiryResult> {
