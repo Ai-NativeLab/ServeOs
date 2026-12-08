@@ -5,3 +5,4 @@ export { toMinor, formatMinor, ties, TIE_TOLERANCE_MINOR } from "./minor";
 export { businessDayWindow, localDate, previousDate, type BusinessDayWindow } from "./business-day";
 export { orderTenderLayer, type OrderTenderTotals } from "./order-tender";
 export { exceptionFingerprint, type ExceptionDraft } from "./types";
+export { cashDrawerLayer, type CashDrawerTotals, type DrawerRow } from "./cash-drawer";
