@@ -505,17 +505,21 @@ export async function addTender(
 
   let completedDeposit = false;
   const receipt = await withTenant(ctx.tenantId, async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
+    // #232 review: the order row is LOCKED before anything is read from it, so
+    // every other writer of this order's money (the dashboard's "record
+    // balance", a cancel, a confirmation) is serialized with this tender. An
+    // unlocked read let the dashboard and the till both pass the cap below
+    // and record the balance twice, or put cash on an order cancelled a
+    // moment earlier.
+    const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).for("update").limit(1);
     if (!order) throw new PosSaleError("Unknown order");
     // #165: an offline payment awaiting verification is settled in the
     // payments queue (payments:confirm), never at the till. Any tender here —
     // partial or full — would rewrite paymentStatus and disarm the fulfilment
     // gate without that authorization or its audit row (#187 review).
     if (order.paymentStatus === "pending_verification") throw new PaymentNeedsVerificationError();
-    // #232: the balance of a deposit order is taken only once its deposit is
-    // confirmed, and never on a closed order.
+    // #232: the balance of a deposit order is taken only once its deposit is confirmed.
     if (order.depositAmount !== null && order.paymentStatus === "unpaid") throw new PosSaleError("The deposit on this order is not confirmed yet");
-    if (order.depositAmount !== null && (order.status === "cancelled" || order.status === "rejected")) throw new PosSaleError("This order is cancelled");
 
     const existingTenders = await tx.select().from(orderPayments).where(eq(orderPayments.orderId, orderId));
     const already = existingTenders.find((t) => t.clientPaymentId === tender.clientPaymentId);
@@ -524,6 +528,10 @@ export async function addTender(
     const total = Number(order.total);
 
     if (!already) {
+      // A closed order takes no new money — checked under the lock, so a
+      // cancel that committed first always wins. (A retry of a tender recorded
+      // before the cancel stays idempotent and is answered below.)
+      if (order.status === "cancelled" || order.status === "rejected") throw new PosSaleError(`This order is ${order.status}`);
       if (paidBefore + tender.amount > total + 0.001) {
         throw new PosSaleError("Tender exceeds the amount due");
       }
@@ -557,7 +565,9 @@ export async function addTender(
     const paidAmount = round2(after.reduce((s, t) => s + Number(t.amount), 0));
     const paymentStatus: "paid" | "partially_paid" = paidAmount >= total - 0.001 ? "paid" : "partially_paid";
 
-    await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, orderId));
+    // A retry records nothing, so it changes nothing either (the order may
+    // since have been refunded or cancelled).
+    if (!already) await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, orderId));
     completedDeposit = !already && order.depositAmount !== null && paymentStatus === "paid";
 
     // Only a genuinely new tender advances the chain — a retried clientPaymentId

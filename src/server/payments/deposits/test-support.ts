@@ -6,9 +6,15 @@
  * balance 109.80.
  */
 import { eq } from "drizzle-orm";
+import { db, pool } from "@/db/client";
+import { tenants } from "@/server/tenancy/schema";
 import { withTenant } from "@/db/with-tenant";
 import { orders } from "@/server/ordering/schema";
-import { placeOrder, type PlaceOrderInput } from "@/server/ordering/service";
+import { placeOrder, confirmOrderPayment, type PlaceOrderInput } from "@/server/ordering/service";
+import { createPairingCode, redeemPairingCode, resolveDevice } from "@/server/pos/service";
+import { openShift } from "@/server/pos/shifts";
+import type { PosCashierContext } from "@/server/pos/require-cashier";
+import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { orderPayments } from "@/server/pos/tender-schema";
 import { auditEvents } from "@/server/audit/schema";
 import { notifications } from "@/server/notifications/schema";
@@ -49,6 +55,63 @@ export async function cardDepositOrder(s: DepositSeed) {
   await startOrderPayment(s.tenantId, { orderId: placed.orderId, payerEmail: "mona@example.com" });
   const [attempt] = await withTenant(s.tenantId, (tx) => tx.select().from(paymentAttempts).where(eq(paymentAttempts.orderId, placed.orderId)));
   return { orderId: placed.orderId, attempt };
+}
+
+/** An InstaPay deposit order the merchant has confirmed: 27.00 taken by hand, `partially_paid`. */
+export async function confirmedOfflineDepositOrder(s: DepositSeed) {
+  const placed = await webOrder(s, { paymentMethod: "instapay", paymentReference: `IP-${Math.random().toString(36).slice(2, 8)}` });
+  await confirmOrderPayment(s.tenantId, placed.orderId, s.ownerId);
+  return placed;
+}
+
+/** A paired till in the deposit store with the owner signed in and a drawer open, so it can take cash. */
+export async function tillWithOpenShift(s: DepositSeed): Promise<PosCashierContext> {
+  // The till refuses a store that is not live (#164).
+  await db.update(tenants).set({ status: "active" }).where(eq(tenants.id, s.tenantId));
+  const { code } = await createPairingCode(s.tenantId, s.branchId, "counter", s.ownerId);
+  const { deviceToken } = await redeemPairingCode(code);
+  const device = (await resolveDevice(deviceToken))!;
+  const ctx: PosCashierContext = {
+    tenantId: s.tenantId, branchId: s.branchId, deviceId: device.deviceId, cashierUserId: s.ownerId,
+    cashierName: "Owner", permissions: [], fingerprint: emptyFingerprint(),
+  };
+  await openShift(ctx, { openingFloat: 200 });
+  return ctx;
+}
+
+/**
+ * Forces a race open instead of hoping for one (the technique of
+ * `purchasing/locking.test.ts`): a rival transaction holds the order row
+ * `FOR UPDATE`, the callers under test are started one after another and each
+ * is left blocked on that row, then the rival commits and they run in the
+ * order they queued. Only backends waiting on a lock in this database count.
+ */
+export async function holdOrderRow(tenantId: string, orderId: string) {
+  const rival = await pool.connect();
+  await rival.query("BEGIN");
+  await rival.query("SELECT set_config('app.tenant_id', $1, true)", [tenantId]);
+  await rival.query("SELECT id FROM orders WHERE id = $1 FOR UPDATE", [orderId]);
+  let released = false;
+  return {
+    /** Resolves once `n` backends are blocked on a lock; fails the test if they never are. */
+    async waitForBlocked(n: number): Promise<void> {
+      for (let i = 0; i < 400; i++) {
+        // Statistics views are snapshotted once per transaction: refresh it, or every poll sees the first.
+        await rival.query("SELECT pg_stat_clear_snapshot()");
+        const { rows } = await rival.query<{ c: number }>(
+          "SELECT count(*)::int AS c FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()",
+        );
+        if (rows[0].c >= n) return;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      throw new Error(`expected ${n} backends blocked on the order row`);
+    },
+    async release(): Promise<void> {
+      if (released) return;
+      released = true;
+      try { await rival.query("COMMIT"); } finally { rival.release(); }
+    },
+  };
 }
 
 export async function orderState(tenantId: string, orderId: string) {
