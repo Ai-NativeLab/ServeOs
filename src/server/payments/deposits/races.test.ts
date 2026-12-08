@@ -42,7 +42,7 @@ describe("recording the balance from the dashboard and the till at once (#232 re
     let dashboard!: Promise<Settled<unknown>>;
     let counter!: Promise<Settled<unknown>>;
     try {
-      dashboard = settle(recordBalancePayment({ tenantId: s.tenantId, userId: s.ownerId }, { orderId, method: "card", reference: "terminal 4411", clientPaymentId: "dash-bal" }));
+      dashboard = settle(recordBalancePayment({ tenantId: s.tenantId, userId: s.ownerId }, { orderId, collectedVia: "card_terminal", reference: "terminal 4411", clientPaymentId: "dash-bal" }));
       await lock.waitForBlocked(1);
       counter = settle(addTender(till, orderId, { method: "card", amount: 109.8, clientPaymentId: "till-bal" }));
       await lock.waitForBlocked(2);

@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, numeric, jsonb, pgEnum, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, numeric, jsonb, pgEnum, uniqueIndex, index, check } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { tenants } from "@/server/tenancy/schema";
 import { branches } from "@/server/branches/schema";
@@ -11,6 +11,10 @@ export const posTenderMethodEnum = pgEnum("pos_tender_method", ["cash", "card", 
 export const posAdjustmentTypeEnum = pgEnum("pos_adjustment_type", [
   "line_discount", "order_discount", "line_void", "order_void",
 ]);
+
+/** #232 review: the ways a balance is recorded on the dashboard. Never plain counter cash — that goes through the till. */
+export const COLLECTED_VIA = ["courier", "bank_transfer", "card_terminal", "other"] as const;
+export type CollectedVia = (typeof COLLECTED_VIA)[number];
 
 /**
  * The money source of truth for a POS sale. One row per tender, so a split
@@ -39,8 +43,16 @@ export const orderPayments = pgTable("order_payments", {
   status: text("status"),
   /** Non-sensitive facts for settlement: gateway order id, integration id, source type, last 4, is_live, raw commission. */
   processorMeta: jsonb("processor_meta").$type<Record<string, unknown>>(),
+  /**
+   * #232 review: how a balance recorded on the DASHBOARD reached the store —
+   * money taken outside any till, so it is in no shift and no X/Z report. Null
+   * for every other tender (till, gateway, confirmed transfer). The daily
+   * "collected outside the till" report lists exactly these rows.
+   */
+  collectedVia: text("collected_via").$type<CollectedVia>(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
+  check("order_payments_collected_via", sql`${t.collectedVia} is null or ${t.collectedVia} in ('courier','bank_transfer','card_terminal','other')`),
   uniqueIndex("order_payments_order_client").on(t.orderId, t.clientPaymentId),
   index("order_payments_order").on(t.orderId),
   // One gateway transaction can never become two tenders.

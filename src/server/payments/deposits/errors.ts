@@ -31,7 +31,7 @@ export class BalanceDueError extends DomainError {
 /** Recording a balance on an order that has none to record (not a deposit order, deposit not confirmed, already paid, closed). */
 export class BalanceNotRecordableError extends DomainError {
   readonly code = "balance_not_recordable";
-  constructor(readonly reason: "not_deposit" | "deposit_unconfirmed" | "already_paid" | "closed") {
+  constructor(readonly reason: "not_deposit" | "deposit_unconfirmed" | "already_paid" | "closed" | "method_invalid" | "reference_required") {
     super(`Balance cannot be recorded: ${reason}`);
     this.name = "BalanceNotRecordableError";
   }
@@ -41,12 +41,16 @@ export class BalanceNotRecordableError extends DomainError {
       deposit_unconfirmed: "The deposit on this order is not confirmed yet.",
       already_paid: "This order is already paid in full.",
       closed: "This order is cancelled or rejected.",
+      method_invalid: "Choose how the balance was collected: by the courier, by bank transfer, on the card terminal, or other. Cash at the counter is taken at the till.",
+      reference_required: "Add a reference for this payment — the courier's name, or the transfer or terminal slip number.",
     }[this.reason];
     const ar = {
       not_deposit: "لا يوجد عربون على هذا الطلب، فلا يوجد باقٍ لتسجيله.",
       deposit_unconfirmed: "لم يتم تأكيد العربون على هذا الطلب بعد.",
       already_paid: "تم دفع هذا الطلب بالكامل.",
       closed: "هذا الطلب ملغى أو مرفوض.",
+      method_invalid: "اختر طريقة تحصيل الباقي: عن طريق المندوب، أو بتحويل بنكي، أو على ماكينة البطاقات، أو غير ذلك. النقد في المتجر يُحصَّل على نقطة البيع.",
+      reference_required: "أضف مرجعاً لهذه الدفعة — اسم المندوب، أو رقم التحويل أو إيصال الماكينة.",
     }[this.reason];
     return locale === "ar" ? ar : en;
   }

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { withTenant } from "@/db/with-tenant";
 import { orders } from "@/server/ordering/schema";
-import { confirmOrderPayment, transitionStatus, markPaid } from "@/server/ordering/service";
+import { confirmOrderPayment, transitionStatus, markPaid, listOrders, toOrderRow } from "@/server/ordering/service";
 import { addTender } from "@/server/pos/record-sale";
 import { setGatewayTransportForTests } from "@/server/payments/gateway/registry";
 import { ingestGatewayWebhook } from "@/server/payments/gateway/webhook";
@@ -9,9 +9,9 @@ import { paymobCallback } from "@/server/payments/gateway/test-support";
 import { reconcileMissingReceipts } from "@/server/fiscal/finalize";
 import { etaTenantConfig, etaSubmissions } from "@/server/fiscal/schema";
 import { activateFiscal } from "@/server/pos/test-helpers";
-import { getOrderBalance, recordBalancePayment, cashToCollect } from "./balance";
+import { getOrderBalance, recordBalancePayment, cashToCollect, orderBalances } from "./balance";
 import { BalanceDueError, BalanceNotRecordableError } from "./errors";
-import { seedDepositStore, webOrder, cardDepositOrder, orderState, DEPOSIT_20, BALANCE_20, ONE_ITEM_TOTAL, type DepositSeed } from "./test-support";
+import { seedDepositStore, webOrder, cardDepositOrder, orderState, tillWithOpenShift, DEPOSIT_20, BALANCE_20, ONE_ITEM_TOTAL, type DepositSeed } from "./test-support";
 import { eq } from "drizzle-orm";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import type { PosCashierContext } from "@/server/pos/require-cashier";
@@ -42,7 +42,7 @@ describe("balance due on a deposit order (#232)", () => {
     const orderId = await paidDepositOrder(s);
     for (const to of ["confirmed", "preparing", "ready"] as const) await transitionStatus(s.tenantId, orderId, to, s.ownerId);
     await expect(transitionStatus(s.tenantId, orderId, "completed", s.ownerId)).rejects.toBeInstanceOf(BalanceDueError);
-    await recordBalancePayment(actor(s), { orderId, method: "cash", clientPaymentId: "bal-1" });
+    await recordBalancePayment(actor(s), { orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "bal-1" });
     await transitionStatus(s.tenantId, orderId, "completed", s.ownerId);
     expect((await orderState(s.tenantId, orderId)).order.status).toBe("completed");
   });
@@ -50,8 +50,8 @@ describe("balance due on a deposit order (#232)", () => {
   it("records exactly the server's balance as one tender, marks the order paid and audits it, once", async () => {
     const s = await seedDepositStore();
     const orderId = await paidDepositOrder(s);
-    const first = await recordBalancePayment(actor(s), { orderId, method: "card", reference: "POS-77", clientPaymentId: "bal-1" });
-    const again = await recordBalancePayment(actor(s), { orderId, method: "card", clientPaymentId: "bal-1" });
+    const first = await recordBalancePayment(actor(s), { orderId, collectedVia: "card_terminal", reference: "POS-77", clientPaymentId: "bal-1" });
+    const again = await recordBalancePayment(actor(s), { orderId, collectedVia: "card_terminal", reference: "POS-77", clientPaymentId: "bal-1" });
     expect(first).toMatchObject({ amount: BALANCE_20, idempotent: false });
     expect(again).toMatchObject({ amount: BALANCE_20, idempotent: true });
     const st = await orderState(s.tenantId, orderId);
@@ -61,7 +61,7 @@ describe("balance due on a deposit order (#232)", () => {
     const audits = st.audits.filter((a) => a.action === "payment.balance_recorded");
     expect(audits).toHaveLength(1);
     expect(audits[0].metadata).toMatchObject({ amount: BALANCE_20, method: "card", deposit: DEPOSIT_20 });
-    await expect(recordBalancePayment(actor(s), { orderId, method: "cash", clientPaymentId: "bal-2" })).rejects.toMatchObject({ reason: "already_paid" });
+    await expect(recordBalancePayment(actor(s), { orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "bal-2" })).rejects.toMatchObject({ reason: "already_paid" });
   });
 
   it("refuses an order without a deposit, an unconfirmed deposit and a cancelled order", async () => {
@@ -69,16 +69,16 @@ describe("balance due on a deposit order (#232)", () => {
     const noDeposit = await seedDepositStore({ policy: false });
     const s = await seedDepositStore();
     const cashOrder = await webOrder(noDeposit, { paymentMethod: "cash" });
-    await expect(recordBalancePayment(actor(noDeposit), { orderId: cashOrder.orderId, method: "cash", clientPaymentId: "x" }))
+    await expect(recordBalancePayment(actor(noDeposit), { orderId: cashOrder.orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "x" }))
       .rejects.toMatchObject({ reason: "not_deposit" });
 
     const offline = await webOrder(s, { paymentMethod: "instapay", paymentReference: "IP-1" });
-    await expect(recordBalancePayment(actor(s), { orderId: offline.orderId, method: "cash", clientPaymentId: "x" }))
+    await expect(recordBalancePayment(actor(s), { orderId: offline.orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "x" }))
       .rejects.toBeInstanceOf(BalanceNotRecordableError);
 
     const orderId = await paidDepositOrder(s);
     await transitionStatus(s.tenantId, orderId, "cancelled", s.ownerId);
-    await expect(recordBalancePayment(actor(s), { orderId, method: "cash", clientPaymentId: "x" })).rejects.toMatchObject({ reason: "closed" });
+    await expect(recordBalancePayment(actor(s), { orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "x" })).rejects.toMatchObject({ reason: "closed" });
   });
 
   it("does not let 'mark paid' skip recording the balance on a deposit order", async () => {
@@ -116,7 +116,7 @@ describe("balance due on a deposit order (#232)", () => {
     const subs = () => withTenant(s.tenantId, (tx) => tx.select().from(etaSubmissions).where(eq(etaSubmissions.orderId, orderId)));
     expect(await subs()).toHaveLength(0);
 
-    await recordBalancePayment(actor(s), { orderId, method: "cash", clientPaymentId: "bal-1" });
+    await recordBalancePayment(actor(s), { orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "bal-1" });
     const filed = await subs();
     expect(filed).toHaveLength(1);
     expect(filed[0].docType).toBe("e_receipt");
@@ -129,5 +129,30 @@ describe("balance due on a deposit order (#232)", () => {
     const placed = await webOrder(s, { paymentMethod: "instapay", paymentReference: "IP-9" });
     await confirmOrderPayment(s.tenantId, placed.orderId, s.ownerId);
     expect((await getOrderBalance(s.tenantId, placed.orderId)).balance).toBe(BALANCE_20);
+  });
+
+  // #232 review: the dashboard orders list shows the balance due, as the design
+  // promises, and the till's queue reads the same figures — one query for the
+  // whole list, never one per deposit order.
+  it("lists what is still due on each open deposit order — counting partial till tenders — and nothing for the rest", async () => {
+    const s = await seedDepositStore();
+    const open = await paidDepositOrder(s);
+    const partlyCollected = await paidDepositOrder(s);
+    const till = await tillWithOpenShift(s);
+    await addTender(till, partlyCollected, { method: "cash", amount: 9.8, tenderedAmount: 10, clientPaymentId: "part" });
+    const settled = await paidDepositOrder(s);
+    await recordBalancePayment(actor(s), { orderId: settled, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "bal-s" });
+    const unconfirmed = await webOrder(s, { paymentMethod: "instapay", paymentReference: "IP-L" });
+    const cancelled = await paidDepositOrder(s);
+    await transitionStatus(s.tenantId, cancelled, "cancelled", s.ownerId);
+
+    const orders = await listOrders(s.tenantId, {});
+    const balances = await orderBalances(s.tenantId, orders);
+    expect(Object.fromEntries(balances)).toEqual({ [open]: BALANCE_20, [partlyCollected]: "100.00" });
+    expect(balances.has(unconfirmed.orderId)).toBe(false);
+
+    const rows = orders.map((o) => toOrderRow(o, balances.get(o.id) ?? null));
+    expect(rows.find((r) => r.id === open)?.balanceDue).toBe(BALANCE_20);
+    expect(rows.find((r) => r.id === settled)?.balanceDue).toBeNull();
   });
 });

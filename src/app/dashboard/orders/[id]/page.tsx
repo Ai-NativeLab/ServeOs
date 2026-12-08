@@ -199,13 +199,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         {balanceOpen && (
           <ToastForm action={recordBalanceAction.bind(null, id)} successMessage="Balance recorded — order paid" className="flex flex-wrap items-center gap-2">
             <input type="hidden" name="clientPaymentId" value={`dash:${randomUUID()}`} />
-            <select name="method" defaultValue="cash" aria-label="Balance paid by" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
-              <option value="cash">Cash</option>
-              <option value="card">Card</option>
+            {/* #232 review: money recorded here is OUTSIDE the till (no shift, no X/Z) — never plain cash. Counter cash is taken at the till. */}
+            <select name="collectedVia" defaultValue="courier" aria-label="Balance collected" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+              <option value="courier">Collected by courier</option>
+              <option value="bank_transfer">Bank transfer</option>
+              <option value="card_terminal">Card terminal</option>
               <option value="other">Other</option>
             </select>
-            <input name="reference" placeholder="Reference (optional)" className="h-9 w-40 rounded-md border border-input bg-transparent px-2 text-sm" />
+            <input name="reference" required placeholder="Reference (courier, transfer or slip no.)" className="h-9 w-64 rounded-md border border-input bg-transparent px-2 text-sm" />
             <SubmitButton>Record balance {Number(depositBalance).toFixed(2)}</SubmitButton>
+            <span className="w-full text-xs text-muted-foreground">Cash at the counter? Take it at the till so it is in the shift. Balances recorded here appear in the <Link href="/dashboard/payments/outside-till" className="underline">collected outside the till</Link> report.</span>
           </ToastForm>
         )}
         {order.paymentStatus === "unpaid" && order.depositAmount === null && (

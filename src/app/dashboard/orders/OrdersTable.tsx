@@ -32,6 +32,16 @@ function PaymentBadge({ status }: { status: string }) {
   );
 }
 
+/** #232: what is still due on a deposit order — the till or the courier collects this, not the total. */
+function BalanceDueBadge({ balanceDue }: { balanceDue: string | null }) {
+  if (!balanceDue) return null;
+  return (
+    <span data-testid="balance-due" className="inline-flex items-center rounded-full border border-status-danger-fg/30 bg-status-danger-fg/10 px-2 py-0.5 text-[10px] font-semibold text-status-danger-fg">
+      Balance due {Number(balanceDue).toFixed(2)}
+    </span>
+  );
+}
+
 /** A web order, a status change, or a till's queue landing after an outage —
  *  all of them change what belongs on this screen. */
 const ORDER_EVENTS: TenantEventType[] = ["orders.changed", "sync.applied"];
@@ -139,6 +149,7 @@ export function OrdersTable({ initial, timezone, realtime }: {
                     <span className="text-sm text-ink truncate">{r.customerName}</span>
                     <span className="font-mono text-sm">{Number(r.total).toFixed(2)}</span>
                   </div>
+                  {r.balanceDue && <div className="mt-1 text-right"><BalanceDueBadge balanceDue={r.balanceDue} /></div>}
                   <div className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5">
                       {r.fulfillmentType === "delivery"
@@ -197,7 +208,12 @@ export function OrdersTable({ initial, timezone, realtime }: {
                       </div>
                     </TableCell>
                     <TableCell className="font-mono text-sm text-right">{Number(r.total).toFixed(2)}</TableCell>
-                    <TableCell><PaymentBadge status={r.paymentStatus} /></TableCell>
+                    <TableCell>
+                      <div className="flex flex-col items-start gap-0.5">
+                        <PaymentBadge status={r.paymentStatus} />
+                        <BalanceDueBadge balanceDue={r.balanceDue} />
+                      </div>
+                    </TableCell>
                     <TableCell><StatusBadge status={r.status} /></TableCell>
                   </TableRow>
                 ))}

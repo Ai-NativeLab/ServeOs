@@ -1097,13 +1097,16 @@ export async function listAwaitingPaymentOrders(tenantId: string): Promise<Order
 /** The compact order shape the dashboard list (SSR + polling endpoint) renders. */
 export type OrderRow = Pick<Order, "id" | "orderNumber" | "customerName" | "fulfillmentType" | "total" | "status" | "paymentStatus"> & {
   scheduledFor: string | null;
+  /** #232: what is still due on a deposit order whose deposit is in (from `orderBalances`); null otherwise. */
+  balanceDue: string | null;
 };
 
-export function toOrderRow(o: Order): OrderRow {
+export function toOrderRow(o: Order, balanceDue: string | null = null): OrderRow {
   const { id, orderNumber, customerName, fulfillmentType, total, status, paymentStatus } = o;
   return {
     id, orderNumber, customerName, fulfillmentType, total, status, paymentStatus,
     scheduledFor: o.scheduledFor ? o.scheduledFor.toISOString() : null,
+    balanceDue,
   };
 }
 

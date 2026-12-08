@@ -175,6 +175,7 @@ const payment = (over: Partial<OrderPayment> & Pick<OrderPayment, "id" | "method
   processorTxnId: null,
   status: null,
   processorMeta: null,
+  collectedVia: null,
   createdAt: PLACED_AT,
   ...over,
 });

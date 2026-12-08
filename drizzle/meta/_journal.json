@@ -463,6 +463,13 @@
       "when": 1796685728268,
       "tag": "0065_spooky_komodo",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796692747240,
+      "tag": "0066_abandoned_rhodey",
+      "breakpoints": true
     }
   ]
 }
