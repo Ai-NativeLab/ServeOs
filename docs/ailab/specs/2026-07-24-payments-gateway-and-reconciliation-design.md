@@ -543,3 +543,80 @@ An independent review of the first build found money-losing paths. What changed,
 9. **Smaller fixes.** Webhook: 120 callbacks per claimed account per minute per server instance, checked before any database read (429 beyond). `CRON_SECRET` compared in constant time. `wallet` in sales-by-payment-method. A concurrent `connectGateway` race returns `GatewayAccountInUseError`.
 10. **Recorded, not changed:** routing depends on the undocumented `profile_id` (A9.13); settlement tables stay deferred (A10).
 
+
+---
+
+## Addendum — 2026-12-09: Part B as built (reconciliation, issue #50)
+
+**Status:** Implementation addendum for issue #50, branch `feat/50-reconciliation` (stacked on `feat/232-deposits-payment-rules`). It supersedes Part B above where the two disagree. Plan: `docs/moai/plans/2026-12-09-reconciliation.md`.
+
+### B1. What is built now
+
+| Piece | As built |
+|---|---|
+| Module | `src/server/reconciliation/` behind `index.ts`. It **reads** orders, tenders, refunds, shifts, counts, movements and gateway rows, and **writes only its own tables** (`reconciliation_runs`, `reconciliation_exceptions`, `settlement_batches`, `settlement_lines`). It never changes an order, payment, refund or shift. |
+| Layer (a) | Order ↔ tender integrity for one business day (§B3). |
+| Layer (b) | Cash drawer per shift closed that day (§B4). |
+| Layer (c) | Settlement import through `PaymentGateway.fetchSettlement` and matching by `processorTxnId` (§B5). Works end to end with `FakeGateway`; Paymob still answers `GatewaySettlementUnsupportedError` (§B8). |
+| Daily close | One run per tenant per business day, closed by an owner or manager, anchored into the audit chain (§B6). Scheduled hourly for "yesterday in the tenant's time zone"; runnable on demand. |
+| Dashboard | `/dashboard/reconciliation` (`reconciliation:manage`): summary, exceptions with links, resolve-with-note, close the day. The financial analytics "Daily reconciliation" table reads real runs. |
+
+### B2. Conventions every layer follows
+
+- **Money** is converted once, on the way in, from the stored 2-dp `numeric` strings to **integer minor units** (`toMinor`, exact string arithmetic, signed); all comparisons are integer. Display converts back. A tie within **±1 minor unit** is not an exception (Part B rule above, kept).
+- **Business day** = `[local midnight, next local midnight)` in `tenants.timezone`, computed by Postgres (`(date::timestamp) AT TIME ZONE tz`), so DST days are 23 or 25 hours and never split.
+- **Cut-off.** A run counts only rows created **before the end of its day**, so re-running a past day gives the same numbers whatever happened since. A day that has not ended may be run (provisional) but cannot be closed.
+- **Exceptions** carry a `layer`, a `type`, a signed `amount_minor` (actual − expected), `expected_minor`/`actual_minor` where they apply, and links (`order_id`, `order_payment_id`, `refund_id`, `shift_id`, `settlement_line_id`, `detail`). Links are plain uuids, not foreign keys: reconciliation history must outlive a deleted demo order.
+
+### B3. Layer (a) — decisions
+
+Scope: every order **placed** in the day, plus every order with a tender or refund **created** in the day (a late balance or a refund of an older order is checked on the day it happened). Tender amounts are already net of change (`amount = tendered − change`); the layer also checks that identity.
+
+| Check | Exception type |
+|---|---|
+| `paid` order: Σ tenders ≠ total | `underpaid` / `overpaid` |
+| `partially_paid`: Σ tenders must be > 0 and < total; a deposit order must hold at least its deposit. The rest is a **balance due**, reported, not an exception. | `partial_payment_invalid`; `completed_with_balance_due` if the order is `completed` |
+| `unpaid` / `pending_verification` holding tenders | `payment_status_mismatch` |
+| `paid` with no tender where one must exist (POS sale, card/wallet order, deposit order) | `paid_without_tender` |
+| Cash tender: `tendered − change ≠ amount` | `change_mismatch` |
+| Refund: Σ refund tenders ≠ refund header | `refund_tender_mismatch` |
+| Refunds exceed what was paid, in total or **per source** (gateway vs by hand, §5 of the deposits design) | `over_refunded`, `refund_source_exceeds_paid` |
+| `refunded` order still holding net money | `payment_status_mismatch` |
+| Cancelled/rejected order still holding money (paid − refunded > 0) | `refund_due_on_cancelled` |
+| Same `clientPaymentId` on two tenders of the tenant | `duplicate_client_payment_id` |
+| Same `processorTxnId` on two tenders (any provider, including a null one the unique index cannot catch), or on two refund tenders | `duplicate_processor_txn_id` |
+| Gateway money with no tender: a `succeeded` attempt whose transaction is no tender; a webhook stored `flagged:*` (amount mismatch, paid after cancel, duplicate payment…); a gateway refund left `unknown` or `confirmed`-not-recorded | `orphan_gateway_payment`, `gateway_flagged_payment`, `gateway_refund_unrecorded` |
+
+**Decision — web orders paid "by status".** A web/WhatsApp cash or offline-proof order marked paid has, by today's design, no tender (`markPaid`, offline confirm of a non-deposit order). Raising an exception for each would make every such store's day permanently unbalanced, so these are **reported** (count and total, by method, in the run's totals as `paidWithoutTenderRecord`) and not raised. Raised only where a tender must exist (table above).
+
+### B4. Layer (b) — decisions
+
+- Scope: shifts **closed** in the day; a shift opened before the end of the day and still open at the cut-off raises `shift_not_closed`.
+- Expected cash = `computeExpectedCash` from `pos/shift-math.ts`, called on **integer minor units** (the formula is linear, so it is exact): opening float + cash tenders on the shift − **cash refunds on the shift** (`refunds.shift_id`) + pay-ins − pay-outs − safe drops. Counted = the shift's closing count. Variance = `computeVariance(counted, expected)`; `isVarianceFlagged` against the merchant's existing **`shiftPolicy.varianceThreshold`** (Settings, the same tolerance the till uses) raises `cash_variance`.
+- **Finding, not changed:** the till's own `gatherShift` passes `cashRefunds: 0`, so a Z-report's stored expected ignores cash refunds paid from the drawer. Reconciliation subtracts them; where the two differ the shift row carries `posExpectedMinor` beside the reconciled figure so the manager sees why. POS behaviour is untouched (out of scope for #50).
+- **Outside the till.** Tenders with `collected_via` (dashboard balances: courier, bank transfer, card terminal, other) and cash refunds with no shift are reported in their own totals and never enter a drawer. A POS cash tender with no shift raises `cash_tender_without_shift`; a `collected_via` tender that names a shift raises `outside_till_tender_in_shift`; a tender naming a shift that does not exist raises `unknown_shift_reference`.
+
+### B5. Layer (c) — decisions
+
+- `SettlementBatch` gains optional `lines[].type` (`payment | refund | fee | adjustment`, default `payment`) and `reportedNetMinor` (the bank credit the provider reports). Line money is **signed**: a refund line's gross is negative; `net = gross − fee` per line.
+- Import: `importSettlement` stores each batch once per `(tenant, provider, external_batch_id)` (re-import is a no-op) with its lines, and matches each line at import time: payment lines to `order_payments` by `(gateway_provider, processor_txn_id)`, refund lines to `refund_payments`. Audited `settlement.imported`.
+- Exceptions for the batches paid out on the day: `settlement_unmatched_in_serveos` (no tender), `settlement_amount_mismatch` (gross ≠ tender), `settlement_fee_gap` (gross − fee ≠ net), `settlement_batch_net_mismatch` (Σ line net ≠ reported net), `duplicate_settlement_line`. Fees are summed into the run's `fees_minor`.
+- **Unmatched at the gateway:** a captured gateway tender is "awaiting settlement" (counted, not raised) until `SETTLEMENT_LAG_DAYS` (7) have passed; the run for day D raises `unsettled_tender` for gateway tenders of day D − 7 that no settlement line names. Paymob's real payout timing is UNVERIFIED, hence a constant.
+- No gateway connected and no gateway tenders → layer `not_applicable`. Provider without a settlement API (Paymob today) → layer `unavailable` with the reason, and the run cannot read as balanced on that layer.
+
+### B6. Daily close — decisions
+
+- **Runs.** `reconciliation_runs` row per execution: `business_date`, `timezone`, `window_start/end`, `kind` (`daily_close | correction`), `status` (`open | superseded | closed`), per-layer status, headline numbers (`expected_cash_minor`, `counted_cash_minor`, `variance_minor`, `matched_lines`, `unmatched_lines`, `fees_minor`, `exception_count`) and `totals` (by channel and method, refunds by method, outside-the-till, drawer rows, settlement summary). Re-running an **open** day marks the previous open run `superseded` and writes a new one; a resolution on an identical exception (same fingerprint: type + links) is carried forward with its note.
+- **Closing** needs `reconciliation:manage`, a day that has ended, and every exception resolved with a note. It computes a SHA-256 **digest** over the canonical run snapshot and its exceptions (with resolutions), writes `reconciliation.day_closed` into the tenant's hash chain (`recordAuditEvent`) with the digest in its metadata, and stores the audit event's id, seq and entry hash on the run. `verifyRunDigest` recomputes it.
+- **Immutable.** A Postgres trigger refuses any UPDATE to a `closed` run or to an exception of a closed run. After a close, running the day again creates a `correction` run that references the closed one and must carry a reason; it is reviewed and closed the same way. One closed `daily_close` per tenant per day (partial unique index).
+- **Schedule.** `GET /api/reconciliation/worker` (bearer `CRON_SECRET`, as the payments worker), called hourly by `.github/workflows/reconciliation-worker.yml`: for every active tenant it runs "yesterday in the tenant's time zone" if that day has no run yet. Scheduled runs are never closed automatically.
+- **Audit.** `reconciliation.run_created`, `reconciliation.exception_resolved`, `reconciliation.day_closed`, `settlement.imported`; the files are on the audit coverage list.
+
+### B7. Out of scope (this issue)
+
+Changing POS drawer math (`cashRefunds: 0`, §B4); a Paymob settlement adapter (no documented API, §B8); CSV upload of a Paymob dashboard export; per-branch runs (runs are tenant-wide, drawer rows carry the branch); courier cash-on-delivery settlement; ETA/fiscal reconciliation; automatic correction of anything (reconciliation only reports).
+
+### B8. Paymob settlement — what the documentation confirms (read 2026-12-08)
+
+- **Confirmed:** Paymob's public docs describe dashboard reports: "generate reports for transactions and transfers", date range "within one month", downloaded as "a CSV file" (`payments-and-features/core-features/transaction-inquiry-and-reports.md`). The transaction inquiry response (`transaction-inquiry-apis/transaction-inquiry/by-transaction-id.md`) carries `accept_fees`, `is_settled`, `settlement_amount_cents_int` in its sample, with no field descriptions.
+- **Not found / UNVERIFIED:** any settlement or payout API; the CSV's columns; payout timing (T+N); the meaning of `accept_fees` and `settlement_amount_cents_int`. Paymob's AI-agent page mentions an MCP server that can "request settlements", with no endpoint or schema. So `PaymobGateway.fetchSettlement` keeps throwing `GatewaySettlementUnsupportedError`, and layer (c) is proven only against `FakeGateway`.
