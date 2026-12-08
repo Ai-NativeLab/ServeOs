@@ -18,7 +18,9 @@ const STATUS: Record<LandingStatus, string> = {
 export default async function LandingPagesSettingsPage() {
   const { tenantId, tenant } = await requireStorefrontDesignPermission();
   const [pages, menu, enabled] = await Promise.all([listLandingPages(tenantId), getPublishedMenu(tenantId), landingPagesEnabled(tenantId)]);
-  const products = menu.categories.flatMap((c) => c.products).map((p) => ({ id: p.id, name: p.nameEn || p.nameAr, nameEn: p.nameEn }));
+  // Prescription-only medicines are never advertised on a landing page.
+  const products = menu.categories.flatMap((c) => c.products).filter((p) => !p.requiresPrescription)
+    .map((p) => ({ id: p.id, name: p.nameEn || p.nameAr, nameEn: p.nameEn }));
 
   return (
     <>
@@ -42,6 +44,9 @@ export default async function LandingPagesSettingsPage() {
                   <span data-testid={`landing-views-${p.slug}`}>{p.views} {p.views === 1 ? "view" : "views"}</span>
                   <span data-testid={`landing-orders-${p.slug}`}>{p.orders} {p.orders === 1 ? "order" : "orders"}</span>
                   <Badge variant={p.status === "published" ? "default" : "secondary"}>{STATUS[p.status]}</Badge>
+                  {p.blocked === "prescription" && (
+                    <Badge variant="destructive" data-testid={`landing-blocked-${p.slug}`}>Not shown: prescription-only product</Badge>
+                  )}
                   <Link className="font-medium underline" href={`/dashboard/settings/landing/${p.id}`}>Edit</Link>
                   {enabled && <DuplicateLandingButton id={p.id} />}
                 </div>

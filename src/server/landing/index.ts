@@ -6,4 +6,6 @@ export {
   recordLandingView,
   type LandingSummary, type LandingEditorState, type ServedLanding, type LandingStatus,
 } from "./service";
-export { LandingNotFoundError, InvalidLandingError, LandingSlugTakenError, LandingPagesUnavailableError } from "./errors";
+export {
+  LandingNotFoundError, InvalidLandingError, LandingSlugTakenError, LandingPagesUnavailableError, LandingPrescriptionProductError,
+} from "./errors";

@@ -44,3 +44,16 @@ export class LandingPagesUnavailableError extends DomainError {
     return locale === "ar" ? "صفحات الهبوط غير متاحة لهذا النوع من المتاجر." : "Landing pages are not available for this type of store.";
   }
 }
+
+export class LandingPrescriptionProductError extends DomainError {
+  readonly code = "landing_prescription_product";
+  constructor() {
+    super("Prescription-only products cannot have a landing page");
+    this.name = "LandingPrescriptionProductError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "لا يمكن إنشاء صفحة هبوط لدواء يُصرف بوصفة طبية."
+      : "Prescription-only medicines cannot have a landing page.";
+  }
+}

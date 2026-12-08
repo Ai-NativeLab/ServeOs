@@ -41,7 +41,9 @@ async function load(slug: string) {
   if (!landing) return null;
   const menu = await getPublishedMenu(tenant.id);
   const product = menu.categories.flatMap((c) => c.products).find((p) => p.id === landing.productId) ?? null;
-  if (!product) return null;
+  // Prescription-only medicines are never advertised here (the service
+  // already refuses them; the published menu is checked again as served).
+  if (!product || product.requiresPrescription) return null;
   return { h, tenant, theme, landing, menu, product };
 }
 

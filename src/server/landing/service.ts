@@ -8,15 +8,17 @@ import { tenants } from "@/server/tenancy/schema";
 import { products } from "@/server/catalog/schema";
 import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isValidCustomSlug, mediaBaseFor, InvalidPageSlugError, NoPageDraftError, NothingToRevertPageError, PageNotPublishedError } from "@/server/pages";
-import { parsePageDocument, sectionChanges, storedPageDocument, type PageDocument } from "@/server/pages/sections";
+import { parsePageDocument, sectionChanges, storedPageDocument, withAllowedImages, type PageDocument } from "@/server/pages/sections";
 import { createI18n } from "@/lib/i18n";
 import { landingPages, type LandingPageRow } from "./schema";
-import { InvalidLandingError, LandingNotFoundError, LandingPagesUnavailableError, LandingSlugTakenError } from "./errors";
+import { InvalidLandingError, LandingNotFoundError, LandingPagesUnavailableError, LandingPrescriptionProductError, LandingSlugTakenError } from "./errors";
 
 export type LandingStatus = "draft" | "published" | "changed";
+/** Why a page is not shown to shoppers whatever its status: its product is prescription-only. */
+export type LandingBlock = "prescription" | null;
 export type LandingSummary = {
   id: string; slug: string; productId: string; productName: string; titleEn: string; titleAr: string;
-  status: LandingStatus; publishedAt: Date | null; views: number; orders: number;
+  status: LandingStatus; publishedAt: Date | null; views: number; orders: number; blocked: LandingBlock;
 };
 export type LandingEditorState = {
   id: string; slug: string; productId: string;
@@ -89,6 +91,16 @@ export function defaultLandingDocument(product: { nameEn: string; nameAr: string
   } as PageDocument;
 }
 
+/**
+ * Prescription-only medicines are never advertised on a landing page (#239):
+ * one cannot be created, published, reverted to or copied for them, and a
+ * page whose product becomes prescription-only stops being served.
+ */
+async function assertProductAdvertisable(tx: Tx, productId: string): Promise<void> {
+  const [p] = await tx.select({ rx: products.requiresPrescription }).from(products).where(eq(products.id, productId)).limit(1);
+  if (p?.rx) throw new LandingPrescriptionProductError();
+}
+
 async function slugTaken(tx: Tx, slug: string): Promise<boolean> {
   const [row] = await tx.select({ id: landingPages.id }).from(landingPages).where(eq(landingPages.slug, slug)).limit(1);
   return Boolean(row);
@@ -101,10 +113,11 @@ export async function createLandingPage(tenantId: string, input: { productId: st
   if (!isValidCustomSlug(slug)) throw new InvalidPageSlugError(slug);
   if (typeof input.productId !== "string" || !UUID.test(input.productId)) throw new LandingNotFoundError();
   return withTenant(tenantId, async (tx) => {
-    const [product] = await tx.select({ id: products.id, nameEn: products.nameEn, nameAr: products.nameAr })
+    const [product] = await tx.select({ id: products.id, nameEn: products.nameEn, nameAr: products.nameAr, rx: products.requiresPrescription })
       .from(products).where(eq(products.id, input.productId)).limit(1);
     // RLS scopes the read: another store's product is simply not found.
     if (!product) throw new LandingNotFoundError();
+    if (product.rx) throw new LandingPrescriptionProductError();
     if (await slugTaken(tx, slug)) throw new LandingSlugTakenError(slug);
     const [row] = await tx.insert(landingPages)
       .values({ tenantId, productId: product.id, slug, draft: defaultLandingDocument(product) })
@@ -154,6 +167,7 @@ export async function publishLanding(tenantId: string, id: string, audit?: Audit
   const given = input === undefined ? null : validate(tenantId, input);
   return withTenant(tenantId, async (tx) => {
     const row = await readRow(tx, id, true);
+    await assertProductAdvertisable(tx, row.productId);
     const draft = given ?? storedPageDocument(row.draft, "landing");
     if (!draft) throw new NoPageDraftError();
     if (given) {
@@ -185,6 +199,7 @@ export async function revertLanding(tenantId: string, id: string, audit?: AuditA
     const row = await readRow(tx, id, true);
     const target = revertTargetOf(row);
     if (!target) throw new NothingToRevertPageError();
+    if (target.doc) await assertProductAdvertisable(tx, row.productId);
     const before = storedPageDocument(row.published, "landing");
     await tx.update(landingPages).set({
       published: target.doc, draft: target.doc ?? row.draft, previous: null,
@@ -226,6 +241,7 @@ export async function duplicateLanding(tenantId: string, id: string, audit?: Aud
     const row = await readRow(tx, id);
     const doc = storedPageDocument(row.draft, "landing") ?? storedPageDocument(row.published, "landing");
     if (!doc) throw new LandingNotFoundError();
+    await assertProductAdvertisable(tx, row.productId);
     const stem = `${row.slug.slice(0, 40)}-copy`;
     const used = new Set((await tx.select({ slug: landingPages.slug }).from(landingPages).where(like(landingPages.slug, `${stem}%`))).map((r) => r.slug));
     let slug = stem;
@@ -245,16 +261,17 @@ export async function duplicateLanding(tenantId: string, id: string, audit?: Aud
 /** Every landing page with its product, status, view count and the orders placed on it. */
 export async function listLandingPages(tenantId: string): Promise<LandingSummary[]> {
   return withTenant(tenantId, async (tx) => {
-    const rows = await tx.select({ row: landingPages, nameEn: products.nameEn, nameAr: products.nameAr })
+    const rows = await tx.select({ row: landingPages, nameEn: products.nameEn, nameAr: products.nameAr, rx: products.requiresPrescription })
       .from(landingPages).innerJoin(products, eq(products.id, landingPages.productId))
       .orderBy(asc(landingPages.slug));
     const orders = await countOrdersByLanding(tx);
-    return rows.map(({ row, nameEn, nameAr }) => {
+    return rows.map(({ row, nameEn, nameAr, rx }) => {
       const doc = storedPageDocument(row.draft, "landing") ?? storedPageDocument(row.published, "landing");
       return {
         id: row.id, slug: row.slug, productId: row.productId, productName: nameEn || nameAr,
         titleEn: doc?.titleEn ?? "", titleAr: doc?.titleAr ?? "", status: statusOf(row),
         publishedAt: row.publishedAt, views: row.viewCount, orders: orders.get(row.id) ?? 0,
+        blocked: rx ? "prescription" : null,
       };
     });
   });
@@ -267,24 +284,32 @@ async function countOrdersByLanding(tx: Tx): Promise<Map<string, number>> {
   return new Map(rows.filter((r) => r.id !== null).map((r) => [r.id as string, Number(r.n)]));
 }
 
-async function bySlug(tenantId: string, slug: string): Promise<LandingPageRow | null> {
+/** A page shoppers may be shown: its product exists and is not prescription-only. */
+async function servableBySlug(tenantId: string, slug: string): Promise<LandingPageRow | null> {
   if (typeof slug !== "string" || slug.length > 64) return null;
-  const [row] = await withTenant(tenantId, (tx) => tx.select().from(landingPages).where(eq(landingPages.slug, slug)).limit(1));
-  return row ?? null;
+  const [found] = await withTenant(tenantId, (tx) => tx.select({ row: landingPages, rx: products.requiresPrescription })
+    .from(landingPages).innerJoin(products, eq(products.id, landingPages.productId))
+    .where(eq(landingPages.slug, slug)).limit(1));
+  return found && !found.rx ? found.row : null;
 }
 
-/** A live landing page by address; null when unknown or unpublished. */
+function served(tenantId: string, row: LandingPageRow, doc: PageDocument): ServedLanding {
+  // Stored images are re-checked on every render (#238's rule).
+  return { id: row.id, slug: row.slug, productId: row.productId, doc: withAllowedImages(doc, mediaBaseFor(tenantId)) };
+}
+
+/** A live landing page by address; null when unknown, unpublished, or its product is prescription-only. */
 export async function getPublishedLanding(tenantId: string, slug: string): Promise<ServedLanding | null> {
-  const row = await bySlug(tenantId, slug);
+  const row = await servableBySlug(tenantId, slug);
   const doc = row ? storedPageDocument(row.published, "landing") : null;
-  return row && doc ? { id: row.id, slug: row.slug, productId: row.productId, doc } : null;
+  return row && doc ? served(tenantId, row, doc) : null;
 }
 
-/** The document a verified preview renders: the saved draft, else the published one. */
+/** The document a verified preview renders: the saved draft, else the published one (same product rules). */
 export async function getLandingDraftBySlug(tenantId: string, slug: string): Promise<ServedLanding | null> {
-  const row = await bySlug(tenantId, slug);
+  const row = await servableBySlug(tenantId, slug);
   const doc = row ? (storedPageDocument(row.draft, "landing") ?? storedPageDocument(row.published, "landing")) : null;
-  return row && doc ? { id: row.id, slug: row.slug, productId: row.productId, doc } : null;
+  return row && doc ? served(tenantId, row, doc) : null;
 }
 
 /**

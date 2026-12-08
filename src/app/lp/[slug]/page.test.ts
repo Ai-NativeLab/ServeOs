@@ -5,6 +5,9 @@ import { landingStore } from "@/server/landing/test-helpers";
 import { issueThemePreviewToken } from "@/server/themes";
 import { updateProduct } from "@/server/catalog/service";
 import { createBranch } from "@/server/branches/service";
+import { eq } from "drizzle-orm";
+import { withTenant } from "@/db/with-tenant";
+import { products } from "@/server/catalog/schema";
 
 let requestHeaders = new Headers();
 vi.mock("next/headers", () => ({ headers: async () => requestHeaders, cookies: async () => ({ get: () => undefined }) }));
@@ -109,5 +112,13 @@ describe("/lp/[slug] — landing pages", () => {
     await expect(render("clay-mug")).rejects.toThrow("NEXT_NOT_FOUND");
     requestHeaders = new Headers({ "x-surface": "dashboard" });
     await expect(render("clay-mug")).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+
+  it("stops serving the page once its product becomes prescription-only", async () => {
+    const s = await published();
+    await withTenant(s.tenantId, (tx) => tx.update(products).set({ requiresPrescription: true }).where(eq(products.id, s.productId)));
+    on(s.slug);
+    await expect(render("clay-mug")).rejects.toThrow("NEXT_NOT_FOUND");
+    expect(await generateMetadata({ params: Promise.resolve({ slug: "clay-mug" }) })).toEqual({});
   });
 });
