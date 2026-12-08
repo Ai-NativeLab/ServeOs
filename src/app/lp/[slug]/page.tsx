@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { after } from "next/server";
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import { isTenantServable } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
@@ -9,7 +10,7 @@ import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { selectStorefrontTemplate, getVerticalStorefrontCopy, getCapabilities, VERTICAL_ACCENTS, type VerticalId } from "@/server/verticals";
 import { resolveStorefrontTheme } from "@/server/themes/storefront";
 import { storefrontThemeStyle } from "@/server/themes/render";
-import { getPublishedLanding, getLandingDraftBySlug, recordLandingView, isCountedVisitor } from "@/server/landing";
+import { getPublishedLanding, getLandingDraftBySlug, recordLandingView, isCountedVisitor, orderFormButtonLabel } from "@/server/landing";
 import { getRequestFooterPages } from "@/server/pages/storefront";
 import { createI18n } from "@/lib/i18n";
 import { dashboardOrigins } from "@/lib/urls";
@@ -32,8 +33,9 @@ function clientIp(h: Headers): string | null {
  * The request's store, landing page and product, or null (→ 404). Storefront
  * surface only; the `landingPages` capability must be on; the page must be
  * published (or previewed with a live link) and its product still on sale.
+ * React `cache`: generateMetadata and the page share one load per request.
  */
-async function load(slug: string) {
+const load = cache(async (slug: string) => {
   const h = await headers();
   const tenantSlug = h.get("x-tenant-slug");
   if (h.get("x-surface") !== "storefront" || !tenantSlug) return null;
@@ -52,7 +54,7 @@ async function load(slug: string) {
   // already refuses them; the published menu is checked again as served).
   if (!product || product.requiresPrescription) return null;
   return { h, tenant, theme, landing, menu, product };
-}
+});
 
 export async function generateMetadata({ params }: Params): Promise<Metadata> {
   const { slug } = await params;
@@ -106,6 +108,7 @@ export default async function LandingRoute({ params, searchParams }: Params & { 
     <LandingOrderForm
       product={product}
       landingPageId={landing.id}
+      buttonLabel={orderFormButtonLabel(landing.doc, locale)}
       checkout={{
         slug: tenant.slug, branchId: branch.id, branchName: branch.name, pricing: checkout.pricing,
         currency: tenant.currency, openNow: checkout.openNow, slots: checkout.slots, methods: checkout.methods,

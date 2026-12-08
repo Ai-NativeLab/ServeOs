@@ -54,6 +54,7 @@ export function CheckoutForm({
   fixedCart,
   landingPageId,
   onPlaced,
+  submitLabel,
 }: {
   slug: string;
   branchId: string;
@@ -92,6 +93,8 @@ export function CheckoutForm({
   landingPageId?: string;
   /** Called with the placed order instead of navigating to its status page. */
   onPlaced?: (placed: { statusToken: string; orderNumber: number }) => void;
+  /** The landing page's own button label (its order form block); the total still follows it. */
+  submitLabel?: string;
 }) {
   const { t, tn, money, text, locale } = useI18n();
   const [storedCart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
@@ -745,7 +748,9 @@ export function CheckoutForm({
       >
         {submitting
           ? t("checkout.placing")
-          : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
+          : submitLabel
+            ? `${submitLabel} — ${money(totals.total, currency)}`
+            : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
     </div>

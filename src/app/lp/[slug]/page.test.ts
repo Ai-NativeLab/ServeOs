@@ -128,6 +128,21 @@ describe("/lp/[slug] — landing pages", () => {
     expect((await listLandingPages(s.tenantId))[0].views).toBe(2);
   });
 
+  it("the order form's button says what the merchant set, in the shopper's language", async () => {
+    const s = await published();
+    const { draft } = await getLandingForEditor(s.tenantId, s.id);
+    await publishLanding(s.tenantId, s.id, s.audit, {
+      ...draft,
+      sections: draft.sections.map((b) => (b.type === "order_form" ? { ...b, settings: { ...b.settings, buttonLabelEn: "Get yours", buttonLabelAr: "اطلبه الآن" } } : b)),
+    });
+    on(s.slug);
+    const html = await render("clay-mug");
+    expect(html).toContain("Get yours — ");
+    expect(html).not.toContain("Place order");
+    on(s.slug, { "x-locale": "ar" });
+    expect(await render("clay-mug")).toContain("اطلبه الآن — ");
+  });
+
   it("a verified preview shows the saved draft, marked noindex", async () => {
     const s = await published();
     const { draft } = await getLandingForEditor(s.tenantId, s.id);

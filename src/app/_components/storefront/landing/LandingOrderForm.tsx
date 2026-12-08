@@ -5,7 +5,7 @@ import { CheckoutForm } from "@/app/checkout/CheckoutForm";
 import type { Cart } from "@/app/_components/cart";
 import { landingCart, inlineOrderable, type LandingCartProduct } from "./landing-cart";
 
-type CheckoutProps = Omit<React.ComponentProps<typeof CheckoutForm>, "fixedCart" | "landingPageId" | "onPlaced" | "initialCart" | "initialPayMethod">;
+type CheckoutProps = Omit<React.ComponentProps<typeof CheckoutForm>, "fixedCart" | "landingPageId" | "onPlaced" | "initialCart" | "initialPayMethod" | "submitLabel">;
 
 /**
  * The landing page's one-page checkout (#239): pick the option and quantity,
@@ -14,11 +14,13 @@ type CheckoutProps = Omit<React.ComponentProps<typeof CheckoutForm>, "fixedCart"
  * for attribution. The order is confirmed here; the shopper never leaves.
  */
 export function LandingOrderForm({
-  product, landingPageId, checkout,
+  product, landingPageId, checkout, buttonLabel,
 }: {
   product: LandingCartProduct;
   landingPageId: string;
   checkout: CheckoutProps;
+  /** The order form block's "Button label", already in the shopper's language; empty = the checkout's own. */
+  buttonLabel?: string;
 }) {
   const { t, text, money } = useI18n();
   const firstVariant = product.variants.find((v) => v.inStock) ?? product.variants[0];
@@ -75,7 +77,7 @@ export function LandingOrderForm({
           <button type="button" aria-label={t("common.increaseQuantity")} className="size-10 rounded-full border border-border text-lg" onClick={() => setQuantity((q) => Math.min(99, q + 1))}>+</button>
         </div>
       </div>
-      <CheckoutForm {...checkout} fixedCart={cart} landingPageId={landingPageId} onPlaced={setPlaced} />
+      <CheckoutForm {...checkout} fixedCart={cart} landingPageId={landingPageId} onPlaced={setPlaced} submitLabel={buttonLabel || undefined} />
     </div>
   );
 }

@@ -18,6 +18,14 @@ describe("CheckoutForm on a landing page (#239)", () => {
     expect(html).not.toContain("Your cart is empty");
   });
 
+  it("the landing page's own button label replaces \"Place order\", keeping the total", () => {
+    const html = renderToStaticMarkup(React.createElement(CheckoutForm, {
+      ...base, fixedCart: { branchId: "b1", lines: [line] }, onPlaced: () => {}, submitLabel: "Get yours",
+    }));
+    expect(html).toMatch(/>Get yours — EGP\s300\.00</);
+    expect(html).not.toContain("Place order");
+  });
+
   it("without those props it is the storefront checkout, unchanged (starts from the browser cart)", () => {
     const html = renderToStaticMarkup(React.createElement(CheckoutForm, base));
     expect(html).not.toContain("Clay mug");

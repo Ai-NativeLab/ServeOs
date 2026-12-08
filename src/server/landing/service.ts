@@ -80,6 +80,12 @@ function revertTargetOf(row: LandingPageRow): { doc: PageDocument | null } | nul
   return doc ? { doc } : null;
 }
 
+/** The order form block's button label in the shopper's language (falling back to the other one); "" = none set. */
+export function orderFormButtonLabel(doc: PageDocument, locale: "en" | "ar"): string {
+  const form = doc.sections.find((s) => s.type === "order_form");
+  return form?.type === "order_form" ? createI18n(locale).text(form.settings.buttonLabelEn, form.settings.buttonLabelAr) : "";
+}
+
 /** The blocks a new landing page starts with: the product's hero, benefits, the order form and the phone buy bar. */
 export function defaultLandingDocument(product: { nameEn: string; nameAr: string }): PageDocument {
   const en = createI18n("en").t;
