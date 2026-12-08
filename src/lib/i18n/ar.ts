@@ -327,6 +327,8 @@ export const ar: ArabicMessages = {
   "apiError.gateway_not_connected": "الدفع الإلكتروني غير متاح لهذا المتجر.",
   "apiError.feature_unavailable": "الطلب عبر الإنترنت غير متاح لهذا المتجر حالياً",
   "apiError.product_not_found": "أحد أصناف سلتك لم يعد متاحاً — يرجى إزالته والمحاولة مرة أخرى",
+  "apiError.paid_order_not_cancellable": "أكّد المتجر استلام دفعتك لهذا الطلب، لذا لا يمكن إلغاؤه من هنا. تواصل مع المتجر لإلغائه واسترداد المبلغ.",
+  "apiError.deposit_not_cancellable": "تم تأكيد العربون على هذا الطلب، لذا لا يمكن إلغاؤه من هنا. تواصل مع المتجر لإلغائه واسترداد العربون.",
   "apiError.invalid_modifier_rules": "يرجى مراجعة الإضافات التي اخترتها لأصناف سلتك",
   "apiError.invalid_variant": "أحد الخيارات التي اخترتها لم يعد متاحاً — يرجى الاختيار من جديد",
   "apiError.invalid_request": "حدث خطأ في الطلب — يرجى تحديث الصفحة والمحاولة مرة أخرى",

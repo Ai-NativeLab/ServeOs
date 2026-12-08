@@ -304,6 +304,8 @@ export const en = {
   "apiError.gateway_not_connected": "Online payment isn't available for this store.",
   "apiError.feature_unavailable": "Online ordering isn't available for this store right now",
   "apiError.product_not_found": "An item in your cart is no longer available — please remove it and try again",
+  "apiError.paid_order_not_cancellable": "The store has confirmed your payment for this order, so it can't be cancelled here. Contact the store to cancel it and get your money back.",
+  "apiError.deposit_not_cancellable": "Your deposit for this order is confirmed, so it can't be cancelled here. Contact the store to cancel it and get your deposit back.",
   "apiError.invalid_modifier_rules": "Please check the options you selected for the items in your cart",
   "apiError.invalid_variant": "An option you selected is no longer available — please choose again",
   "apiError.invalid_request": "Something in the request wasn't right — please refresh the page and try again",

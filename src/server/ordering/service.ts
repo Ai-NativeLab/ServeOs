@@ -29,7 +29,7 @@ import { canTransition } from "./state-machine";
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
 import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway/schema";
-import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
+import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError, PaidOrderNotCancellableError } from "./errors";
 import { attemptInFlight } from "@/server/payments/gateway/timing";
 import { getDepositPolicy, depositRequiredByCustomerRisk } from "@/server/payments/deposits/policy";
 import { DepositPaymentMethodError, BalanceDueError, DepositNotCancellableError } from "@/server/payments/deposits/errors";
@@ -864,6 +864,7 @@ export async function expireUnpaidOnlineOrder(tenantId: string, orderId: string,
   if (!expired) return false;
   await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
   await publishTenantEvent(tenantId, { type: "stock.changed", entityIds: [orderId] });
+  await flagRefundDueAfterClose(expired, null);
   return true;
 }
 
@@ -992,7 +993,11 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const cancelled = await withTenant(tenantId, async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.statusToken, token)).limit(1);
+    // #232 review: LOCKED, so a merchant confirming the shopper's transfer at
+    // this moment is serialized with the cancel — whichever commits first,
+    // the other sees it. Unlocked, a confirm that landed between this read and
+    // the UPDATE below left a cancelled order holding a confirmed deposit.
+    const [order] = await tx.select().from(orders).where(eq(orders.statusToken, token)).for("update").limit(1);
     if (!order) throw new OrderNotFoundError();
     if (order.status !== "pending" || !canTransition(order.status, "cancelled", order.fulfillmentType)) {
       throw new InvalidTransitionError(order.status, "cancelled");
@@ -1006,18 +1011,20 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")));
       if (open.some((a) => attemptInFlight(a, order.paymentDueAt, new Date()))) throw new OnlinePaymentNotCancellableError("in_flight");
     }
-    // #232: a confirmed deposit (offline proof) is money the store holds — the
-    // store cancels, so it is refunded (design §5).
-    if (order.depositAmount !== null && order.paymentStatus !== "unpaid" && order.paymentStatus !== "pending_verification") {
-      throw new DepositNotCancellableError();
+    // #232: confirmed money (a deposit, a verified transfer, anything the
+    // store recorded) is money the store holds — the store cancels, so it is
+    // refunded (design §5). Judged on the tenders as well as the status.
+    const [tender] = await tx.select({ id: orderPayments.id }).from(orderPayments).where(eq(orderPayments.orderId, order.id)).limit(1);
+    if (tender || !(SHOPPER_CANCELLABLE_PAYMENT as readonly string[]).includes(order.paymentStatus)) {
+      throw order.depositAmount !== null ? new DepositNotCancellableError() : new PaidOrderNotCancellableError();
     }
-    // The status guard in the WHERE makes the UPDATE itself the serialization
-    // point: under READ COMMITTED it re-evaluates against the latest committed
-    // row version after any blocking writer commits, so exactly one concurrent
-    // writer wins and the loser sees no row.
+    // The guards in the WHERE make the UPDATE itself the serialization point
+    // as well (defence in depth behind the lock above): under READ COMMITTED
+    // it re-evaluates against the latest committed row version, so a payment
+    // confirmed meanwhile leaves no row to cancel.
     const [updated] = await tx.update(orders)
       .set({ status: "cancelled", cancelReason: "cancelled_by_customer", updatedAt: new Date() })
-      .where(and(eq(orders.id, order.id), eq(orders.status, "pending")))
+      .where(and(eq(orders.id, order.id), eq(orders.status, "pending"), inArray(orders.paymentStatus, SHOPPER_CANCELLABLE_PAYMENT)))
       .returning();
     if (!updated) throw new InvalidTransitionError(order.status, "cancelled");
     await restockOrderItems(tx, tenantId, order.id, caps);
@@ -1037,7 +1044,24 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
   // kitchen as fast as any other status change — the relaxed poll is not
   // where staff should learn about it.
   await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [cancelled.id] });
+  await flagRefundDueAfterClose(cancelled, null);
   return cancelled;
+}
+
+/** Payment states a shopper may still walk away from: nothing has been confirmed. */
+const SHOPPER_CANCELLABLE_PAYMENT: ("unpaid" | "pending_verification")[] = ["unpaid", "pending_verification"];
+
+/**
+ * #232 review: EVERY path that closes a deposit order runs this after commit,
+ * so money taken by hand on a cancelled or rejected order always raises the
+ * owner's alert and the `payment.deposit_refund_due` audit event. A no-op when
+ * nothing was taken by hand (the guards above make that the normal case for
+ * the shopper and expiry paths). Never throws.
+ */
+async function flagRefundDueAfterClose(order: Pick<Order, "id" | "tenantId" | "depositAmount">, userId: string | null): Promise<void> {
+  if (order.depositAmount === null) return;
+  const { flagDepositRefundDue } = await import("@/server/payments/deposits/refund-sources");
+  await flagDepositRefundDue(order.tenantId, order.id, userId);
 }
 
 export async function getOrder(tenantId: string, orderId: string): Promise<OrderDetail> {
@@ -1172,10 +1196,7 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   }
   // #232: money a deposit order took BY HAND cannot go back automatically —
   // the owner is alerted to refund it and record that (design §5).
-  if ((to === "cancelled" || to === "rejected") && updated.depositAmount !== null) {
-    const { flagDepositRefundDue } = await import("@/server/payments/deposits/refund-sources");
-    await flagDepositRefundDue(tenantId, orderId, userId);
-  }
+  if (to === "cancelled" || to === "rejected") await flagRefundDueAfterClose(updated, userId);
   return updated;
 }
 

@@ -156,6 +156,24 @@ export class OnlinePaymentNotCancellableError extends DomainError {
   }
 }
 
+/**
+ * #232 review: the store has confirmed money for this order (a transfer it
+ * verified, or a payment it recorded), so the shopper cannot walk away from it
+ * here — the store cancels, which is what refunds it.
+ */
+export class PaidOrderNotCancellableError extends DomainError {
+  readonly code = "paid_order_not_cancellable";
+  constructor() {
+    super("The store has confirmed a payment for this order; only the store can cancel it");
+    this.name = "PaidOrderNotCancellableError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "أكّد المتجر استلام دفعتك لهذا الطلب، لذا لا يمكن إلغاؤه من هنا. تواصل مع المتجر لإلغائه واسترداد المبلغ."
+      : "The store has confirmed your payment for this order, so it can't be cancelled here. Contact the store to cancel it and get your money back.";
+  }
+}
+
 export class OrderNotFoundError extends DomainError {
   readonly code = "order_not_found";
   constructor() { super("Order not found"); this.name = "OrderNotFoundError"; }

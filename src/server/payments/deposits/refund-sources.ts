@@ -43,7 +43,7 @@ export async function refundableBySource(tx: Tx, orderId: string): Promise<{ gat
  * automatically by `refundCancelledOnlineOrder`. Never throws: the cancel has
  * committed.
  */
-export async function flagDepositRefundDue(tenantId: string, orderId: string, userId: string): Promise<"flagged" | "nothing_due"> {
+export async function flagDepositRefundDue(tenantId: string, orderId: string, userId: string | null): Promise<"flagged" | "nothing_due"> {
   try {
     return await withTenant(tenantId, async (tx) => {
       const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
@@ -57,6 +57,7 @@ export async function flagDepositRefundDue(tenantId: string, orderId: string, us
           action: "payment.deposit_refund_due", entityType: "order", entityId: orderId,
           summary: `Order #${order.orderNumber} ${order.status}: ${amount} taken by hand must be refunded manually`,
           metadata: { amount, deposit: order.depositAmount, paymentMethod: order.paymentMethod, orderStatus: order.status },
+          actorType: userId ? "user" : "system",
         },
         tx,
       );
