@@ -26,6 +26,7 @@ The catalogs below are **generated from source** (route files and their exported
 | **Status token** | Path segment `/api/orders/[token]/…` plus the tenant slug (`x-tenant-slug` header set by the proxy, or `?slug=`) | `getOrderByToken` / `cancelOrderByToken` | Customer order tracking |
 | **Cron secret** | `Authorization: Bearer $CRON_SECRET` | inline check | `GET /api/notifications/worker` (Vercel Cron) |
 | **Webhook signatures** | Resend: `svix-id` / `svix-timestamp` / `svix-signature` over the raw body. Meta: `x-hub-signature-256` HMAC over the raw body; `GET` handshake checks `hub.verify_token` against `WHATSAPP_VERIFY_TOKEN`. | `parseResendWebhook`, `ingestWebhook` | `/api/notifications/webhook/resend`, `/api/whatsapp/webhook` |
+| **Public API key** (#262) | `Authorization: Bearer sos_<prefix>_<secret>`; per-tenant, scoped, stored as a sha256 hash, rate limited per key | `publicApiRoute` (`src/server/public-api/handler.ts`) | `/api/public/v1/*` — see [public-v1.md](./public-v1.md) |
 | **Public** | none | — | `/api/health`, `/api/menu`, `/api/delivery-areas`, `/api/pos/v1/pair`, `/api/pos/v1/login`, `/api/demo/login` |
 
 Permission strings are defined in `src/server/rbac/permissions.ts`; the role → permission matrix is in [functional.md §4](../requirements/functional.md#4-roles-and-permissions).
@@ -35,6 +36,29 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 "Staff session" + a permission means the handler calls `authorize(roleKeys, "<perm>")` (directly or through a `require*Permission` / `resolve*Context` helper). "Staff session" with no permission means any signed-in tenant user. POS routes marked "POS device + cashier" with no permission accept any signed-in cashier (cashier sign-in itself requires `pos:sell`).
 
 **66 route files, 81 method handlers.**
+
+### Public API v1 (`/api/public/v1/*`) — 10 route files, 14 handlers ([public-v1.md](./public-v1.md))
+
+Not generated from the role matrix: every handler is `publicApiRoute({ scope })`, and the scope is the permission. Errors use the `{ "error": { "code", "message", "request_id" } }` shape described in public-v1.md, not the `{ "error": string }` convention above.
+
+| Method | Path | Auth | Scope | What it does |
+|---|---|---|---|---|
+| GET | `/api/public/v1/products` | Public API key | `products:read` | List products (cursor) |
+| POST | `/api/public/v1/products` | Public API key | `products:write` | Create a product (catalog service, plan quota) |
+| GET | `/api/public/v1/products/[id]` | Public API key | `products:read` | Product with modifier groups |
+| PATCH | `/api/public/v1/products/[id]` | Public API key | `products:write` | Update a product |
+| GET | `/api/public/v1/categories` | Public API key | `products:read` | List categories (cursor) |
+| POST | `/api/public/v1/categories` | Public API key | `products:write` | Create a category |
+| GET | `/api/public/v1/categories/[id]` | Public API key | `products:read` | One category |
+| PATCH | `/api/public/v1/categories/[id]` | Public API key | `products:write` | Update a category |
+| GET | `/api/public/v1/orders` | Public API key | `orders:read` | List orders with filters (cursor) |
+| GET | `/api/public/v1/orders/[id]` | Public API key | `orders:read` | Order with items and status history |
+| POST | `/api/public/v1/orders/[id]/status` | Public API key | `orders:write` | Status change through the order state machine |
+| GET | `/api/public/v1/customers` | Public API key | `customers:read` | List customer accounts (cursor) |
+| GET | `/api/public/v1/customers/[id]` | Public API key | `customers:read` | One customer account |
+| GET | `/api/public/v1/delivery-areas` | Public API key | `delivery_areas:read` | Delivery areas of all branches |
+
+`GET /api/webhooks/worker` (Cron secret) drains outbound webhook deliveries and sweeps public API housekeeping rows.
 
 ### POS (`/api/pos/v1/*`) — 24 route files, 27 handlers ([pos-api.md](./pos-api.md))
 

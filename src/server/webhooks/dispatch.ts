@@ -15,7 +15,7 @@ const STALL_RECLAIM_SECONDS = 5 * 60;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_CAP_MS = 60 * 60_000;
 
-/** Delay before attempt `attempts + 1`: 1 min, 2, 4, 8, 16, 32, 60, 60. */
+/** Delay after attempt number `attempts` (1-7): 1, 2, 4, 8, 16, 32, 60 minutes. */
 export function backoffMs(attempts: number): number {
   return Math.min(BACKOFF_BASE_MS * 2 ** attempts, BACKOFF_CAP_MS);
 }
