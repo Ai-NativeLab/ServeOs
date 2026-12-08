@@ -274,6 +274,7 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   // The owner's explicit refresh is audited (feeds.refreshed in settings.ts).
   "generate.regenerateFeed": "cache rows rebuilt from the public catalog by an anonymous feed fetch; the owner's refresh emits feeds.refreshed",
   "generate.publishGeneration": "points the feed cache at its new generation and drops superseded cache rows; reached only through regenerateFeed",
+  "generate.dropExpiredGenerations": "deletes feed cache rows (generations replaced past the grace period, abandoned builds); reached only through publishGeneration",
   "generate.claimRebuild": "cache rebuild lease, not a domain mutation",
   "generate.releaseRebuild": "cache rebuild lease, not a domain mutation",
   // G1: a fact about the order, written on placeOrder's own transaction.

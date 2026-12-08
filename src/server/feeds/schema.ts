@@ -45,11 +45,38 @@ export const productFeedRuns = pgTable("product_feed_runs", {
   /** The first 100 skipped items with their reason; `skipped_count` has the total. */
   skipped: jsonb("skipped").$type<StoredSkippedItem[]>().notNull().default([]),
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  /** Who holds the lease: only that build may release it. */
+  leaseToken: uuid("lease_token"),
+  /** The store facts the generation was rendered with (name, host, language,
+   *  currency); a change makes the feed stale at once. */
+  contextKey: text("context_key"),
 }, (t) => [uniqueIndex("product_feed_runs_tenant_vendor").on(t.tenantId, t.vendor)]);
 
 export type ProductFeedRunRow = typeof productFeedRuns.$inferSelect;
 
-/** Rendered feed items, one row per catalog batch, in `seq` order (spec F7). */
+/**
+ * One built (or building) feed document (spec F6, F7). `chunk_count` is set
+ * when the build finishes, so a stream knows exactly how many chunks the
+ * document has and fails rather than closing early when one is missing.
+ * `replaced_at` is when a newer generation became current: its chunks are kept
+ * for the grace period measured from THEN, not from when it was built, so a
+ * response that started streaming it just before is never cut short.
+ */
+export const productFeedGenerations = pgTable("product_feed_generations", {
+  id: uuid("id").primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  vendor: productFeedVendorEnum("vendor").notNull(),
+  /** Null while the build is still writing chunks. */
+  chunkCount: integer("chunk_count"),
+  itemCount: integer("item_count").notNull().default(0),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  publishedAt: timestamp("published_at", { withTimezone: true }),
+  replacedAt: timestamp("replaced_at", { withTimezone: true }),
+}, (t) => [index("product_feed_generations_tenant_vendor").on(t.tenantId, t.vendor, t.replacedAt)]);
+
+export type ProductFeedGenerationRow = typeof productFeedGenerations.$inferSelect;
+
+/** Rendered feed items, bounded by item count and size, in `seq` order (spec F7). */
 export const productFeedChunks = pgTable("product_feed_chunks", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),

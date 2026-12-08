@@ -27,6 +27,8 @@ export type StorefrontFocus = {
   categoryId?: string;
   /** Open this product's sheet on arrival (a product page). */
   productId?: string;
+  /** With this variant chosen (a feed item's link: `?variant=<id>`). */
+  variantId?: string;
 };
 
 /**
@@ -189,6 +191,7 @@ export async function renderStorefront({
       minOrderLabel={minOrderLabel}
       locale={locale}
       initialProductId={focus.productId ?? null}
+      initialVariantId={focus.variantId ?? null}
       />
     </>
   );

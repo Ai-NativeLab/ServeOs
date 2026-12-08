@@ -37,6 +37,8 @@ export type StorefrontTemplateProps = {
   locale?: Locale;
   /** G2: the product whose sheet is open on arrival (`/p/<slug>`). */
   initialProductId?: string | null;
+  /** S8: the variant chosen on arrival (`/p/<slug>?variant=<id>`, a feed item's link). */
+  initialVariantId?: string | null;
   /** Shop verticals inject their catalog UI here; undefined = restaurant menu. */
   catalog?: React.ReactNode;
 };

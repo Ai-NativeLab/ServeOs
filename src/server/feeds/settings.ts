@@ -5,7 +5,10 @@ import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { FEED_FILES, FEED_VENDORS, type FeedVendor } from "@/lib/feeds/format";
 import { productFeedRuns, productFeedSettings, type ProductFeedSettingsRow, type StoredSkippedItem } from "./schema";
-import { regenerateFeed } from "./generate";
+import { rebuildFeed } from "./generate";
+import { FeedBusyError } from "./errors";
+
+export { FeedBusyError };
 
 /**
  * Settings → Product feeds (S8, spec F5, F8, F9). Gated by `feeds:manage` at
@@ -102,9 +105,14 @@ export async function feedRequestAllowed(tenantId: string, key: string, vendor: 
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** The owner's "Refresh now": generate at once and record that they did. */
+/**
+ * The owner's "Refresh now": generate at once and record that they did. It
+ * takes the same rebuild lease as a feed fetch, so it never builds alongside
+ * one; while a fetch holds it the owner is told to try again (FeedBusyError).
+ */
 export async function refreshFeed(tenantId: string, vendor: FeedVendor, audit?: AuditActorInput): Promise<FeedRunView> {
-  const run = await regenerateFeed(tenantId, vendor);
+  const run = await rebuildFeed(tenantId, vendor);
+  if (!run) throw new FeedBusyError();
   await withTenant(tenantId, (tx) => recordAuditEvent(actor(tenantId, audit), {
     action: "feeds.refreshed", entityType: "settings", entityId: `product_feeds:${vendor}`,
     summary: `${vendor} feed refreshed: ${run.itemCount} items, ${run.skippedCount} skipped`,

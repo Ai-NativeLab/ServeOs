@@ -25,6 +25,29 @@ describe("feed format", () => {
     expect(feedPrice(0.005, "EGP")).toBe("0.01 EGP");
   });
 
+  it("formats a price with the currency's own number of decimals", () => {
+    expect(feedPrice(1500, "JPY")).toBe("1500 JPY");
+    expect(feedPrice(1.2344, "KWD")).toBe("1.234 KWD");
+    expect(feedPrice(12.5, "EGP")).toBe("12.50 EGP");
+  });
+
+  it("drops non-characters and unpaired surrogates XML 1.0 forbids", () => {
+    expect(xmlText("a\uFFFEb\uFFFFc")).toBe("abc");
+    expect(xmlText("x\uD800y\uDC00z")).toBe("xyz");
+    expect(xmlText("ok \u{1F600}")).toBe("ok \u{1F600}");
+  });
+
+  it("neutralises a CSV field a spreadsheet would run as a formula", () => {
+    expect(csvField("=HYPERLINK(\"https://evil\")")).toBe(`"'=HYPERLINK(""https://evil"")"`);
+    for (const lead of ["+", "-", "@", "\t", "\r"]) expect(csvField(`${lead}1`).replace(/^"/, "")).toMatch(/^'/);
+    expect(csvField("Shirt - Large")).toBe("Shirt - Large");
+  });
+
+  it("strips control characters from CSV fields", () => {
+    expect(csvField("a\u0000b\u0007c\u001Fd\u007Fe")).toBe("abcde");
+    expect(csvField("x\uFFFEy")).toBe("xy");
+  });
+
   it("escapes XML and drops characters XML 1.0 forbids", () => {
     expect(xmlText(`a & <b> "c" 'd'`)).toBe("a &amp; &lt;b&gt; &quot;c&quot; &apos;d&apos;");
     expect(xmlText("x\u0000y\u0008z\u000Bw\tv")).toBe("xyzw\tv");

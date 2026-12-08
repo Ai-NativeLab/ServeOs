@@ -26,6 +26,7 @@ vi.mock("@/server/feeds", () => ({
 }));
 
 import { updateFeedsAction, rotateFeedKeyAction, refreshFeedAction } from "./actions";
+import { FeedBusyError } from "@/server/feeds/errors";
 
 const ctx = (role: string) => ({ user: { id: "u-1" }, tenantId: "t-1", tenant: {}, roleKeys: [role] }) as unknown as DashboardContext;
 const form = (entries: Record<string, string>) => {
@@ -65,5 +66,11 @@ describe("product feed actions", () => {
     expect(rotateFeedKey).not.toHaveBeenCalled();
     await rotateFeedKeyAction(form({ confirm: "on" }));
     expect(rotateFeedKey).toHaveBeenCalledWith("t-1", { actorUserId: "u-1" });
+  });
+
+  it("tell the owner to try again while a feed fetch is rebuilding the same feed", async () => {
+    requireDashboardUserMock.mockResolvedValue(ctx("owner"));
+    refreshFeed.mockRejectedValueOnce(new FeedBusyError());
+    expect(await refreshFeedAction(form({ vendor: "meta" }))).toEqual({ error: "This feed is being rebuilt right now. Try again in a minute." });
   });
 });

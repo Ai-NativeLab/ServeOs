@@ -54,10 +54,10 @@ export function sitemapUrls(origin: string, path: string, storeDefault: Locale):
 
 /**
  * The query a slug redirect (old slug → current, `?product=<id>` → `/p/<slug>`)
- * carries over: the language, the chosen branch and the campaign parameters
+ * carries over: the language, the chosen branch and variant, and the campaign parameters
  * attribution reads. Everything else is dropped.
  */
-const KEPT = ["lang", "branch", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "ttclid", "gclid"] as const;
+const KEPT = ["lang", "branch", "variant", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "ttclid", "gclid"] as const;
 
 export function redirectSearch(params: URLSearchParams | Record<string, string | string[] | undefined>): string {
   const get = (k: string): string | null => {

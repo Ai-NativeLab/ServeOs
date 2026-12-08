@@ -44,10 +44,23 @@ export type FeedItem = {
   itemGroupId: string | null;
 };
 
-/** Amount with two decimals, a space and the ISO 4217 code (all three vendors). */
+/** The ISO 4217 minor-unit digits of a currency (JPY 0, EGP 2, KWD 3). */
+export function currencyDecimals(currency: string): number {
+  try {
+    return new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
+/** Amount with the currency's own decimals and a `.` separator, a space and
+ *  the ISO 4217 code (all three vendors: `9.99 USD`). */
 export function feedPrice(amount: number, currency: string): string {
-  const rounded = Math.round((amount + Number.EPSILON) * 100) / 100;
-  return `${rounded.toFixed(2)} ${currency.toUpperCase()}`;
+  const code = currency.toUpperCase();
+  const digits = currencyDecimals(code);
+  const factor = 10 ** digits;
+  const rounded = Math.round((amount + Number.EPSILON) * factor) / factor;
+  return `${rounded.toFixed(digits)} ${code}`;
 }
 
 /** Cut to `max` code points (never splitting a surrogate pair). */
@@ -66,8 +79,19 @@ export function xmlText(text: string): string {
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
+// Control characters a CSV reader may choke on or a spreadsheet may act on
+// (C0 except tab, LF and CR; DEL), plus the XML-forbidden non-characters.
+const CSV_FORBIDDEN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * One CSV field. A value a spreadsheet would run as a formula (leading `=`,
+ * `+`, `-`, `@`, tab or CR — OWASP "CSV injection") is prefixed with `'` so it
+ * is read as text; the feed's own values (ids, prices, URLs) never start so.
+ */
 export function csvField(text: string): string {
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  let v = text.replace(CSV_FORBIDDEN, "");
+  if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`;
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 
 const TIKTOK_COLUMNS = ["sku_id", "title", "description", "availability", "condition", "price", "link", "image_link", "brand", "item_group_id", "sale_price", "product_type"] as const;

@@ -29,8 +29,10 @@ import { useViewContent } from "@/app/_components/storefront/use-view-content";
 import { categoryHeading } from "@/app/_components/storefront/bilingual";
 
 export function ShopBrowser({
-  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, initialProductId = null,
+  menu, branchId, slug, orderingEnabled, branches, currency, preorderOnly, initialProductId = null, initialVariantId = null,
 }: {
+  /** S8: the variant chosen in that sheet on arrival (a feed item's link). */
+  initialVariantId?: string | null;
   /** G2: the product whose sheet is open on arrival (`/p/<slug>`). */
   initialProductId?: string | null;
   menu: PublishedMenu;
@@ -151,6 +153,7 @@ export function ShopBrowser({
             onOpenChange={(open) => !open && setActiveProduct(null)}
             onAdd={add}
             currency={currency}
+            initialVariantId={activeProduct?.id === initialProductId ? initialVariantId : null}
           />
           <BranchPickSheet
             branches={branches}

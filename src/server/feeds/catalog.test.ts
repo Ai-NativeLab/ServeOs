@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { withTenant } from "@/db/with-tenant";
-import { products } from "@/server/catalog/schema";
+import { branchProductAvailability, modifierGroups, modifierOptions, products } from "@/server/catalog/schema";
+import { branches } from "@/server/branches/schema";
 import { eq } from "drizzle-orm";
 import { setPricesIncludeVat, setVatEnabled } from "@/server/tenancy";
 import { feedBatch, loadFeedContext } from "./catalog";
@@ -46,15 +47,54 @@ describe("feed catalog", () => {
     expect(items.find((i) => i.id === s.eligible.small.id)!.title).toBe("ar Shirt – صغير");
   });
 
-  it("adds VAT to the price when the store adds it at checkout, and not when prices include it", async () => {
+  it("lists the price the storefront shows on the landing page, whether or not VAT is added at checkout", async () => {
+    // One rule for the feed, the product page's structured data and og:price:
+    // the price the shopper sees on the page the item links to. The storefront
+    // shows the catalog price; VAT added at checkout is not on the page.
     const s = await seedFeedStore("feed-vat");
     await setVatEnabled(s.tenant.id, true);
     await setPricesIncludeVat(s.tenant.id, false);
     let items = (await collectFeed(await loadFeedContext(s.tenant.id))).items;
-    expect(items.find((i) => i.id === s.eligible.margherita.id)!.price).toBe("114.00 EGP");
+    expect(items.find((i) => i.id === s.eligible.margherita.id)!.price).toBe("100.00 EGP");
+    expect(items.find((i) => i.id === s.eligible.small.id)!.price).toBe("50.00 EGP");
     await setPricesIncludeVat(s.tenant.id, true);
     items = (await collectFeed(await loadFeedContext(s.tenant.id))).items;
     expect(items.find((i) => i.id === s.eligible.margherita.id)!.price).toBe("100.00 EGP");
+  });
+
+  it("links a variant item to its product page with that variant chosen", async () => {
+    const s = await seedFeedStore("feed-vlink");
+    const { items } = await collectFeed(await loadFeedContext(s.tenant.id));
+    expect(items.find((i) => i.id === s.eligible.small.id)!.link).toMatch(new RegExp(`/p/shirt\\?lang=en&variant=${s.eligible.small.id}$`));
+    expect(items.find((i) => i.id === s.eligible.margherita.id)!.link).toMatch(/\/p\/margherita\?lang=en$/);
+  });
+
+  it("skips, with a reason, a product unavailable at every branch and one whose price depends on a required priced choice", async () => {
+    const s = await seedFeedStore("feed-skip2");
+    const t = s.tenant.id;
+    await withTenant(t, async (tx) => {
+      const [b1] = await tx.insert(branches).values({ tenantId: t, name: "A" }).returning();
+      const [b2] = await tx.insert(branches).values({ tenantId: t, name: "B" }).returning();
+      // Off everywhere: skipped. Off at one branch only: still listed.
+      await tx.insert(branchProductAvailability).values([
+        { tenantId: t, branchId: b1.id, productId: s.eligible.soldOut.id, isAvailable: false },
+        { tenantId: t, branchId: b2.id, productId: s.eligible.soldOut.id, isAvailable: false },
+        { tenantId: t, branchId: b1.id, productId: s.eligible.margherita.id, isAvailable: false },
+      ]);
+      // A required size choice that changes the price: no single item price.
+      const [size] = await tx.insert(modifierGroups).values({ tenantId: t, productId: s.eligible.margherita.id, nameEn: "Size", nameAr: "الحجم", required: true, minSelections: 1 }).returning();
+      await tx.insert(modifierOptions).values([
+        { tenantId: t, modifierGroupId: size.id, nameEn: "Small", nameAr: "صغير", priceDelta: "0" },
+        { tenantId: t, modifierGroupId: size.id, nameEn: "Large", nameAr: "كبير", priceDelta: "20" },
+      ]);
+      // An optional priced extra does not change the item's own price: listed.
+      const [extra] = await tx.insert(modifierGroups).values({ tenantId: t, productId: s.shirt.id, nameEn: "Gift wrap", nameAr: "تغليف" }).returning();
+      await tx.insert(modifierOptions).values({ tenantId: t, modifierGroupId: extra.id, nameEn: "Wrap", nameAr: "تغليف", priceDelta: "5" });
+    });
+    const { items, skipped } = await collectFeed(await loadFeedContext(t));
+    expect(items.map((i) => i.id).sort()).toEqual([s.eligible.small.id, s.eligible.large.id].sort());
+    expect(skipped.filter((k) => k.reason === "unavailable" || k.reason === "requires_choice").map((k) => [k.productId, k.reason]).sort())
+      .toEqual([[s.eligible.soldOut.id, "unavailable"], [s.eligible.margherita.id, "requires_choice"]].sort());
   });
 
   it("reads in keyset batches so a large catalog is never loaded at once", async () => {

@@ -5,8 +5,9 @@ import { withTenant } from "@/db/with-tenant";
 import { tenants } from "@/server/tenancy/schema";
 import { auditEvents } from "@/server/audit/schema";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
-import { productFeedChunks, productFeedRuns, productFeedSettings } from "./schema";
-import { getFeedSettingsView, setFeedsEnabled, rotateFeedKey, feedRequestAllowed } from "./settings";
+import { productFeedChunks, productFeedGenerations, productFeedRuns, productFeedSettings } from "./schema";
+import { getFeedSettingsView, setFeedsEnabled, rotateFeedKey, feedRequestAllowed, refreshFeed, FeedBusyError } from "./settings";
+import { seedFeedStore } from "./test-helpers";
 
 async function seed(slug: string) {
   const [t] = await db.insert(tenants).values({ slug, name: "T", country: "EG", status: "active" }).returning();
@@ -27,8 +28,9 @@ describe("feed settings", () => {
       await tx.insert(productFeedSettings).values({ tenantId: a, feedKey: "k" });
       await tx.insert(productFeedRuns).values({ tenantId: a, vendor: "meta", generationId: gen });
       await tx.insert(productFeedChunks).values({ tenantId: a, vendor: "meta", generationId: gen, seq: 0, body: "<item/>" });
+      await tx.insert(productFeedGenerations).values({ id: gen, tenantId: a, vendor: "meta", chunkCount: 1 });
     });
-    for (const table of [productFeedSettings, productFeedRuns, productFeedChunks]) {
+    for (const table of [productFeedSettings, productFeedRuns, productFeedChunks, productFeedGenerations]) {
       expect(await withTenant(b, (tx) => tx.select().from(table))).toHaveLength(0);
       expect(await withTenant(a, (tx) => tx.select().from(table))).toHaveLength(1);
       expect(await db.select().from(table)).toHaveLength(0);
@@ -72,6 +74,21 @@ describe("feed settings", () => {
     const [ev] = await eventsFor(a, "feeds.key_rotated");
     expect(JSON.stringify(ev)).not.toContain(before);
     expect(JSON.stringify(ev)).not.toContain(after);
+  });
+
+  it("refresh takes the rebuild lease: refused while another request is rebuilding, and gives it back after", async () => {
+    const s = await seedFeedStore("fs-refresh-lease");
+    const held = new Date(Date.now() + 5 * 60_000);
+    const other = crypto.randomUUID();
+    await withTenant(s.tenant.id, (tx) => tx.insert(productFeedRuns).values({ tenantId: s.tenant.id, vendor: "meta", leaseUntil: held, leaseToken: other }));
+    await expect(refreshFeed(s.tenant.id, "meta", audit)).rejects.toBeInstanceOf(FeedBusyError);
+    expect(await eventsFor(s.tenant.id, "feeds.refreshed")).toHaveLength(0);
+
+    await withTenant(s.tenant.id, (tx) => tx.update(productFeedRuns).set({ leaseUntil: null, leaseToken: null }));
+    const run = await refreshFeed(s.tenant.id, "meta", audit);
+    expect(run.itemCount).toBe(4);
+    const [row] = await withTenant(s.tenant.id, (tx) => tx.select().from(productFeedRuns).where(eq(productFeedRuns.vendor, "meta")));
+    expect(row).toMatchObject({ leaseUntil: null, leaseToken: null });
   });
 
   it("allows a request only for the right key and an enabled vendor", async () => {

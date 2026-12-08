@@ -3,6 +3,7 @@ import { revalidatePath } from "next/cache";
 import { requireFeedsPermission } from "../feeds-permission";
 import { setFeedsEnabled, rotateFeedKey, refreshFeed } from "@/server/feeds";
 import { actionAudit } from "@/server/audit/action-context";
+import { domainErrorValue } from "../../action-errors";
 import { feedsFormInput, feedVendorFromForm } from "./form-input";
 
 const PATH = "/dashboard/settings/feeds";
@@ -24,6 +25,11 @@ export async function refreshFeedAction(formData: FormData): Promise<void | { er
   const ctx = await requireFeedsPermission();
   const vendor = feedVendorFromForm(formData);
   if (!vendor) return { error: "Unknown feed." };
-  await refreshFeed(ctx.tenantId, vendor, await actionAudit(ctx));
+  try {
+    await refreshFeed(ctx.tenantId, vendor, await actionAudit(ctx));
+  } catch (e) {
+    // A feed fetch is rebuilding the same feed (FeedBusyError): say so.
+    return domainErrorValue(e);
+  }
   revalidatePath(PATH);
 }
