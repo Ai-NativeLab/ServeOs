@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Copy, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
-export function CopyLinkButton({ value }: { value: string }) {
+export function CopyLinkButton({ value, label = "Copy link", ariaLabel }: { value: string; label?: string; ariaLabel?: string }) {
   const [copied, setCopied] = useState(false);
 
   async function onCopy() {
@@ -13,9 +13,9 @@ export function CopyLinkButton({ value }: { value: string }) {
   }
 
   return (
-    <Button type="button" variant="outline" size="sm" onClick={onCopy}>
+    <Button type="button" variant="outline" size="sm" onClick={onCopy} aria-label={ariaLabel}>
       {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
-      {copied ? "Copied" : "Copy link"}
+      {copied ? "Copied" : label}
     </Button>
   );
 }
