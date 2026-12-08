@@ -20,6 +20,15 @@ import {
   type LayerStatus, type ReconLayer, type ReconciliationException, type ReconciliationRun,
 } from "./schema";
 import { exceptionFingerprint, type ExceptionDraft } from "./types";
+import {
+  ReconciliationForbiddenError, DayClosedError, RunNotFoundError, RunNotOpenError, RunProvisionalError,
+  UnresolvedExceptionsError, ResolutionNoteRequiredError, ExceptionNotFoundError, ExceptionAlreadyResolvedError,
+} from "./errors";
+
+export {
+  ReconciliationForbiddenError, DayClosedError, RunNotFoundError, RunNotOpenError, RunProvisionalError,
+  UnresolvedExceptionsError, ResolutionNoteRequiredError, ExceptionNotFoundError, ExceptionAlreadyResolvedError,
+};
 
 /**
  * The daily close (design addendum §B6): one run per tenant per business day
@@ -38,36 +47,6 @@ export type ReconActor = {
   permissions?: readonly Permission[];
   fingerprint?: AuditFingerprint;
 };
-
-export class ReconciliationForbiddenError extends Error {
-  constructor() { super("Reconciliation needs the reconciliation:manage permission"); this.name = "ReconciliationForbiddenError"; }
-}
-export class DayClosedError extends Error {
-  constructor(public readonly closedRunId: string) {
-    super("This day is closed. Run a correction and say why."); this.name = "DayClosedError";
-  }
-}
-export class RunNotFoundError extends Error {
-  constructor() { super("Reconciliation run not found"); this.name = "RunNotFoundError"; }
-}
-export class RunNotOpenError extends Error {
-  constructor(public readonly status: string) { super(`This run is ${status}; only the open run of a day can change`); this.name = "RunNotOpenError"; }
-}
-export class RunProvisionalError extends Error {
-  constructor() { super("This run was taken before the day ended. Run the day again, then close it."); this.name = "RunProvisionalError"; }
-}
-export class UnresolvedExceptionsError extends Error {
-  constructor(public readonly count: number) { super(`${count} exception(s) still need a resolution note`); this.name = "UnresolvedExceptionsError"; }
-}
-export class ResolutionNoteRequiredError extends Error {
-  constructor() { super("A resolution needs a note (1–2000 characters)"); this.name = "ResolutionNoteRequiredError"; }
-}
-export class ExceptionNotFoundError extends Error {
-  constructor() { super("Exception not found"); this.name = "ExceptionNotFoundError"; }
-}
-export class ExceptionAlreadyResolvedError extends Error {
-  constructor() { super("This exception is already resolved"); this.name = "ExceptionAlreadyResolvedError"; }
-}
 
 function assertCanManage(actor: ReconActor): void {
   if (actor.userId === null) return; // the scheduler

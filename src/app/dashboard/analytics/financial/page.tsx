@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requireReportsPermission, requireAdvancedReports, canFinancialReports } from "../reports-permission";
 import { FeatureNotAvailableError } from "@/server/entitlements/errors";
 import { recordFinancialView } from "@/server/audit/read-events";
@@ -172,7 +173,9 @@ export default async function FinancialReportsPage({
       <Card className="p-5">
         <h2 className="eyebrow text-primary mb-3">Daily reconciliation</h2>
         {reconciliation.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Arrives with Transaction Reconciliation (Spec 7).</p>
+          <p className="text-sm text-muted-foreground">
+            No day reconciled in this range yet — see <Link href="/dashboard/reconciliation" className="underline">Reconciliation</Link>.
+          </p>
         ) : (
           <Table>
             <TableHeader>

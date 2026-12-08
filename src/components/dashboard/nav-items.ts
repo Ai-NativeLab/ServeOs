@@ -20,6 +20,8 @@ export function dashboardNavItems(roleKeys: RoleKey[], catalogLabel = "Menu", co
   if (has("orders:manage")) items.push({ label: "Orders", href: "/dashboard/orders", icon: "receipt" });
   if (has("orders:manage")) items.push({ label: "Sales history", href: "/dashboard/orders/history", icon: "history" });
   if (has("payments:confirm")) items.push({ label: "Payments", href: "/dashboard/payments", icon: "receipt" });
+  // Daily close (#50): owner + manager, never staff.
+  if (has("reconciliation:manage")) items.push({ label: "Reconciliation", href: "/dashboard/reconciliation", icon: "audit" });
   if (has("menu:manage")) items.push({ label: catalogLabel, href: "/dashboard/menu", icon: "utensils" });
   // Staff hold inventory:view + inventory:count, so they reach the stock screen
   // to count shelves even though they cannot manage items.

@@ -28,7 +28,7 @@ describe("dashboardNavItems", () => {
   it("shows owners the full nav including Home, Payments, Settings, Audit and Customers", () => {
     const labels = dashboardNavItems(["owner"]).map((i) => i.label);
     expect(labels).toEqual([
-      "Home", "Analytics", "Orders", "Sales history", "Payments", "Menu", "Inventory", "Purchasing", "Suppliers", "Branches", "Banners", "Settings", "Audit", "Customers", "Prescriptions",
+      "Home", "Analytics", "Orders", "Sales history", "Payments", "Reconciliation", "Menu", "Inventory", "Purchasing", "Suppliers", "Branches", "Banners", "Settings", "Audit", "Customers", "Prescriptions",
     ]);
   });
 
@@ -36,6 +36,13 @@ describe("dashboardNavItems", () => {
     expect(dashboardNavItems(["owner"]).map((i) => i.href)).toContain("/dashboard/audit");
     expect(dashboardNavItems(["manager"]).map((i) => i.href)).toContain("/dashboard/audit");
     expect(dashboardNavItems(["staff"]).map((i) => i.href)).not.toContain("/dashboard/audit");
+  });
+
+  it("shows Reconciliation to owner and manager but never staff (reconciliation:manage)", () => {
+    expect(dashboardNavItems(["owner"]).map((i) => i.href)).toContain("/dashboard/reconciliation");
+    expect(dashboardNavItems(["manager"]).map((i) => i.href)).toContain("/dashboard/reconciliation");
+    expect(dashboardNavItems(["staff"]).map((i) => i.href)).not.toContain("/dashboard/reconciliation");
+    expect(dashboardNavItems(["pharmacist"]).map((i) => i.href)).not.toContain("/dashboard/reconciliation");
   });
 
   it("points Settings at the new settings hub", () => {
