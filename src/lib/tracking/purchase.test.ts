@@ -13,6 +13,19 @@ describe("purchaseFromOrder", () => {
   });
 });
 
+describe("purchaseFromOrder ids", () => {
+  it("identifies a variant line by its variant id — the id the catalog feeds list", () => {
+    const p = purchaseFromOrder({
+      id: "o1", total: "160",
+      items: [
+        { productId: "shirt", variantId: "shirt-small", nameEn: "Shirt", quantity: 2, lineTotal: "100" },
+        { productId: "pizza", variantId: null, nameEn: "Pizza", quantity: 1, lineTotal: "60" },
+      ],
+    });
+    expect(p.items.map((i) => i.id)).toEqual(["shirt-small", "pizza"]);
+  });
+});
+
 describe("browserSendsPurchase", () => {
   it("reports web orders at placement by default", () => {
     expect(browserSendsPurchase({ channel: "web", status: "pending" }, "placed")).toBe(true);

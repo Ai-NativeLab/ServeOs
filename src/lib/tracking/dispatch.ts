@@ -32,6 +32,16 @@ const NAMES = {
 
 const count = (items: TrackedItem[]) => items.reduce((s, i) => s + i.quantity, 0);
 
+/**
+ * Meta: "If the IDs being passed in content_ids or contents are IDs of
+ * products, then the value should be product" — `product_group` for product
+ * group ids (developers.facebook.com/docs/meta-pixel/reference). TikTok reads
+ * the same two values the same way (sku_id → product, item_group_id →
+ * product_group). Feeds list variant ids as items and the product id as
+ * item_group_id, so only a product with no variant chosen is a group.
+ */
+const contentType = (items: TrackedItem[]) => (items.length > 0 && items.every((i) => i.group) ? "product_group" : "product");
+
 export function vendorCalls(event: IdentifiedEvent, config: PublicTrackingConfig, currency: string): VendorCall[] {
   const calls: VendorCall[] = [];
   const id = event.eventId;
@@ -57,7 +67,7 @@ export function vendorCalls(event: IdentifiedEvent, config: PublicTrackingConfig
     calls.push(["fbq", "track", names.meta, {
       content_ids: items.map((i) => i.id),
       contents: items.map((i) => ({ id: i.id, quantity: i.quantity })),
-      content_type: "product",
+      content_type: contentType(items),
       num_items: count(items),
       value,
       currency,
@@ -66,7 +76,7 @@ export function vendorCalls(event: IdentifiedEvent, config: PublicTrackingConfig
   if (config.tiktokPixelId) {
     calls.push(["ttq.track", names.tiktok, {
       contents: items.map((i) => ({ content_id: i.id, content_name: i.name, price: i.price, quantity: i.quantity })),
-      content_type: "product",
+      content_type: contentType(items),
       value,
       currency,
     }, { event_id: id }]);

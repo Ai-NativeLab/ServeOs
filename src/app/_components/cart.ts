@@ -1,14 +1,14 @@
 import { isDimensionalUom, type UnitOfMeasure } from "@/server/catalog/uom-values";
 import { localizedText, type Locale } from "@/lib/i18n";
-import { emitStorefrontEvent } from "@/lib/tracking/events";
+import { catalogItemId, emitStorefrontEvent } from "@/lib/tracking/events";
 
 /** G1: every add to the cart is an `add_to_cart` event. Emitting is free — the
  *  tracking root decides (consent, configured tags) whether it leaves the page. */
-function trackAdd(productId: string, name: string, unitPrice: number, quantity: number): void {
+function trackAdd(item: { productId: string; variantId?: string | null }, name: string, unitPrice: number, quantity: number): void {
   if (quantity <= 0) return;
   emitStorefrontEvent({
     name: "add_to_cart",
-    items: [{ id: productId, name, price: unitPrice, quantity }],
+    items: [{ id: catalogItemId(item), name, price: unitPrice, quantity }],
     value: Math.round(unitPrice * quantity * 100) / 100,
   });
 }
@@ -120,7 +120,7 @@ export function withLineQuantity(cart: Cart, index: number, quantity: number): C
 export function addLine(branchId: string | null, line: CartLine): Cart {
   const cart = mergeLine(loadCart(), branchId, line);
   saveCart(cart);
-  trackAdd(line.productId, line.nameEn, line.unitPrice, line.quantity);
+  trackAdd(line, line.nameEn, line.unitPrice, line.quantity);
   return cart;
 }
 
@@ -201,6 +201,6 @@ export function updateSimpleProductQuantity(
 ): Cart {
   const cart = changeSimpleProductQuantity(loadCart(), branchId, product, delta);
   saveCart(cart);
-  if (delta > 0) trackAdd(product.id, product.nameEn, product.effectivePrice, delta);
+  if (delta > 0) trackAdd({ productId: product.id }, product.nameEn, product.effectivePrice, delta);
   return cart;
 }

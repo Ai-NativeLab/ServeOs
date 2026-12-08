@@ -293,3 +293,26 @@ describe("cart lines in the shopper's language", () => {
     expect(lineName({ nameEn: "Diavola", nameAr: "" }, "ar")).toBe("Diavola");
   });
 });
+
+describe("add_to_cart tracking", () => {
+  it("reports a chosen variant under its variant id, the id the catalog feeds list", async () => {
+    const { vi } = await import("vitest");
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      dispatchEvent: () => true,
+      localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k) },
+    });
+    vi.stubGlobal("CustomEvent", class extends Event {});
+    try {
+      const { addLine } = await import("./cart");
+      const { drainQueuedEvents } = await import("@/lib/tracking/events");
+      drainQueuedEvents();
+      addLine(null, { productId: "shirt", variantId: "shirt-small", nameEn: "Shirt", nameAr: "قميص", quantity: 1, unitPrice: 50, selectedOptionIds: [], modifierSummaryEn: "Small" });
+      addLine(null, { productId: "pizza", nameEn: "Pizza", nameAr: "بيتزا", quantity: 1, unitPrice: 60, selectedOptionIds: [], modifierSummaryEn: "" });
+      const events = drainQueuedEvents();
+      expect(events.map((e) => (e.name === "add_to_cart" ? e.items[0].id : null))).toEqual(["shirt-small", "pizza"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

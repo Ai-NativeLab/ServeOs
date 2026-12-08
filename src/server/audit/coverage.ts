@@ -129,6 +129,11 @@ export const AUDITED_SERVICE_FILES = [
   // G2 slugs: the merchant's change emits catalog.<kind>.slug_changed;
   // allocation only reads (under a lock) on the creating transaction.
   "src/server/seo/slugs.ts",
+  // S8 product feeds: the owner's switches, key rotation and refresh emit
+  // feeds.settings_updated / feeds.key_rotated / feeds.refreshed.
+  "src/server/feeds/settings.ts",
+  // The feed cache, written by an anonymous fetch — allowlisted below.
+  "src/server/feeds/generate.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -262,6 +267,16 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // S8: an anonymous feed fetch (Meta, Google, TikTok) rebuilds the cached
+  // feed. Those rows are a cache of the public catalog, not a domain change,
+  // and an anonymous fetcher must not be able to grow the store's hash-chained
+  // trail at will — the same reasoning as the anonymous payment-proof upload.
+  // The owner's explicit refresh is audited (feeds.refreshed in settings.ts).
+  "generate.regenerateFeed": "cache rows rebuilt from the public catalog by an anonymous feed fetch; the owner's refresh emits feeds.refreshed",
+  "generate.publishGeneration": "points the feed cache at its new generation and drops superseded cache rows; reached only through regenerateFeed",
+  "generate.dropExpiredGenerations": "deletes feed cache rows (generations replaced past the grace period, abandoned builds); reached only through publishGeneration",
+  "generate.claimRebuild": "cache rebuild lease, not a domain mutation",
+  "generate.releaseRebuild": "cache rebuild lease, not a domain mutation",
   // G1: a fact about the order, written on placeOrder's own transaction.
   "attribution.recordOrderAttribution": "order.placed emitted by placeOrder on the same transaction",
   "relay.drainTrackingOutbox": "claim-lease bookkeeping, and skipping a vendor whose token the owner removed (that removal is audited as tracking.settings_updated); every send and give-up emits in markSent / recordAttempt",

@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { prepareReceiptImage } from "./receipt-image";
-import { emitStorefrontEvent, itemsValue } from "@/lib/tracking/events";
+import { catalogItemId, emitStorefrontEvent, itemsValue } from "@/lib/tracking/events";
 import { readAttribution } from "@/lib/tracking/attribution";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
@@ -143,7 +143,7 @@ export function CheckoutForm({
   useEffect(() => {
     if (checkoutTracked.current || cart.lines.length === 0) return;
     checkoutTracked.current = true;
-    const items = cart.lines.map((l) => ({ id: l.productId, name: l.nameEn, price: l.unitPrice, quantity: l.quantity }));
+    const items = cart.lines.map((l) => ({ id: catalogItemId(l), name: l.nameEn, price: l.unitPrice, quantity: l.quantity }));
     emitStorefrontEvent({ name: "initiate_checkout", items, value: itemsValue(items) });
   }, [cart.lines]);
 

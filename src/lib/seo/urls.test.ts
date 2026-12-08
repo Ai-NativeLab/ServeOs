@@ -42,6 +42,10 @@ describe("redirect query", () => {
     expect(redirectSearch(q)).toBe("?lang=ar&branch=b1&utm_source=Summer+Sale&utm_campaign=x&fbclid=F&ttclid=T&gclid=G");
   });
 
+  it("keeps the chosen variant across a slug redirect, so a feed item's link still lands on its price", () => {
+    expect(redirectSearch(new URLSearchParams("lang=en&variant=0b9c6a52-8f8e-4a35-9a51-6c1f1e7b2a10"))).toBe("?lang=en&variant=0b9c6a52-8f8e-4a35-9a51-6c1f1e7b2a10");
+  });
+
   it("drops an unknown language and returns nothing when nothing is kept", () => {
     expect(redirectSearch(new URLSearchParams("lang=fr&product=1"))).toBe("");
     expect(redirectSearch({ lang: ["en", "ar"], branch: undefined })).toBe("?lang=en");

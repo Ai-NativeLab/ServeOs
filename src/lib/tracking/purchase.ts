@@ -1,4 +1,4 @@
-import type { TrackedItem } from "./events";
+import { catalogItemId, type TrackedItem } from "./events";
 
 /**
  * The purchase as BOTH the confirmation page and the server relay describe it,
@@ -10,13 +10,13 @@ export type PurchaseFacts = { orderId: string; value: number; items: TrackedItem
 export function purchaseFromOrder(order: {
   id: string;
   total: string | number;
-  items: { productId: string; nameEn: string; quantity: number; lineTotal: string | number }[];
+  items: { productId: string; variantId?: string | null; nameEn: string; quantity: number; lineTotal: string | number }[];
 }): PurchaseFacts {
   return {
     orderId: order.id,
     value: Math.round(Number(order.total) * 100) / 100,
     items: order.items.map((it) => ({
-      id: it.productId,
+      id: catalogItemId(it),
       name: it.nameEn,
       price: it.quantity > 0 ? Math.round((Number(it.lineTotal) / it.quantity) * 100) / 100 : 0,
       quantity: it.quantity,

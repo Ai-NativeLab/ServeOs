@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { shownVariant } from "@/lib/storefront-price";
 import { productText } from "../../bilingual";
 import { useI18n } from "@/lib/i18n/client";
 import type { MessageKey } from "@/lib/i18n";
@@ -15,8 +16,10 @@ const DIMENSION_LABEL: Record<DimensionField, MessageKey> = {
 };
 
 export function RetailProductSheet({
-  product, open, onOpenChange, onAdd, currency,
+  product, open, onOpenChange, onAdd, currency, initialVariantId = null,
 }: {
+  /** S8: the variant to choose when the sheet opens (a feed item's link). */
+  initialVariantId?: string | null;
   product: MenuProduct | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -35,7 +38,8 @@ export function RetailProductSheet({
   const [resetKey, setResetKey] = useState<string | null>(null);
   if (product && product.id !== resetKey) {
     setResetKey(product.id);
-    setVariantId(product.variants.find((v) => v.inStock)?.id ?? null);
+    // The same rule the page's structured data and the feeds price by.
+    setVariantId(shownVariant(product.variants, initialVariantId)?.id ?? null);
     setQuantity(1);
     setDims({ lengthMm: "", widthMm: "", thicknessMm: "" });
   } else if (!product && resetKey !== null) {

@@ -12,6 +12,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { label: "Staff", href: "/dashboard/settings/staff", permission: "staff:invite" },
   { label: "Billing", href: "/dashboard/settings/billing", permission: "billing:manage" },
   { label: "Tracking", href: "/dashboard/settings/tracking", permission: "tracking:manage" },
+  { label: "Product feeds", href: "/dashboard/settings/feeds", permission: "feeds:manage" },
   { label: "POS devices", href: "/dashboard/settings/pos-devices", permission: "tenant:manage" },
 ];
 

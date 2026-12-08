@@ -132,3 +132,14 @@ describe("tracking:manage", () => {
     }
   });
 });
+
+describe("feeds:manage", () => {
+  it("is held by owner and manager, who run the catalog — feeds expose only what the storefront shows", () => {
+    expect(PERMISSIONS).toContain("feeds:manage");
+    expect(ROLE_PERMISSIONS.owner).toContain("feeds:manage");
+    expect(ROLE_PERMISSIONS.manager).toContain("feeds:manage");
+    for (const role of ["staff", "pharmacist", "super_admin"] as const) {
+      expect(ROLE_PERMISSIONS[role]).not.toContain("feeds:manage");
+    }
+  });
+});

@@ -45,6 +45,7 @@ Fulfillment is **pickup or delivery** for every vertical (`fulfillment_type` enu
 - Per-branch availability and price override (`branch_product_availability`).
 - A per-tenant catalog version counter, bumped on catalog/pricing writes and cached by the POS.
 - Banners for the storefront.
+- Product feeds (S8): per-store catalog feeds for Meta (RSS XML), Google Merchant Center (RSS XML) and TikTok (CSV) at an unguessable, rotatable URL on the store host, in the store's default language; rebuilt on catalog change or hourly; prescription-only, unit-priced, image-less and unpriced items are skipped with a reason shown in Settings → Product feeds (`docs/moai/specs/2026-12-08-product-feeds-design.md`).
 
 ### 3.2 Ordering
 - Channels: storefront (`POST /api/orders`), POS (`POST /api/pos/v1/sales`, offline replay via sync events) and the WhatsApp bot.
@@ -155,6 +156,7 @@ Roles are `owner`, `manager`, `staff`, `pharmacist` (tenant roles) and `super_ad
 | `inventory:count` | ✅ | ✅ | ✅ | — | — |
 | `purchasing:manage` | ✅ | ✅ | — | — | — |
 | `suppliers:manage` | ✅ | ✅ | — | — | — |
+| `feeds:manage` | ✅ | ✅ | — | — | — |
 
 Notes:
 - A **cashier** is any user signed in at the POS; sign-in requires `pos:sell`.
