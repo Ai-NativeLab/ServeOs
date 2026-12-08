@@ -19,4 +19,22 @@ describe("orderDepositView (#232)", () => {
     expect(orderDepositView({ ...base, paymentStatus: "partially_paid" })).toMatchObject({ depositPaid: true, balancePaid: false });
     expect(orderDepositView({ ...base, paymentStatus: "paid" })).toMatchObject({ depositPaid: true, balancePaid: true });
   });
+
+  // #232 review: the balance counts every tender, including part-payments at the till.
+  it("counts partial till tenders in the balance", () => {
+    expect(orderDepositView({ ...base, paymentStatus: "partially_paid" }, ["27.00", "9.80"])).toMatchObject({ depositPaid: true, balance: "100.00", balancePaid: false });
+    expect(orderDepositView({ ...base, paymentStatus: "paid" }, ["27.00", "109.80"])).toMatchObject({ balance: "0.00", balancePaid: true });
+  });
+
+  // #232 review: never "Deposit to pay now" on an order that is cancelled or refunded.
+  it("on a cancelled or refunded order says what happens to the deposit, and asks for nothing", () => {
+    expect(orderDepositView({ ...base, status: "cancelled", paymentStatus: "refunded" }, ["27.00"])).toEqual({ deposit: "27.00", closedLabel: "order.depositRefunded" });
+    expect(orderDepositView({ ...base, status: "cancelled", paymentStatus: "partially_paid" }, ["27.00"])).toEqual({ deposit: "27.00", closedLabel: "order.depositToBeRefunded" });
+    expect(orderDepositView({ ...base, status: "rejected", paymentStatus: "partially_refunded" }, ["27.00"])).toEqual({ deposit: "27.00", closedLabel: "order.depositToBeRefunded" });
+    // Nothing was ever taken: nothing to say about a deposit.
+    expect(orderDepositView({ ...base, status: "cancelled", paymentStatus: "unpaid" })).toBeNull();
+    expect(orderDepositView({ ...base, status: "cancelled", paymentStatus: "pending_verification" })).toBeNull();
+    // Refunded after full payment: the deposit went back too.
+    expect(orderDepositView({ ...base, status: "completed", paymentStatus: "refunded" }, ["27.00", "109.80"])).toEqual({ deposit: "27.00", closedLabel: "order.depositRefunded" });
+  });
 });

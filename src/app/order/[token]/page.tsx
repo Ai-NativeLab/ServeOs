@@ -19,6 +19,8 @@ import { orderPaymentLine } from "./order-payment";
 import { StatusPoller } from "./StatusPoller";
 import { OnlinePaymentPanel } from "./OnlinePaymentPanel";
 import { orderDepositView } from "./order-deposit";
+import { getOrderBalance } from "@/server/payments/deposits";
+import { balanceDue } from "@/lib/deposit";
 import { onlinePaymentState } from "./online-payment-state";
 import { expireIfOverdue } from "@/server/payments/gateway/expiry";
 import { paymentInFlight, paymentMayBeInProgress } from "@/server/payments/gateway/checkout";
@@ -81,7 +83,8 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
   const areaName = locale === "ar" ? area?.nameAr?.trim() || order.deliveryAreaNameSnapshot : order.deliveryAreaNameSnapshot;
   const steps = order.fulfillmentType === "delivery" ? STEPS_DELIVERY : STEPS_PICKUP;
   const onlinePayment = onlinePaymentState(order);
-  const depositView = orderDepositView(order);
+  // #232 review: the balance counts every tender received (the deposit and any part-payment at the till).
+  const depositView = order.depositAmount !== null ? orderDepositView(order, [(await getOrderBalance(tenant.id, order.id)).paid]) : null;
   const currency = tenant.currency;
   const terms = getVerticalTerms(selectStorefrontTemplate(tenant.vertical as VerticalId));
   const statusLabels = Object.fromEntries(
@@ -134,7 +137,9 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
           terminal={["completed", "rejected", "cancelled"]}
           // #49 review: an online order is the shopper's to cancel only while no
           // payment is confirmed or possibly in progress (the server enforces it too).
-          cancellable={order.status === "pending" && (!onlinePayment || (onlinePayment === "awaiting" && !(await paymentMayBeInProgress(tenant.id, order.id, order.paymentDueAt))))}
+          // #232 review: never once the store has confirmed money for it (the server refuses it too).
+          cancellable={order.status === "pending" && (order.paymentStatus === "unpaid" || order.paymentStatus === "pending_verification")
+            && (!onlinePayment || (onlinePayment === "awaiting" && !(await paymentMayBeInProgress(tenant.id, order.id, order.paymentDueAt))))}
           statusLabels={statusLabels}
           // Scoped to the tenant whose storefront host served this page — a
           // customer cannot ask to listen anywhere else.
@@ -176,7 +181,13 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
             <div className="flex justify-between font-display font-bold text-ink">
               <span>{t("order.total")}</span><span className="font-mono">{money(Number(order.total), currency)}</span>
             </div>
-            {depositView && (
+            {depositView?.closedLabel && (
+              <div className="flex justify-between text-ink" data-testid="deposit-closed">
+                <span>{t(depositView.closedLabel)}</span>
+                <span className="font-mono">{money(Number(depositView.deposit), currency)}</span>
+              </div>
+            )}
+            {depositView && !depositView.closedLabel && (
               <>
                 <div className="flex justify-between text-ink">
                   <span>{t(depositView.depositPaid ? "order.depositPaid" : "order.depositDue")}</span>
@@ -184,7 +195,7 @@ export default async function OrderStatusPage({ params }: { params: Promise<{ to
                 </div>
                 <div className="flex justify-between font-semibold text-ink">
                   <span>{t(depositView.balancePaid ? "order.balancePaid" : depositView.balanceLabel)}</span>
-                  <span className="font-mono">{money(Number(depositView.balance), currency)}</span>
+                  <span className="font-mono">{money(Number(depositView.balancePaid ? balanceDue(order.total, [depositView.deposit]) : depositView.balance), currency)}</span>
                 </div>
               </>
             )}

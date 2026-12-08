@@ -73,7 +73,9 @@ test("a 20% deposit paid by card leaves the balance due on pickup", async ({ pag
   await page.getByRole("button", { name: "Pay (test)" }).click();
 
   await expect(page).toHaveURL(/\/order\//);
-  await expect(page.getByTestId("online-payment")).toHaveAttribute("data-state", "paid");
-  await expect(page.getByText("Deposit paid")).toBeVisible();
+  // #232 review: the deposit is paid online, not the order — never "Paid online" while a balance is due.
+  await expect(page.getByTestId("online-payment")).toHaveAttribute("data-state", "deposit_paid");
+  await expect(page.getByTestId("online-payment")).toContainText("Deposit paid online");
+  await expect(page.getByText("Deposit paid", { exact: true })).toBeVisible();
   await expect(page.getByText("Balance due on pickup")).toBeVisible();
 });
