@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Tx } from "@/db/with-tenant";
-import { orders, orderItems } from "@/server/ordering/schema";
+import { asc } from "drizzle-orm";
+import { orders, orderItems, orderStatusEvents } from "@/server/ordering/schema";
 import type { Product } from "@/server/catalog/schema";
 import { serializeOrder, serializeProduct } from "@/server/public-api/serializers";
 import { webhookDeliveries, webhookEndpoints, webhookEvents } from "./schema";
@@ -9,6 +10,7 @@ export const WEBHOOK_EVENT_TYPES = [
   "order.created",
   "order.status_changed",
   "order.paid",
+  "order.refunded",
   "product.created",
   "product.updated",
 ] as const;
@@ -43,11 +45,12 @@ export async function enqueueWebhookEvent(
   return event.id;
 }
 
-/** The `data` of an order event: the same shape as GET /orders/{id} (without history). */
+/** The `data` of an order event: the same shape as GET /orders/{id}, items and status_history included. */
 export async function orderEventData(tx: Tx, orderId: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   const [order] = await tx.select().from(orders).where(eq(orders.id, orderId)).limit(1);
   const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, orderId));
-  return { order: serializeOrder(order, items), ...extra };
+  const history = await tx.select().from(orderStatusEvents).where(eq(orderStatusEvents.orderId, orderId)).orderBy(asc(orderStatusEvents.createdAt));
+  return { order: serializeOrder(order, items, history), ...extra };
 }
 
 export function productEventData(p: Product): Record<string, unknown> {

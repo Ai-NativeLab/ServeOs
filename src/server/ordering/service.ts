@@ -873,6 +873,8 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         summary: `Order cancelled by customer`, metadata: { reason: "cancelled_by_customer" }, actorType: "customer" },
       tx,
     );
+    // #262: a customer walking away is a status change like any other for integrators.
+    await enqueueWebhookEvent(tx, tenantId, "order.status_changed", () => orderEventData(tx, order.id, { previous_status: order.status }));
     return updated;
   });
   // Post-commit (see placeOrder). A customer walking away must reach the
