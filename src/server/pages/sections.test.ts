@@ -265,4 +265,15 @@ describe("landing page blocks (#239)", () => {
     expect(ok([form, { id: "hero01", type: "gallery_hero", hidden: false, settings: { imageUrls: ["https://evil.example/a.jpg"] } }]).ok).toBe(false);
     expect(ok([form, { id: "hero01", type: "gallery_hero", hidden: false, settings: { imageUrls: Array(7).fill(`${MEDIA}a.jpg`) } }]).ok).toBe(false);
   });
+
+  it("a stored gallery keeps its images until rendering, which drops any outside the store's folder", () => {
+    const stored = storedPageDocument(doc([
+      form, { id: "hero01", type: "gallery_hero", hidden: false, settings: { imageUrls: ["https://evil.example/a.jpg", `${MEDIA}section/b.jpg`] } },
+    ], { titleEn: "Mug" }), "landing");
+    expect(stored).not.toBeNull();
+    const gallery = (d: PageDocument) => (d.sections.find((s) => s.type === "gallery_hero")!.settings as { imageUrls: string[] }).imageUrls;
+    expect(gallery(stored!)).toHaveLength(2);
+    expect(gallery(withAllowedImages(stored!, MEDIA))).toEqual([`${MEDIA}section/b.jpg`]);
+    expect(gallery(withAllowedImages(stored!, null))).toEqual([]);
+  });
 });

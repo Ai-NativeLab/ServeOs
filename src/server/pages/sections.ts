@@ -362,6 +362,10 @@ export function withAllowedImages(doc: PageDocument, mediaBase: string | null): 
   return {
     ...doc,
     sections: doc.sections.map((s) => {
+      if (s.type === "gallery_hero") {
+        const kept = s.settings.imageUrls.filter((url) => isAllowedImageUrl(url, mediaBase));
+        return kept.length === s.settings.imageUrls.length ? s : ({ ...s, settings: { ...s.settings, imageUrls: kept } } as Section);
+      }
       if (s.type !== "hero" && s.type !== "text_image") return s;
       const url = s.settings.imageUrl;
       return url && !isAllowedImageUrl(url, mediaBase) ? ({ ...s, settings: { ...s.settings, imageUrl: "" } } as Section) : s;
