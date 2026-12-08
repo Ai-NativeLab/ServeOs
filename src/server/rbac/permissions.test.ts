@@ -122,3 +122,13 @@ describe("fiscal:manage (Spec 11)", () => {
     expect(PERMISSIONS).toContain("fiscal:manage");
   });
 });
+
+describe("marketing:manage (#229)", () => {
+  it("is held by owner and manager only — messaging customers is not a shop-floor task", () => {
+    expect(ROLE_PERMISSIONS.owner).toContain("marketing:manage");
+    expect(ROLE_PERMISSIONS.manager).toContain("marketing:manage");
+    for (const role of ["staff", "pharmacist", "super_admin"] as const) {
+      expect(ROLE_PERMISSIONS[role]).not.toContain("marketing:manage");
+    }
+  });
+});

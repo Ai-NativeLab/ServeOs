@@ -53,6 +53,10 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/whatsapp/opt-out.ts",
   "src/server/whatsapp/account-health.ts",
   "src/server/whatsapp/status-outcome.ts",
+  // #229 customer messaging: store switches (messaging.settings_updated) and
+  // transactional order emails (outbox rows; the send is audited by the worker).
+  "src/server/messaging/settings.ts",
+  "src/server/messaging/order-emails.ts",
   "src/server/customers/service.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
@@ -441,6 +445,10 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
    * entry is worded so nobody reads it as a clean bill of health.
    */
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",
+  // #229: an outbox row written on the order's own tx. Its cause is audited
+  // there (order.placed / order.status_changed) and its delivery by the worker
+  // (notification.email.sent) — a third event per order would say nothing new.
+  "order-emails.enqueueOrderEmail": "outbox bookkeeping on the order tx; cause audited as order.placed/order.status_changed, send audited as notification.email.sent",
   // Forward references — land with later specs; the guardrail enforces they emit then.
   "forward:refund.*": "Spec 3 refunds must emit refund.* via recordAuditEvent",
   // NOTE: `forward:eta.*` was retired here — Spec 11's worker emits

@@ -35,14 +35,20 @@ export const PERMISSIONS = [
    * permission at all — that is a system action performed by the worker (F8).
    */
   "fiscal:manage",
+  /**
+   * Customer messaging (#229): order-email and marketing switches, campaigns,
+   * opted-in counts and results. Owner and manager — sending offers to
+   * customers has legal and cost consequences, so not staff.
+   */
+  "marketing:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
 export type RoleKey = "owner" | "manager" | "staff" | "pharmacist" | "super_admin";
 
 export const ROLE_PERMISSIONS: Record<RoleKey, Permission[]> = {
-  owner: ["tenant:manage", "staff:invite", "plan:view", "plan:change", "billing:manage", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "rx:review", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "fiscal:manage"],
-  manager: ["staff:invite", "plan:view", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage"],
+  owner: ["tenant:manage", "staff:invite", "plan:view", "plan:change", "billing:manage", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "rx:review", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "fiscal:manage", "marketing:manage"],
+  manager: ["staff:invite", "plan:view", "menu:manage", "orders:manage", "fulfillment:manage", "payments:confirm", "pos:sell", "pos:discount", "pos:void", "pos:refund", "audit:view", "reconciliation:manage", "reports:view", "reports:financial", "customers:manage", "inventory:view", "inventory:manage", "inventory:count", "purchasing:manage", "suppliers:manage", "marketing:manage"],
   staff: ["plan:view", "orders:manage", "pos:sell", "inventory:view", "inventory:count"],
   // A licensed reviewer: the shop floor plus rx:review, and nothing
   // administrative — the compliance trail names a pharmacist, not "a manager".

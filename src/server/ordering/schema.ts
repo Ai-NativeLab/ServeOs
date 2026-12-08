@@ -58,6 +58,16 @@ export const orders = pgTable("orders", {
    * address simply means no send (`resolveFiscalEmailRecipient`), never a
    * blocked checkout and never a blocked acceptance.
    *
+   * WIDENED BY #229, AND STILL NEVER MARKETING. A store that turns on ORDER
+   * EMAILS (`messaging_settings.order_emails_enabled`) also sends this address
+   * messages about THIS order — received, confirmed, ready, on its way,
+   * cancelled (`@/server/messaging/order-emails`) — and the checkout label says
+   * so ("for your receipt and order updates"). That is the whole widening.
+   * Marketing still never reads this column: offers go only to an address on a
+   * `marketing_consents` row, recorded from its own unticked box with its
+   * wording and time, and withdrawn by its own unsubscribe link. Such a store
+   * keeps the address whatever its country; every other store is as below.
+   *
    * NULLABLE FOREVER, and not backfillable. Every order placed before this
    * column existed has null here, and so does every POS sale — the till
    * captures no email at any point in its flow (recorded as scope in Task 7,

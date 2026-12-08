@@ -10,6 +10,7 @@ import { notificationOutbox, type NotificationOutboxRow } from "./schema";
 import { notify } from "./service";
 import { eq, inArray } from "drizzle-orm";
 import { EmailNotConfiguredError } from "@/server/email/provider";
+import { renderOrderUpdateEmail } from "@/server/messaging/order-emails";
 
 /**
  * THE RETRY SCHEDULE, sized for a drain that runs every five minutes.
@@ -188,6 +189,9 @@ function renderTemplate(template: string, subject: string, payload: Record<strin
   // the po_sent template so a future caller cannot turn the outbox into an
   // arbitrary-HTML emailer by setting a `html` payload key by accident.
   if (template === "po_sent" && typeof payload.html === "string") return payload.html;
+  // #229: a customer's own order update — rendered from structured fields, so
+  // a payload cannot smuggle markup in.
+  if (template === "order_update") return renderOrderUpdateEmail(payload);
   const rows = Object.entries(payload)
     .map(([k, v]) => `<tr><td style="padding:4px 12px 4px 0;color:#6E6459;">${escapeHtml(k)}</td><td style="padding:4px 0;color:#1A0F0A;">${escapeHtml(String(v))}</td></tr>`)
     .join("");

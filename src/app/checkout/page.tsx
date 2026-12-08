@@ -13,6 +13,7 @@ import { EmptyState } from "@/components/dashboard/EmptyState";
 import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { offersOrderUpdates } from "@/server/whatsapp/sender";
+import { getMessagingSettings } from "@/server/messaging/settings";
 
 export default async function CheckoutPage({
   searchParams,
@@ -41,7 +42,7 @@ export default async function CheckoutPage({
   }
 
   const caps = getCapabilities(tenant.vertical as VerticalId);
-  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, whatsappUpdates] = await Promise.all([
+  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, whatsappUpdates, messaging] = await Promise.all([
     listBranches(tenant.id),
     getCheckoutPricing(tenant.id),
     // #174 last AC: a stored row that fails validation is warned about in
@@ -61,6 +62,8 @@ export default async function CheckoutPage({
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
     // Whether to offer the WhatsApp order-updates opt-in at all (#218).
     offersOrderUpdates(tenant.id),
+    // #229: order emails and campaigns. Both off (the default) → no change.
+    getMessagingSettings(tenant.id),
   ]);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
@@ -105,8 +108,10 @@ export default async function CheckoutPage({
           initialName={me?.name ?? ""}
           initialPhone={me?.phone ?? ""}
           initialAddress={me?.defaultAddressText ?? ""}
-          initialEmail={fiscalEnabled ? (me?.email ?? "") : ""}
+          initialEmail={fiscalEnabled || messaging.orderEmailsEnabled || messaging.marketingEnabled ? (me?.email ?? "") : ""}
           fiscalEnabled={fiscalEnabled}
+          orderEmails={messaging.orderEmailsEnabled}
+          marketing={messaging.marketingEnabled}
           whatsappUpdates={whatsappUpdates}
           branchId={branch.id}
           branchName={branch.name}

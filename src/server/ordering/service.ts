@@ -31,6 +31,8 @@ import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service"
 import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
+import { enqueueOrderEmail, type OrderEmailEvent } from "@/server/messaging/order-emails";
+import { getMessagingSettings } from "@/server/messaging/settings";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 
@@ -93,7 +95,9 @@ export type PlaceOrderInput = {
    * document for this order (`@/server/fiscal/customer-email`). The column it
    * lands in carries the full contract — `orders.customerEmail` — and that
    * contract forbids every other use, because no consent flag exists to refuse
-   * one on its behalf. Read it before adding a second caller.
+   * one on its behalf. Read it before adding a second caller. #229 adds the
+   * second, and only, other purpose: this order's own status emails, when the
+   * store turned them on. Never marketing.
    */
   customerEmail?: string;
   notes?: string;
@@ -251,7 +255,15 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // the buyer's to receive). The check exists so a typo becomes a 422 the
   // customer can still fix at checkout rather than a provider rejection
   // recorded on a fiscal row hours later, where nobody can act on it.
-  const customerEmail = tenant.country === "EG" ? input.customerEmail?.trim() || null : null;
+  //
+  // #229 widens the first rule: a store that turned on order emails or
+  // campaigns asks every web customer for an optional address (for the
+  // receipt and THIS order's updates — never marketing; see
+  // `orders.customerEmail`), so it keeps one whatever its country. A store
+  // with both switches off is exactly as described above.
+  const messaging = tenant.country === "EG" ? null : await getMessagingSettings(tenantId);
+  const keepsEmail = tenant.country === "EG" || Boolean(messaging?.orderEmailsEnabled || messaging?.marketingEnabled);
+  const customerEmail = keepsEmail ? input.customerEmail?.trim() || null : null;
   if (customerEmail && !isEmailShaped(customerEmail)) throw new OrderValidationError("invalid email");
   const tz = tenant.timezone;
   const caps = getCapabilities(tenant.vertical as VerticalId);
@@ -651,6 +663,8 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       inserted.push(row);
     }
     await tx.insert(orderStatusEvents).values({ tenantId, orderId: order.id, fromStatus: null, toStatus: "pending" });
+    // #229: the "we received your order" email, when the store sends them.
+    await enqueueOrderEmail(tx, order, "placed", tenant);
 
     // Inventory deduction — atomic with the order because it runs on THIS tx. A
     // retail shortfall throws OutOfStockError and rolls the whole order back, so
@@ -942,6 +956,8 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
   return Number(row.c);
 }
 
+const ORDER_EMAIL_STATUSES = new Set<string>(["confirmed", "ready", "out_for_delivery", "cancelled", "rejected"]);
+
 export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
@@ -978,6 +994,9 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     // number and the phone is reachable (#218). Enqueued here so the row
     // commits with the transition; sent later by the scheduled worker.
     await enqueueStatusUpdate(tx, updated, to, { country: tenant?.country ?? "EG" });
+    // #229: the same transitions (plus cancelled/rejected) by email, when the
+    // store sends order emails and the customer gave an address.
+    if (tenant && ORDER_EMAIL_STATUSES.has(to)) await enqueueOrderEmail(tx, updated, to as OrderEmailEvent, tenant);
     await tx.insert(orderStatusEvents).values({ tenantId, orderId, fromStatus: order.status, toStatus: to, changedByUserId: userId, reason: reason ?? null });
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },

@@ -11,6 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { CHECKOUT_WHATSAPP_COPY, checkoutWhatsappPayload } from "./checkout-whatsapp";
+import { checkoutEmailOffered, checkoutEmailLabel, CHECKOUT_EMAIL_LABELS } from "./checkout-messaging";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -38,6 +39,8 @@ export function CheckoutForm({
   initialName = "", initialPhone = "", initialAddress = "", initialEmail = "",
   fiscalEnabled = false,
   whatsappUpdates = false,
+  orderEmails = false,
+  marketing = false,
   customer = null,
   initialCart,
   rxProductIds = [],
@@ -60,6 +63,10 @@ export function CheckoutForm({
   fiscalEnabled?: boolean;
   /** The store has a connected WhatsApp number: offer the (unchecked) opt-in. */
   whatsappUpdates?: boolean;
+  /** #229: the store emails customers about their own order. */
+  orderEmails?: boolean;
+  /** #229: the store runs campaigns (offers box; email field offered). */
+  marketing?: boolean;
   customer?: { id: string; name: string; email: string } | null;
   /** Test seam only: production hydrates the cart from localStorage inside the
    *  form (see the sync effect below). Passing it from the server is impossible
@@ -70,6 +77,10 @@ export function CheckoutForm({
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
 }) {
+  // #229: the optional email field also appears when the store sends order
+  // emails or offers; with both off it is the ETA-only field it always was.
+  const emailOffered = checkoutEmailOffered({ fiscalEnabled, orderEmails, marketing });
+  const emailLabel = checkoutEmailLabel({ fiscalEnabled, orderEmails });
   const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("delivery");
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
@@ -174,7 +185,7 @@ export function CheckoutForm({
     // which for a mistyped email points the customer at the wrong field
     // entirely. The server check stays (this route is public and the form is
     // not the only caller); this one is what makes the message actionable.
-    const emailError = checkoutEmailError(fiscalEnabled, email);
+    const emailError = checkoutEmailError(emailOffered, email);
     if (emailError) {
       setError(emailError);
       return;
@@ -190,7 +201,7 @@ export function CheckoutForm({
         body: {
           slug, branchId, fulfillmentType: fulfillment,
           customerName: name, customerPhone: phone, notes,
-          ...checkoutEmailPayload(fiscalEnabled, email),
+          ...checkoutEmailPayload(emailOffered, email),
           ...checkoutWhatsappPayload(whatsappUpdates, whatsappOptIn),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
@@ -480,9 +491,12 @@ export function CheckoutForm({
             tax receipt is the seller's obligation to FILE, not the buyer's to
             receive, so a blank here costs the customer their emailed copy and
             nothing else. */}
-        {fiscalEnabled && (
+        {emailOffered && (
           <div className="grid gap-1.5">
-            <Label htmlFor="co-email">Email (optional) — for your tax receipt</Label>
+            <Label htmlFor="co-email">
+              {emailLabel.en}
+              {emailLabel !== CHECKOUT_EMAIL_LABELS.fiscal && <span className="ms-1 text-xs text-muted-foreground" dir="rtl" lang="ar">{emailLabel.ar}</span>}
+            </Label>
             <Input id="co-email" placeholder="you@example.com" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
           </div>
         )}
