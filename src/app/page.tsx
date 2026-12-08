@@ -20,6 +20,14 @@ import { RetailStorefront } from "./_components/storefront/templates/RetailStore
 import { PharmacyStorefront } from "./_components/storefront/templates/PharmacyStorefront";
 import { TimberStorefront } from "./_components/storefront/templates/TimberStorefront";
 import { EmptyState } from "@/components/dashboard/EmptyState";
+import { getStorefrontHomeMetadata } from "@/server/tenancy/storefront-metadata";
+import type { Metadata } from "next";
+
+/** The storefront home declares the store's primary address as canonical (#234). */
+export async function generateMetadata(): Promise<Metadata> {
+  const h = await headers();
+  return getStorefrontHomeMetadata(h.get("x-surface"), h.get("x-tenant-slug"));
+}
 
 export default async function Home({
   searchParams,

@@ -12,3 +12,4 @@ export {
   InvalidDomainError, DomainTakenError, DomainAlreadyConfiguredError, NoCustomDomainError,
   DomainsNotConfiguredError, ProviderRejectedDomainError, DomainProviderError,
 } from "./errors";
+export { storePrimaryUrl, storePrimaryHost, type PrimaryUrlTenant } from "./primary-url";

@@ -1,8 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { db } from "@/db/client";
 import { tenants } from "./schema";
 import { readFileSync } from "node:fs";
-import { buildStorefrontMetadata, getStorefrontMetadata, PLATFORM_ICONS } from "./storefront-metadata";
+import { buildStorefrontMetadata, getStorefrontMetadata, getStorefrontHomeMetadata, PLATFORM_ICONS } from "./storefront-metadata";
 
 const STORAGE = "https://proj.supabase.co";
 const OWN_LOGO = `${STORAGE}/storage/v1/object/public/media/t-1/logo/roma.png`;
@@ -127,5 +127,41 @@ describe("getStorefrontMetadata", () => {
 
   it("returns null for an unknown store", async () => {
     expect(await getStorefrontMetadata("storefront", "nope")).toBeNull();
+  });
+});
+
+describe("the store's canonical address (custom domains, #234)", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const base = { name: "Pizza Roma", tagline: null, logoUrl: null, slug: "roma" };
+
+  it("points og:url and the metadata base at the live custom domain", () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    const m = buildStorefrontMetadata({ ...base, customDomain: "www.mystore.com", customDomainLive: true }, STORAGE);
+    expect(m.metadataBase?.toString()).toBe("https://www.mystore.com/");
+    expect(m.openGraph).toMatchObject({ url: "https://www.mystore.com" });
+  });
+
+  it("stays on the slug address when the store has no live custom domain", () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    for (const t of [
+      { ...base, customDomain: null, customDomainLive: false },
+      { ...base, customDomain: "www.mystore.com", customDomainLive: false },
+    ]) {
+      const m = buildStorefrontMetadata(t, STORAGE);
+      expect(m.metadataBase?.toString()).toBe("https://roma.serveos.tech/");
+      expect(m.openGraph).toMatchObject({ url: "https://roma.serveos.tech" });
+    }
+  });
+
+  it("gives the storefront home a canonical link to the primary address", async () => {
+    vi.stubEnv("ROOT_DOMAIN", "serveos.tech");
+    await db.insert(tenants).values({
+      slug: "roma", name: "Pizza Roma", country: "EG", status: "active",
+      customDomain: "www.mystore.com", customDomainLive: true,
+    });
+    expect(await getStorefrontHomeMetadata("storefront", "roma")).toEqual({
+      alternates: { canonical: "https://www.mystore.com/" },
+    });
+    expect(await getStorefrontHomeMetadata("marketing", null)).toEqual({});
   });
 });

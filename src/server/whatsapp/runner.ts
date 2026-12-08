@@ -4,7 +4,7 @@ import { getPublishedMenu } from "@/server/catalog/service";
 import { getTenantById } from "@/server/tenancy/service";
 import { listBranches } from "@/server/branches/service";
 import { mintHandoff } from "./handoff";
-import { buildTenantUrl } from "@/lib/urls";
+import { storePrimaryUrl } from "@/server/domains/primary-url";
 import { lastWhatsappCart, CONVERSATION_TTL_MS } from "./reorder";
 import { placeOrder } from "@/server/ordering/service";
 import { recordAuditEvent } from "@/server/audit/service";
@@ -90,7 +90,7 @@ export async function handleInbound(
         if (!tenant) continue;
         const cart = out.nextCart.length ? out.nextCart : conv.cart;
         const token = await mintHandoff(tenantId, msg.waId, out.nextBranchId ?? conv.branchId, cart);
-        const url = buildTenantUrl(tenant.slug, `/?handoff=${token}`);
+        const url = storePrimaryUrl(tenant, `/?handoff=${token}`);
         out.outbound.push({ kind: "text", body: `Finish your order here:\n${url}` });
       }
     }

@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import type { Locale } from "@/lib/i18n";
-import { buildTenantUrl } from "@/lib/urls";
+import { storePrimaryUrl } from "@/server/domains/primary-url";
 import { recordAuditEvent } from "@/server/audit/service";
 import { activeEmailProvider, defaultSender, type EmailProvider } from "@/server/email";
 import { tenants } from "@/server/tenancy/schema";
@@ -53,7 +53,9 @@ export async function sendEmailVerification(
     const [customer] = await tx.select({ id: customers.id, email: customers.email, emailVerifiedAt: customers.emailVerifiedAt })
       .from(customers)
       .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId))).limit(1);
-    const [tenant] = await tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants)
+    const [tenant] = await tx.select({
+      name: tenants.name, slug: tenants.slug, customDomain: tenants.customDomain, customDomainLive: tenants.customDomainLive,
+    }).from(tenants)
       .where(eq(tenants.id, tenantId)).limit(1);
     if (!customer || !tenant) return { ok: false, code: "not_found" } as const;
     if (customer.emailVerifiedAt) return { ok: false, code: "already_verified" } as const;
@@ -77,7 +79,7 @@ export async function sendEmailVerification(
   });
   if (!issued.ok) return issued;
 
-  const link = buildTenantUrl(issued.tenant.slug, `/account/verify?token=${issued.token.raw}`);
+  const link = storePrimaryUrl(issued.tenant, `/account/verify?token=${issued.token.raw}`);
   const message = emailVerificationEmail(opts.locale, { storeName: issued.tenant.name, link, ttlMs: EMAIL_VERIFICATION_TTL_MS });
   try {
     await (opts.provider ?? activeEmailProvider()).send({

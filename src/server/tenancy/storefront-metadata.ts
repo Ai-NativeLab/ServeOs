@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { sanitizeHttpUrl } from "@/lib/safe-url";
 import { isOwnStorageUrl } from "@/lib/storage-url";
+import { storePrimaryUrl, type PrimaryUrlTenant } from "@/server/domains/primary-url";
 import { getRequestTenantBySlug } from "./request-tenant";
 import type { Tenant } from "./schema";
 
@@ -35,17 +36,25 @@ export const PLATFORM_ICONS: NonNullable<Metadata["icons"]> = {
  * and a link preview is fetched by every unfurler that sees the store's URL.
  */
 export function buildStorefrontMetadata(
-  tenant: Pick<Tenant, "name" | "tagline" | "logoUrl">,
+  tenant: Pick<Tenant, "name" | "tagline" | "logoUrl"> & Partial<PrimaryUrlTenant>,
   storageUrl: string | undefined = process.env.SUPABASE_URL,
 ): Metadata {
   const description = tenant.tagline?.trim() || undefined;
+  // CANONICAL ADDRESS (#234): the store's primary URL — its custom domain when
+  // live, else the slug address — anchors og:url and every relative metadata
+  // URL, whichever host the page was served on.
+  const primary = tenant.slug
+    ? storePrimaryUrl({ slug: tenant.slug, customDomain: tenant.customDomain ?? null, customDomainLive: tenant.customDomainLive ?? false })
+    : null;
   const logo = sanitizeHttpUrl(tenant.logoUrl);
   const socialImage = logo && isOwnStorageUrl(logo, storageUrl) ? logo : null;
   return {
+    ...(primary && { metadataBase: new URL(primary) }),
     title: tenant.name,
     description,
     openGraph: {
       type: "website",
+      ...(primary && { url: primary }),
       title: tenant.name,
       siteName: tenant.name,
       description,
@@ -67,4 +76,16 @@ export async function getStorefrontMetadata(surface: string | null, slug: string
   if (surface !== "storefront" || !slug) return null;
   const tenant = await getRequestTenantBySlug(slug);
   return tenant ? buildStorefrontMetadata(tenant) : null;
+}
+
+/**
+ * The storefront home's canonical link (#234): the store's primary address, so
+ * the `{slug}.<root>` copy and the custom-domain copy consolidate on one URL.
+ * Only the home page declares it — the root layout cannot know the path, and a
+ * layout-level canonical would point every page at the home page.
+ */
+export async function getStorefrontHomeMetadata(surface: string | null, slug: string | null): Promise<Metadata> {
+  if (surface !== "storefront" || !slug) return {};
+  const tenant = await getRequestTenantBySlug(slug);
+  return tenant ? { alternates: { canonical: storePrimaryUrl(tenant, "/") } } : {};
 }

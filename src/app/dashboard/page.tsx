@@ -7,7 +7,7 @@ import { listBranches } from "@/server/branches/service";
 import { listProducts } from "@/server/catalog/service";
 import { listOrders } from "@/server/ordering/service";
 import { getTenantById } from "@/server/tenancy";
-import { buildTenantUrl } from "@/lib/urls";
+import { storePrimaryUrl } from "@/server/domains/primary-url";
 import { onboardingSteps } from "@/lib/onboarding";
 import { orderStatusMeta } from "@/lib/order-status";
 import { PageHeader } from "@/components/dashboard/PageHeader";
@@ -52,7 +52,7 @@ export default async function DashboardHome() {
   // Storefront share — only render when we can safely resolve the tenant/host.
   let storefrontShare: { url: string; qrDataUrl: string } | null = null;
   if (tenant) {
-    const storefrontUrl = buildTenantUrl(tenant.slug);
+    const storefrontUrl = storePrimaryUrl(tenant);
     try {
       const qrDataUrl = await QRCode.toDataURL(storefrontUrl, { width: 512, margin: 1 });
       storefrontShare = { url: storefrontUrl, qrDataUrl };

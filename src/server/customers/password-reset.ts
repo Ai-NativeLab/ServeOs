@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import type { Locale } from "@/lib/i18n";
-import { buildTenantUrl } from "@/lib/urls";
+import { storePrimaryUrl } from "@/server/domains/primary-url";
 import { hashPassword } from "@/server/auth/password";
 import { recordAuditEvent } from "@/server/audit/service";
 import { activeEmailProvider, defaultSender, type EmailProvider } from "@/server/email";
@@ -56,7 +56,9 @@ export async function requestPasswordReset(
     const [customer] = await tx.select({ id: customers.id, email: customers.email, status: customers.status }).from(customers)
       .where(and(eq(customers.tenantId, tenantId), eq(customers.email, normalizeEmail(email)))).limit(1);
     if (!customer || customer.status !== "active") return null;
-    const [tenant] = await tx.select({ name: tenants.name, slug: tenants.slug }).from(tenants)
+    const [tenant] = await tx.select({
+      name: tenants.name, slug: tenants.slug, customDomain: tenants.customDomain, customDomainLive: tenants.customDomainLive,
+    }).from(tenants)
       .where(eq(tenants.id, tenantId)).limit(1);
     if (!tenant) return null;
 
@@ -81,7 +83,7 @@ export async function requestPasswordReset(
 
   // The link's host comes from configuration and the store's own slug — never
   // from the request, whose Host header the requester controls.
-  const link = buildTenantUrl(issued.tenant.slug, `/account/reset?token=${issued.token.raw}`);
+  const link = storePrimaryUrl(issued.tenant, `/account/reset?token=${issued.token.raw}`);
   const message = passwordResetEmail(opts.locale, { storeName: issued.tenant.name, link, ttlMs: PASSWORD_RESET_TTL_MS });
   try {
     await (opts.provider ?? activeEmailProvider()).send({

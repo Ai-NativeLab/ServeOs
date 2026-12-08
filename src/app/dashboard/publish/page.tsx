@@ -1,7 +1,7 @@
 import QRCode from "qrcode";
 import { requireMenuPermission } from "../menu-permission";
 import { getTenantById } from "@/server/tenancy";
-import { buildTenantUrl } from "@/lib/urls";
+import { storePrimaryUrl } from "@/server/domains/primary-url";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { CopyLinkButton } from "@/components/dashboard/CopyLinkButton";
 import { Card } from "@/components/ui/card";
@@ -13,7 +13,7 @@ export default async function PublishMenuPage() {
   const tenant = await getTenantById(tenantId);
   if (!tenant) throw new Error(`Tenant not found: ${tenantId}`);
 
-  const storefrontUrl = buildTenantUrl(tenant.slug);
+  const storefrontUrl = storePrimaryUrl(tenant);
 
   const qrDataUrl = await QRCode.toDataURL(storefrontUrl, { width: 512, margin: 1 });
 
