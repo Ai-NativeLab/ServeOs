@@ -59,6 +59,10 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/messaging/order-emails.ts",
   // Marketing consent: marketing.consent_granted / marketing.consent_withdrawn.
   "src/server/messaging/consent.ts",
+  // Campaigns: created / scheduled / cancelled (user), started / batch_sent /
+  // completed (system). The per-recipient record is marketing_sends itself.
+  "src/server/messaging/campaigns.ts",
+  "src/server/messaging/campaign-worker.ts",
   "src/server/customers/service.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",

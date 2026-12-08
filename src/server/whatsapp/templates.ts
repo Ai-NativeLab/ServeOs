@@ -93,21 +93,29 @@ type Tx = Parameters<Parameters<typeof withTenant>[1]>[0];
 async function applyStatus(
   tx: Tx,
   account: { id: string; tenantId: string },
-  obs: { name: string; language: string; status: string; at: Date; templateId: string | null; reason: string | null; source: string },
+  obs: {
+    name: string; language: string; status: string; at: Date; templateId: string | null; reason: string | null; source: string;
+    /** #229: only a sync carries these; a webhook leaves them as they were. */
+    category?: string; bodyText?: string;
+  },
   current: WhatsappTemplate | undefined,
 ): Promise<boolean> {
   if (current?.statusAt && obs.at.getTime() <= current.statusAt.getTime()) return false;
 
+  const extra = {
+    ...(obs.category ? { category: obs.category.trim().toLowerCase() } : {}),
+    ...(obs.bodyText !== undefined ? { bodyText: obs.bodyText } : {}),
+  };
   const changed = current?.status !== obs.status;
   const previousStatus = changed ? (current?.status ?? null) : (current?.previousStatus ?? null);
   const [row] = await tx.insert(whatsappTemplates).values({
     tenantId: account.tenantId, accountId: account.id, name: obs.name, language: obs.language,
-    status: obs.status, previousStatus, metaTemplateId: obs.templateId, reason: obs.reason, statusAt: obs.at,
+    status: obs.status, previousStatus, metaTemplateId: obs.templateId, reason: obs.reason, statusAt: obs.at, ...extra,
   }).onConflictDoUpdate({
     target: [whatsappTemplates.accountId, whatsappTemplates.name, whatsappTemplates.language],
     set: {
       status: obs.status, previousStatus, statusAt: obs.at, updatedAt: new Date(),
-      metaTemplateId: obs.templateId ?? current?.metaTemplateId ?? null, reason: obs.reason,
+      metaTemplateId: obs.templateId ?? current?.metaTemplateId ?? null, reason: obs.reason, ...extra,
     },
   }).returning();
   if (!changed) return false;
@@ -189,7 +197,7 @@ export async function syncTemplates(
     for (const [k, t] of listed) {
       const ok = await applyStatus(tx, account, {
         name: t.name, language: canonicalLanguage(t.language), status: t.status.trim().toLowerCase(), at,
-        templateId: t.id, reason: null, source: "sync",
+        templateId: t.id, reason: null, source: "sync", category: t.category, bodyText: t.bodyText,
       }, byKey.get(k));
       if (ok) changed++;
     }
@@ -240,4 +248,27 @@ export async function listStatusTemplates(
       ?? rows.find((r) => r.name === cfg.name && r.language.split("_")[0] === cfg.language);
     return { event, name: cfg.name, language: row?.language ?? cfg.language, status: row?.status ?? null };
   });
+}
+
+/** How many positional variables ({{1}}, {{2}}, …) a template body takes. */
+export function templateParamCount(bodyText: string | null | undefined): number {
+  let max = 0;
+  for (const m of (bodyText ?? "").matchAll(/\{\{\s*(\d+)\s*\}\}/g)) max = Math.max(max, Number(m[1]));
+  return max;
+}
+
+/**
+ * The templates a CAMPAIGN may use on this account (#229): approved by Meta and
+ * in the MARKETING category. A utility template must never carry an offer —
+ * Meta re-categorises or rejects that, and it misrepresents the message.
+ */
+export async function listApprovedMarketingTemplates(
+  tenantId: string, accountId: string,
+): Promise<{ name: string; language: string; bodyText: string | null; paramCount: number }[]> {
+  const rows = await withTenant(tenantId, (tx) => tx.select().from(whatsappTemplates).where(and(
+    eq(whatsappTemplates.accountId, accountId),
+    eq(whatsappTemplates.status, "approved"),
+    eq(whatsappTemplates.category, "marketing"),
+  )).orderBy(whatsappTemplates.name, whatsappTemplates.language));
+  return rows.map((r) => ({ name: r.name, language: r.language, bodyText: r.bodyText, paramCount: templateParamCount(r.bodyText) }));
 }

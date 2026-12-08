@@ -87,7 +87,13 @@ export class WhatsAppSendError extends Error {
 }
 
 /** A message template as Meta lists it for a business account. */
-export type RemoteTemplate = { id: string | null; name: string; language: string; status: string };
+export type RemoteTemplate = {
+  id: string | null; name: string; language: string; status: string;
+  /** MARKETING | UTILITY | AUTHENTICATION, when Meta lists it (#229). */
+  category?: string;
+  /** The BODY component's text, with its {{n}} variables. */
+  bodyText?: string;
+};
 
 export interface WhatsAppProvider {
   /** Returns the provider message id (wamid) of the sent message. */

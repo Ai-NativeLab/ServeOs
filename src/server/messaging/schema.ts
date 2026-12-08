@@ -1,4 +1,4 @@
-import { pgTable, pgEnum, uuid, text, boolean, integer, timestamp, uniqueIndex, index } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, uuid, text, boolean, integer, timestamp, uniqueIndex, index, jsonb } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 
 /**
@@ -73,3 +73,70 @@ export const marketingConsents = pgTable("marketing_consents", {
 
 export type MarketingConsent = typeof marketingConsents.$inferSelect;
 export type MarketingChannel = (typeof marketingChannelEnum.enumValues)[number];
+
+export const campaignStatusEnum = pgEnum("marketing_campaign_status", ["draft", "scheduled", "sending", "completed", "cancelled"]);
+export const campaignSendStatusEnum = pgEnum("marketing_send_status", ["queued", "sent", "skipped", "failed"]);
+
+/**
+ * One offer to one segment on one channel (#229). Email: a subject and a
+ * plain-text body (rendered under a store header with an unsubscribe footer).
+ * WhatsApp: an approved MARKETING template from the store's default number and
+ * the values for its body variables. Written by an owner or manager; sent by
+ * the five-minute worker through `marketing_sends`.
+ */
+export const marketingCampaigns = pgTable("marketing_campaigns", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  channel: marketingChannelEnum("channel").notNull(),
+  /** A `Segment` (segments.ts), re-validated whenever it is read. */
+  segment: jsonb("segment").$type<Record<string, unknown>>().notNull(),
+  emailSubject: text("email_subject"),
+  emailBody: text("email_body"),
+  templateName: text("template_name"),
+  templateLanguage: text("template_language"),
+  templateParams: jsonb("template_params").$type<string[]>().notNull().default([]),
+  status: campaignStatusEnum("status").notNull().default("draft"),
+  scheduledFor: timestamp("scheduled_for", { withTimezone: true }),
+  recipientCount: integer("recipient_count"),
+  createdByUserId: uuid("created_by_user_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+}, (t) => [index("marketing_campaigns_tenant_status").on(t.tenantId, t.status)]);
+
+/**
+ * THE CAMPAIGN OUTBOX — one row per recipient per campaign, and the record of
+ * every send: sent (with the provider's id), skipped (with why: no_consent,
+ * opted_out, quiet_hours never — those wait — frequency_cap, plan_limit,
+ * template_unavailable, cancelled…) or failed (with the error). Consent,
+ * opt-out, quiet hours, frequency cap and plan allowance are all re-checked
+ * by the worker at the moment of sending, not when the row was queued.
+ */
+export const marketingSends = pgTable("marketing_sends", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  campaignId: uuid("campaign_id").notNull().references(() => marketingCampaigns.id, { onDelete: "cascade" }),
+  channel: marketingChannelEnum("channel").notNull(),
+  consentId: uuid("consent_id").notNull(),
+  address: text("address").notNull(),
+  /** The consent's phone, for attributing orders placed afterwards. */
+  phone: text("phone").notNull(),
+  status: campaignSendStatusEnum("status").notNull().default("queued"),
+  skipReason: text("skip_reason"),
+  providerMessageId: text("provider_message_id"),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+}, (t) => [
+  uniqueIndex("marketing_sends_campaign_address").on(t.campaignId, t.address),
+  index("marketing_sends_claim").on(t.status, t.nextAttemptAt),
+  index("marketing_sends_cap").on(t.tenantId, t.channel, t.address, t.sentAt),
+  index("marketing_sends_provider_id").on(t.providerMessageId),
+]);
+
+export type MarketingCampaign = typeof marketingCampaigns.$inferSelect;
+export type MarketingSend = typeof marketingSends.$inferSelect;
+export type CampaignStatus = (typeof campaignStatusEnum.enumValues)[number];

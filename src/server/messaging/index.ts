@@ -14,3 +14,9 @@ export {
   resolveSegment, countSegment, parseSegment, describeSegment,
   type Segment, type SegmentRecipient,
 } from "./segments";
+export {
+  createCampaign, listCampaigns, getCampaign, previewCampaign, scheduleCampaign, cancelCampaign,
+  listMarketingTemplates, type CampaignInput, type CampaignPreview,
+} from "./campaigns";
+export { drainCampaigns, inQuietHours } from "./campaign-worker";
+export { MessagingError } from "./errors";

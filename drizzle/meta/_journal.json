@@ -421,6 +421,13 @@
       "when": 1796704937305,
       "tag": "0059_spicy_kat_farrell",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1796705468292,
+      "tag": "0060_square_shinobi_shaw",
+      "breakpoints": true
     }
   ]
 }

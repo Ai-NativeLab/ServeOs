@@ -3,6 +3,7 @@ import { activeEmailProvider } from "@/server/email";
 import { drainOutbox } from "@/server/notifications/worker";
 import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
+import { drainCampaigns } from "@/server/messaging/campaign-worker";
 
 /**
  * Explicit, not the platform default. The WhatsApp drain stops claiming new
@@ -52,9 +53,13 @@ export async function GET(req: NextRequest) {
 
   // Each drain is built inside its own async wrapper, so a provider that
   // throws while being constructed is that drain's failure, not the route's.
-  const [email, whatsapp] = await Promise.allSettled([
+  // #229: marketing campaigns ride the same tick, independent of both: a store
+  // with no campaign is untouched, and a campaign failure never holds back an
+  // order update.
+  const [email, whatsapp, campaigns] = await Promise.allSettled([
     (async () => drainOutbox(activeEmailProvider()))(),
     (async () => drainWhatsappStatus(new CloudApiProvider()))(),
+    (async () => drainCampaigns({ email: activeEmailProvider(), whatsapp: new CloudApiProvider() }))(),
   ]);
 
   const report = (name: string, r: PromiseSettledResult<unknown>) => {
@@ -62,7 +67,7 @@ export async function GET(req: NextRequest) {
     console.error(`notifications worker: ${name} drain failed`, r.reason);
     return { error: "drain failed" };
   };
-  const body = { email: report("email", email), whatsapp: report("whatsapp", whatsapp) };
-  const failed = email.status === "rejected" || whatsapp.status === "rejected";
+  const body = { email: report("email", email), whatsapp: report("whatsapp", whatsapp), campaigns: report("campaigns", campaigns) };
+  const failed = email.status === "rejected" || whatsapp.status === "rejected" || campaigns.status === "rejected";
   return NextResponse.json(body, { status: failed ? 500 : 200 });
 }

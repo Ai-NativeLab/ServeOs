@@ -9,6 +9,9 @@ export type EmailMessage = {
   /** The outbox row id. The provider deduplicates a retried identical request
    *  on this key, closing the crash-after-accept double-send window. */
   idempotencyKey: string;
+  /** Extra headers. Marketing email (#229) sets `List-Unsubscribe` and
+   *  `List-Unsubscribe-Post` (RFC 8058 one-click). Absent everywhere else. */
+  headers?: Record<string, string>;
 };
 
 /**

@@ -108,12 +108,22 @@ export async function subscribeApp(wabaId: string, accessToken: string): Promise
 /** Lists a business account's message templates with their review status. */
 export async function listMessageTemplates(wabaId: string, accessToken: string): Promise<RemoteTemplate[]> {
   const res = await graphFetch(
-    `${GRAPH}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,language,status&limit=200`,
+    `${GRAPH}/${encodeURIComponent(wabaId)}/message_templates?fields=id,name,language,status,category,components&limit=200`,
     { headers: { Authorization: `Bearer ${accessToken}` } },
   );
   if (!res.ok) throw new WhatsAppSendError(res.status, "template list");
-  const json = (await res.json()) as { data?: { id?: string; name?: string; language?: string; status?: string }[] };
+  type Row = { id?: string; name?: string; language?: string; status?: string; category?: string; components?: { type?: string; text?: string }[] };
+  const json = (await res.json()) as { data?: Row[] };
   return (json.data ?? [])
     .filter((t) => typeof t.name === "string" && typeof t.language === "string" && typeof t.status === "string")
-    .map((t) => ({ id: t.id ?? null, name: t.name!, language: t.language!, status: t.status! }));
+    .map((t) => {
+      // #229: category (MARKETING / UTILITY / AUTHENTICATION) decides whether a
+      // campaign may use it; the body text is shown in the campaign preview.
+      const body = Array.isArray(t.components) ? t.components.find((c) => c?.type === "BODY")?.text : undefined;
+      return {
+        id: t.id ?? null, name: t.name!, language: t.language!, status: t.status!,
+        ...(typeof t.category === "string" ? { category: t.category } : {}),
+        ...(typeof body === "string" ? { bodyText: body } : {}),
+      };
+    });
 }

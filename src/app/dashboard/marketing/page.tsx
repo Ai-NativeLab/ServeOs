@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { requireMarketingPermission } from "../marketing-permission";
-import { getMessagingSettings, consentCounts } from "@/server/messaging";
+import { getMessagingSettings, consentCounts, listCampaigns } from "@/server/messaging";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,9 @@ import { updateMessagingSettingsAction } from "./actions";
 export default async function MarketingPage({ searchParams }: { searchParams: Promise<{ saved?: string; error?: string }> }) {
   const ctx = await requireMarketingPermission();
   const { saved, error } = await searchParams;
-  const [settings, counts] = await Promise.all([getMessagingSettings(ctx.tenantId), consentCounts(ctx.tenantId)]);
+  const [settings, counts, campaigns] = await Promise.all([
+    getMessagingSettings(ctx.tenantId), consentCounts(ctx.tenantId), listCampaigns(ctx.tenantId),
+  ]);
 
   return (
     <>
@@ -35,6 +37,19 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
           <p className="text-xs text-muted-foreground mt-1">Numbers that replied STOP are not counted.</p>
         </Card>
       </div>
+
+      {campaigns.length > 0 && (
+        <Card className="p-0 mb-6">
+          <ul className="divide-y divide-border">
+            {campaigns.map((c) => (
+              <li key={c.id} className="flex items-center justify-between px-5 py-3 text-sm">
+                <Link className="font-medium text-ink underline-offset-2 hover:underline" href={`/dashboard/marketing/campaigns/${c.id}`}>{c.name}</Link>
+                <span className="text-muted-foreground">{c.channel === "email" ? "Email" : "WhatsApp"} · {c.status}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       <Card className="p-5">
         <form action={updateMessagingSettingsAction} className="grid gap-4">

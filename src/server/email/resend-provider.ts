@@ -27,6 +27,7 @@ export class ResendEmailProvider implements EmailProvider {
         ...(message.replyTo ? { reply_to: message.replyTo } : {}),
         subject: message.subject,
         html: message.html,
+        ...(message.headers && Object.keys(message.headers).length > 0 ? { headers: message.headers } : {}),
       }),
     });
     if (!res.ok) {

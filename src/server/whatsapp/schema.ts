@@ -183,6 +183,11 @@ export const whatsappTemplates = pgTable("whatsapp_templates", {
    *  "restored to its previous status" without restating it, so we keep it. */
   previousStatus: text("previous_status"),
   metaTemplateId: text("meta_template_id"),
+  /** Meta's category, lower-cased: marketing | utility | authentication. Only a
+   *  `marketing` template may carry a campaign (#229). Null until synced. */
+  category: text("category"),
+  /** The BODY text with its {{n}} variables, for the campaign preview. */
+  bodyText: text("body_text"),
   reason: text("reason"),
   /** When Meta says this status took effect (the webhook entry's own time, or
    *  the moment of a sync). An event older than this is ignored, which makes

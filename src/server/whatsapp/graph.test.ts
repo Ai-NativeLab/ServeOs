@@ -135,6 +135,22 @@ describe("listMessageTemplates", () => {
   });
 });
 
+describe("listMessageTemplates — category and body for campaigns (#229)", () => {
+  it("also returns each template's category and body text, when Meta lists them", async () => {
+    const calls = stubGraph({
+      "/waba-77/message_templates": { body: { data: [
+        { id: "3", name: "eid_offer", language: "ar", status: "APPROVED", category: "MARKETING",
+          components: [{ type: "HEADER", format: "TEXT", text: "Eid" }, { type: "BODY", text: "Hi {{1}}, {{2}} off today" }] },
+      ] } },
+    });
+    expect(await listMessageTemplates("waba-77", "T")).toEqual([
+      { id: "3", name: "eid_offer", language: "ar", status: "APPROVED", category: "MARKETING", bodyText: "Hi {{1}}, {{2}} off today" },
+    ]);
+    expect(calls[0].url).toContain("category");
+    expect(calls[0].url).toContain("components");
+  });
+});
+
 describe("listMessageTemplates when Meta rejects the token", () => {
   it("raises an error the caller recognises as 'this number needs reconnecting'", async () => {
     stubGraph({ "/waba-77/message_templates": { status: 401, body: {} } });

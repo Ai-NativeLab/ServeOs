@@ -12,7 +12,13 @@ vi.mock("@/server/whatsapp/status-worker", () => ({
   drainWhatsappStatus: vi.fn(async () => ({ sent: 1, skipped: 0, failed: 0 })),
 }));
 
+// #229: the campaign drain rides the same tick.
+vi.mock("@/server/messaging/campaign-worker", () => ({
+  drainCampaigns: vi.fn(async () => ({ sent: 3, skipped: 1, failed: 0 })),
+}));
+
 import { GET } from "./route";
+import { drainCampaigns } from "@/server/messaging/campaign-worker";
 import { drainOutbox } from "@/server/notifications/worker";
 import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 
@@ -25,6 +31,7 @@ let errorSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   vi.mocked(drainOutbox).mockClear();
   vi.mocked(drainWhatsappStatus).mockClear();
+  vi.mocked(drainCampaigns).mockClear();
   process.env.CRON_SECRET = "cron-secret-value";
   errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -39,7 +46,7 @@ describe("GET /api/notifications/worker", () => {
   it("drains both outboxes on the bearer token", async () => {
     const res = await GET(req("Bearer cron-secret-value"));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ email: { sent: 2, failed: 0 }, whatsapp: { sent: 1, skipped: 0, failed: 0 } });
+    expect(await res.json()).toEqual({ email: { sent: 2, failed: 0 }, whatsapp: { sent: 1, skipped: 0, failed: 0 }, campaigns: { sent: 3, skipped: 1, failed: 0 } });
   });
 
   it("401s a missing, wrong or unprefixed token without draining anything", async () => {
@@ -64,7 +71,7 @@ describe("GET /api/notifications/worker", () => {
     expect(drainWhatsappStatus).toHaveBeenCalledTimes(1);
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({
-      email: { error: "drain failed" }, whatsapp: { sent: 1, skipped: 0, failed: 0 },
+      email: { error: "drain failed" }, whatsapp: { sent: 1, skipped: 0, failed: 0 }, campaigns: { sent: 3, skipped: 1, failed: 0 },
     });
   });
 
@@ -74,6 +81,19 @@ describe("GET /api/notifications/worker", () => {
     const res = await GET(req("Bearer cron-secret-value"));
 
     expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ email: { sent: 2, failed: 0 }, whatsapp: { error: "drain failed" } });
+    expect(await res.json()).toEqual({ email: { sent: 2, failed: 0 }, whatsapp: { error: "drain failed" }, campaigns: { sent: 3, skipped: 1, failed: 0 } });
+  });
+
+  it("reports a campaign drain failure as a 500 while the transactional drains still run", async () => {
+    vi.mocked(drainCampaigns).mockRejectedValueOnce(new Error("boom"));
+
+    const res = await GET(req("Bearer cron-secret-value"));
+
+    expect(drainOutbox).toHaveBeenCalledTimes(1);
+    expect(drainWhatsappStatus).toHaveBeenCalledTimes(1);
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({
+      email: { sent: 2, failed: 0 }, whatsapp: { sent: 1, skipped: 0, failed: 0 }, campaigns: { error: "drain failed" },
+    });
   });
 });
