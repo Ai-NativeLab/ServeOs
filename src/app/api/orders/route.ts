@@ -13,6 +13,7 @@ import { CONSENT_COOKIE, hasAdConsent, parseConsent } from "@/lib/tracking/conse
 import { relayContextFromRequest } from "@/server/tracking/attribution";
 import { VISITOR_COOKIE, parseVisitorId } from "@/lib/tracking/visitor";
 import { scheduleRelayDrain } from "@/server/tracking/schedule";
+import { FUNNEL_SESSION_COOKIE } from "@/server/funnel/session";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -99,7 +100,8 @@ export async function POST(req: NextRequest) {
     // event needs about the browser. Consent is the shopper's cookie, never a
     // body field.
     attribution: (() => {
-      const adConsent = hasAdConsent(parseConsent(jar.get(CONSENT_COOKIE)?.value));
+      const consent = parseConsent(jar.get(CONSENT_COOKIE)?.value);
+      const adConsent = hasAdConsent(consent);
       return {
         data: sanitizeAttribution(body.attribution),
         adConsent,
@@ -116,6 +118,10 @@ export async function POST(req: NextRequest) {
           : null,
         // First-party and never relayed, so kept with or without consent (D16).
         visitorId: parseVisitorId(jar.get(VISITOR_COOKIE)?.value),
+        // G14: the funnel session the order closes (a random first-party id).
+        funnelSessionId: parseVisitorId(jar.get(FUNNEL_SESSION_COOKIE)?.value),
+        // G14: an explicit decline stops funnel recording for this browser.
+        funnelDeclined: consent === "denied",
       };
     })(),
     // Storefront placement — the actor stays a `customer`; capture the request

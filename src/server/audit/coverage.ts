@@ -134,6 +134,13 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/feeds/settings.ts",
   // The feed cache, written by an anonymous fetch — allowlisted below.
   "src/server/feeds/generate.ts",
+  // G14 funnel: anonymous beacon events and order events — allowlisted below;
+  // the daily rollup and purge emits funnel.data_purged per store.
+  "src/server/funnel/record.ts",
+  "src/server/funnel/retention.ts",
+  // Platform-wide day keys and beacon rate windows — allowlisted below.
+  "src/server/funnel/keys.ts",
+  "src/server/funnel/budget.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -267,6 +274,26 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // G14: an anonymous storefront visitor's funnel beacon. Recorded in its own
+  // append-only table (which is also what its per-visitor rate limit counts)
+  // and never audited, so an anonymous visitor cannot grow the store's
+  // hash-chained trail at will — the payment-proof upload's reasoning.
+  "record.recordBeaconEvent": "anonymous first-party funnel event in funnel_events (no personal data); rate-limited per visitor; not a domain mutation",
+  // G14 rollup bookkeeping: aggregates of the store's own events and orders
+  // (no domain change), and the job's own health record; the purge of raw
+  // events emits funnel.data_purged per store.
+  // G14 platform-wide funnel plumbing, no tenant data: the per-day random keys
+  // (created on first use, deleted after two days so visitor hashes become
+  // unlinkable) and the per-minute beacon rate windows. An anonymous beacon
+  // reaches them, so auditing them would let it grow the trail.
+  "keys.dayKey": "creates the day's random funnel key on first use; platform plumbing, no tenant data",
+  "keys.purgeOldDayKeys": "deletes funnel day keys older than two days (unlinks visitor hashes); run by the daily funnel job",
+  "budget.takeFunnelBudget": "per-minute beacon rate counter (hashed keys); reached by anonymous beacons, not a domain mutation",
+  "budget.purgeFunnelBudgets": "drops finished beacon rate windows; run by the daily funnel job",
+  "retention.rollEvents": "rewrites the store's daily funnel aggregates from its raw events; reached only through rollUpAndPurgeFunnel, whose purge emits funnel.data_purged",
+  "retention.rollOrders": "rewrites the store's daily order aggregates from stored order and refund figures; reached only through rollUpAndPurgeFunnel",
+  "retention.recordStoreFailure": "the rollup job's own failure counter for a store; repeated failures raise a platform alert (audit_logs alert.funnel_rollup_failed)",
+  "record.recordOrderFunnelEvent": "written on the order's own transaction beside order.placed (placeOrder) / order.status_changed (transitionStatus)",
   // S8: an anonymous feed fetch (Meta, Google, TikTok) rebuilds the cached
   // feed. Those rows are a cache of the public catalog, not a domain change,
   // and an anonymous fetcher must not be able to grow the store's hash-chained

@@ -8,6 +8,7 @@ import { purgeCustomerSecurityData } from "@/server/customers/purge";
 import { drainTrackingOutbox } from "@/server/tracking/relay";
 import { activeRelayProviders } from "@/server/tracking/providers";
 import { purgeTrackingData } from "@/server/tracking/retention";
+import { rollUpAndPurgeFunnel } from "@/server/funnel/retention";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -69,5 +70,14 @@ export async function GET(req: NextRequest) {
     console.error("tracking data purge failed", { error: error instanceof Error ? error.name : "unknown" });
     trackingRetention = { error: "purge_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, tracking, trackingRetention });
+  // G14: roll closed days into the funnel's daily tables, then delete raw
+  // events older than 90 days (src/server/funnel/retention.ts).
+  let funnel: Awaited<ReturnType<typeof rollUpAndPurgeFunnel>> | { error: string };
+  try {
+    funnel = await rollUpAndPurgeFunnel();
+  } catch (error) {
+    console.error("funnel rollup failed", { error: error instanceof Error ? error.name : "unknown" });
+    funnel = { error: "rollup_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, tracking, trackingRetention, funnel });
 }

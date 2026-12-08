@@ -3,6 +3,9 @@ import { classifyHost } from "./middleware-routing";
 import { declaresLocaleInQuery, marketingLocaleAction, queryLocale } from "./marketing-locale";
 import { FALLBACK_LOCALE, STOREFRONT_LOCALE_COOKIE, isLocale, type Locale } from "./lib/i18n";
 import { getTenantDefaultLocale } from "./server/tenancy/default-locale";
+import { VISITOR_COOKIE, VISITOR_MAX_AGE_SECONDS, parseVisitorId } from "./lib/tracking/visitor";
+import { CONSENT_COOKIE, parseConsent } from "./lib/tracking/consent";
+import { FUNNEL_SESSION_COOKIE, sessionCookieOptions } from "./server/funnel/session";
 
 /** How long the proxy waits for a store's default locale before guessing. */
 export const LOCALE_LOOKUP_TIMEOUT_MS = 300;
@@ -69,6 +72,26 @@ export async function proxy(req: NextRequest) {
   }
   // Same reasoning: only this function may declare the locale.
   requestHeaders.delete("x-locale");
+
+  // G14 / D16: the first-party visitor id and the funnel session are issued
+  // WITH the server-rendered storefront page, so the page's funnel token is
+  // bound to the visitor and its first beacons share one session. Only this
+  // function may declare them to the page.
+  requestHeaders.delete("x-serveos-vid");
+  requestHeaders.delete("x-serveos-fsid");
+  let issueVisitor: string | null = null;
+  let session: string | null = null;
+  if (cls.surface === "storefront" && rendersAPage(req.nextUrl.pathname)) {
+    const known = parseVisitorId(req.cookies.get(VISITOR_COOKIE)?.value);
+    const visitor = known ?? crypto.randomUUID();
+    if (!known) issueVisitor = visitor;
+    requestHeaders.set("x-serveos-vid", visitor);
+    // An explicit decline stops funnel recording: no session for that browser.
+    if (parseConsent(req.cookies.get(CONSENT_COOKIE)?.value) !== "denied") {
+      session = parseVisitorId(req.cookies.get(FUNNEL_SESSION_COOKIE)?.value) ?? crypto.randomUUID();
+      requestHeaders.set("x-serveos-fsid", session);
+    }
+  }
 
   // The storefront's language: the shopper's cookie when it names a supported
   // locale; otherwise, for a page navigation, the store's `defaultLocale` —
@@ -138,6 +161,12 @@ export async function proxy(req: NextRequest) {
       httpOnly: false,
     });
   }
+  if (issueVisitor) {
+    // Readable by the storefront script (`ensureVisitorId`), exactly as D16 sets it.
+    res.cookies.set(VISITOR_COOKIE, issueVisitor, { path: "/", maxAge: VISITOR_MAX_AGE_SECONDS, sameSite: "lax", secure: isHttps(req), httpOnly: false });
+  }
+  // 30 minutes past the last page or beacon (the beacon refreshes it too).
+  if (session) res.cookies.set(FUNNEL_SESSION_COOKIE, session, sessionCookieOptions(isHttps(req)));
   return res;
 }
 

@@ -10,6 +10,7 @@ import { getStorefrontTrackingConfig } from "@/server/tracking";
 import { hasAnyTag } from "@/lib/tracking/ids";
 import { TrackingRoot } from "./_components/storefront/TrackingRoot";
 import { AttributionCapture } from "./_components/storefront/AttributionCapture";
+import { storefrontFunnelToken } from "@/server/funnel/page-token";
 import { bricolage, spaceGrotesk, jetbrainsMono, plexArabic } from "./fonts";
 import "./globals.css";
 
@@ -46,6 +47,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   // and only the vendors this store configured (G1). Consent is enforced
   // inside TrackingRoot; a store with no tags renders nothing at all.
   const tracking = tenant && isTenantServable(tenant) ? await getStorefrontTrackingConfig(tenant.id) : null;
+  // G14: the short-lived token the funnel beacon must carry, bound to this
+  // store and the visitor id the proxy issued with this page.
+  const funnelToken = tenant ? await storefrontFunnelToken(h, tenant) : null;
   return (
     <html
       lang={locale}
@@ -53,7 +57,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
       className={`${bricolage.variable} ${spaceGrotesk.variable} ${jetbrainsMono.variable} ${plexArabic.variable}`}
     >
       <head>{isStorefront && <link rel="manifest" href="/manifest.webmanifest" />}</head>
-      <body data-surface={surface ?? undefined} style={bodyStyle as React.CSSProperties | undefined}>
+      <body data-surface={surface ?? undefined} data-funnel-token={funnelToken ?? undefined} style={bodyStyle as React.CSSProperties | undefined}>
         {isStorefront && <ServiceWorkerRegister />}
         {isStorefront && <AttributionCapture />}
         <LocaleProvider locale={locale}>

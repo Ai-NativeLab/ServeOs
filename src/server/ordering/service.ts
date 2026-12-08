@@ -35,6 +35,7 @@ import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 import { recordOrderAttribution, type OrderAttributionInput } from "@/server/tracking/attribution";
 import { enqueuePurchaseRelay } from "@/server/tracking/relay";
+import { recordOrderFunnelEvent } from "@/server/funnel/record";
 import { orderAttribution } from "@/server/tracking/schema";
 
 export type PlaceOrderLine = {
@@ -640,6 +641,11 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
 
     if (channel === "web" && input.attribution) {
       await recordOrderAttribution(tx, tenantId, order.id, input.attribution);
+      // G14: the funnel's `order_placed`, first-party ids only.
+      await recordOrderFunnelEvent(tx, tenantId, order.id, "order_placed", {
+        visitorId: input.attribution.visitorId ?? null, sessionId: input.attribution.funnelSessionId ?? null,
+        declined: input.attribution.funnelDeclined === true,
+      });
     }
 
     // Bind the receipt to this order, and record that in the audit trail. This
@@ -1025,6 +1031,8 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     // G1: a store that counts a purchase on completion queues it now (web
     // orders with consent only — see enqueuePurchaseRelay).
     if (to === "completed" && updated.channel === "web") await enqueuePurchaseRelay(tx, tenantId, orderId, "completed");
+    // G14: the funnel's `order_completed` (web orders only, like the relay).
+    if (to === "completed" && updated.channel === "web") await recordOrderFunnelEvent(tx, tenantId, orderId, "order_completed");
     await tx.insert(orderStatusEvents).values({ tenantId, orderId, fromStatus: order.status, toStatus: to, changedByUserId: userId, reason: reason ?? null });
     await recordAuditEvent(
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },

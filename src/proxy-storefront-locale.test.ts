@@ -22,7 +22,9 @@ function storefront(path: string, headers: Record<string, string> = {}, scheme =
   return proxy(new NextRequest(`${scheme}://${host}${path}`, { headers: { host, ...headers } }));
 }
 const locale = (res: Response) => res.headers.get("x-middleware-request-x-locale");
-const setCookie = (res: Response) => res.headers.get("set-cookie");
+// The locale cookie only: a storefront page now also carries the visitor id
+// and funnel session cookies (G14), which these cases are not about.
+const setCookie = (res: Response) => res.headers.getSetCookie().find((c) => c.startsWith("serveos-locale=")) ?? null;
 
 describe("proxy locale handling on the storefront surface", () => {
   it("declares the store's default locale when the shopper has not chosen one", async () => {

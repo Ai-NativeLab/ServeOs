@@ -12,7 +12,8 @@
  */
 export const VISITOR_COOKIE = "serveos_vid";
 /** Thirteen months, the usual ceiling for a measurement cookie. */
-const MAX_AGE_SECONDS = 395 * 24 * 60 * 60;
+export const VISITOR_MAX_AGE_SECONDS = 395 * 24 * 60 * 60;
+const MAX_AGE_SECONDS = VISITOR_MAX_AGE_SECONDS;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function parseVisitorId(value: string | null | undefined): string | null {
