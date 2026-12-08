@@ -10,3 +10,7 @@ export {
   marketingWhatsappOffered, type UnsubscribeResult,
 } from "./consent";
 export type { MarketingChannel, MarketingConsent } from "./schema";
+export {
+  resolveSegment, countSegment, parseSegment, describeSegment,
+  type Segment, type SegmentRecipient,
+} from "./segments";
