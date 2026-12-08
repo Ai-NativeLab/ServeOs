@@ -30,7 +30,7 @@ describe("vertical registry", () => {
       modifiers: true, variants: false, stockTracking: true, serviceCharge: true,
       dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false,
       prescriptionUpload: false, pharmacistReview: false, taxClasses: false,
-      inventory: true, recipes: true,
+      inventory: true, recipes: true, landingPages: true,
     });
     expect(getVerticalDescriptor("restaurant").storefront.template).toBe("menu");
   });
@@ -40,7 +40,7 @@ describe("vertical registry", () => {
       modifiers: false, variants: true, stockTracking: true, serviceCharge: false,
       dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false,
       prescriptionUpload: false, pharmacistReview: false, taxClasses: false,
-      inventory: true, recipes: false,
+      inventory: true, recipes: false, landingPages: true,
     });
     expect(getVerticalDescriptor("retail").storefront.template).toBe("shop");
   });
@@ -50,7 +50,7 @@ describe("vertical registry", () => {
       modifiers: false, variants: true, stockTracking: true, serviceCharge: false,
       dimensionalProducts: false, unitsOfMeasure: false, tradeAccounts: false,
       prescriptionUpload: true, pharmacistReview: true, taxClasses: false,
-      inventory: true, recipes: false,
+      inventory: true, recipes: false, landingPages: true,
     });
     expect(getVerticalDescriptor("pharmacy").storefront.template).toBe("shop");
   });
@@ -61,7 +61,7 @@ describe("vertical registry", () => {
       modifiers: false, variants: true, stockTracking: true, serviceCharge: false,
       dimensionalProducts: true, unitsOfMeasure: true, tradeAccounts: true,
       prescriptionUpload: false, pharmacistReview: false, taxClasses: false,
-      inventory: true, recipes: false,
+      inventory: true, recipes: false, landingPages: true,
     });
     expect(getVerticalDescriptor("timber").storefront.template).toBe("shop");
   });
@@ -136,5 +136,11 @@ describe("P3 capability flags", () => {
       // taxClasses ships in the fast-follow — off everywhere for now.
       expect(caps.taxClasses, id).toBe(false);
     }
+  });
+});
+
+describe("landing pages capability (#239)", () => {
+  it("is on for every vertical", () => {
+    for (const id of VERTICAL_IDS) expect(getCapabilities(id).landingPages, id).toBe(true);
   });
 });

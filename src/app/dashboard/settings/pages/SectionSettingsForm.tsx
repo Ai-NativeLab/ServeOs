@@ -19,7 +19,9 @@ type Field =
   | { kind: "categories"; key: string; label: string }
   | { kind: "product"; key: string; label: string }
   | { kind: "products"; key: string; label: string }
-  | { kind: "faq" };
+  | { kind: "faq" }
+  | { kind: "images"; key: string; label: string; max: number }
+  | { kind: "benefits" };
 
 const heading: Field = { kind: "text", base: "heading", label: "Heading", max: LIMITS.heading };
 
@@ -57,6 +59,14 @@ export const SECTION_FIELDS: Record<SectionType, Field[]> = {
     { kind: "url", key: "mapUrl", label: "Map link (optional)", hint: "A Google Maps or Apple Maps link; without one we link to your address" },
   ],
   catalog: [],
+  gallery_hero: [
+    { kind: "text", base: "headline", label: "Headline", max: LIMITS.heading },
+    { kind: "textarea", base: "subheadline", label: "Subheadline", max: LIMITS.subheading },
+    { kind: "images", key: "imageUrls", label: "More photos (after the product's own)", max: 6 },
+  ],
+  benefits: [heading, { kind: "benefits" }],
+  order_form: [heading, { kind: "text", base: "buttonLabel", label: "Button label", max: LIMITS.label }],
+  buy_bar: [{ kind: "text", base: "label", label: "Button label", max: LIMITS.label }],
 };
 
 type Values = Record<string, unknown>;
@@ -178,6 +188,52 @@ export function SectionSettingsForm({
                 ))}
               </div>
             </fieldset>
+          );
+        }
+        if (f.kind === "images") {
+          const urls = (values[f.key] as string[] | undefined) ?? [];
+          return (
+            <div key={i} className="grid gap-2">
+              <Label>{f.label}</Label>
+              {urls.map((url, j) => (
+                <div key={`${j}-${url}`} className="flex items-center gap-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={url} alt="" className="size-14 rounded object-cover" />
+                  <Button type="button" variant="ghost" size="sm" onClick={() => set(f.key, urls.filter((_, k) => k !== j))}>Remove photo {j + 1}</Button>
+                </div>
+              ))}
+              {urls.length < f.max && (
+                <ImageInput key={urls.length} name={`${idBase}-${f.key}-new`} type="section" aspect="wide" onChange={(url) => url && set(f.key, [...urls, url])} />
+              )}
+            </div>
+          );
+        }
+        if (f.kind === "benefits") {
+          const list = (values.items as Values[] | undefined) ?? [];
+          const setText = (j: number, key: string, value: string) =>
+            set("items", list.map((it, k) => (k === j ? { ...it, [key]: value } : it)));
+          return (
+            <div key={i} className="grid gap-2">
+              {list.map((it, j) => (
+                <div key={j} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                  {(["En", "Ar"] as const).map((lang) => (
+                    <div key={lang} className="grid gap-1">
+                      <Label htmlFor={`${idBase}-benefit-${j}-${lang}`}>Benefit {j + 1} ({lang === "En" ? "English" : "Arabic"})</Label>
+                      <Input
+                        id={`${idBase}-benefit-${j}-${lang}`} dir={lang === "Ar" ? "rtl" : "ltr"} maxLength={LIMITS.subheading}
+                        value={String(it[`text${lang}`] ?? "")} onChange={(e) => setText(j, `text${lang}`, e.target.value)}
+                      />
+                    </div>
+                  ))}
+                  <Button type="button" variant="ghost" size="sm" onClick={() => set("items", list.filter((_, k) => k !== j))}>Remove</Button>
+                </div>
+              ))}
+              {list.length < 10 && (
+                <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => set("items", [...list, { textEn: "", textAr: "" }])}>
+                  Add a benefit
+                </Button>
+              )}
+            </div>
           );
         }
         // FAQ items

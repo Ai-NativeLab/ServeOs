@@ -28,6 +28,7 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { releaseLandingPagesOfProduct } from "@/server/landing/product-removed";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -205,6 +206,9 @@ export async function updateProduct(tenantId: string, productId: string, input: 
 
 export async function deleteProduct(tenantId: string, productId: string, audit?: AuditActorInput): Promise<void> {
   await withTenant(tenantId, async (tx) => {
+    // Its landing pages (#239) are kept, unpublished and audited — not
+    // cascaded away — on this same transaction.
+    await releaseLandingPagesOfProduct(tx, tenantId, productId, audit);
     const [row] = await tx.delete(products).where(and(eq(products.id, productId), eq(products.tenantId, tenantId))).returning({ id: products.id });
     if (!row) throw new ProductNotFoundError();
     await recordAuditEvent(auditCtx(tenantId, audit), {

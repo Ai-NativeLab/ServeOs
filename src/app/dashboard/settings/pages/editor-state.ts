@@ -3,7 +3,7 @@
  * component calls these, and the server re-validates whatever it is sent.
  */
 import {
-  emptySection, SECTION_TYPES, type PageKind, type Section, type SectionChange, type SectionType,
+  allowedTypes, emptySection, type DocumentKind, type Section, type SectionChange, type SectionType,
 } from "@/server/pages/sections";
 
 export const SECTION_LABELS: Record<SectionType, string> = {
@@ -17,6 +17,10 @@ export const SECTION_LABELS: Record<SectionType, string> = {
   video: "Video",
   store_info: "Store info and hours",
   catalog: "Full catalog",
+  gallery_hero: "Product hero with gallery",
+  benefits: "Benefits list",
+  order_form: "Order form",
+  buy_bar: "Fixed buy button (phones)",
 };
 
 /** The section at `index` moved by `delta` places; the same list when it would leave the ends. */
@@ -48,10 +52,12 @@ export function updateSettings(list: Section[], id: string, settings: Section["s
  * What the "Add section" menu offers: the catalog only on the home page and
  * only when it is missing; the store's banners strip only on the home page.
  */
-export function addableTypes(kind: PageKind, list: Section[]): SectionType[] {
-  return SECTION_TYPES.filter((t) => {
-    if (t === "catalog") return kind === "home" && !list.some((s) => s.type === "catalog");
+export function addableTypes(kind: DocumentKind, list: Section[]): SectionType[] {
+  const has = (t: SectionType) => list.some((s) => s.type === t);
+  return allowedTypes(kind).filter((t) => {
+    if (t === "catalog") return kind === "home" && !has("catalog");
     if (t === "banners") return kind === "home";
+    if (t === "order_form" || t === "buy_bar") return !has(t);
     return true;
   });
 }

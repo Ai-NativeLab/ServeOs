@@ -15,6 +15,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   // Last, so nobody's /dashboard/settings landing tab changes.
   { label: "Theme", href: "/dashboard/settings/theme", permission: "storefront:design" },
   { label: "Pages", href: "/dashboard/settings/pages", permission: "storefront:design" },
+  { label: "Landing pages", href: "/dashboard/settings/landing", permission: "storefront:design" },
 ];
 
 export function visibleSettingsTabs(roleKeys: RoleKey[]): SettingsTab[] {

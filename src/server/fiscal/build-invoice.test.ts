@@ -65,6 +65,7 @@ const order: Order = {
   notes: null,
   locale: null,
   cashierUserId: null,
+  landingPageId: null,
   rxReviewStatus: "not_required",
   customerId: null,
   discountAmount: "30.00",

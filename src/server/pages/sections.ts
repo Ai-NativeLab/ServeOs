@@ -10,14 +10,34 @@
 import { z } from "zod";
 import { createI18n, type Locale } from "@/lib/i18n";
 
+/** Every block type there is — store pages and landing pages draw from it. */
+export const BLOCK_TYPES = [
+  "hero", "banners", "category_tiles", "product_grid", "featured_product",
+  "faq", "text_image", "video", "store_info", "catalog",
+  "gallery_hero", "benefits", "order_form", "buy_bar",
+] as const;
+export type SectionType = (typeof BLOCK_TYPES)[number];
+
+/** The sections of the home page and store pages (#238). */
 export const SECTION_TYPES = [
   "hero", "banners", "category_tiles", "product_grid", "featured_product",
   "faq", "text_image", "video", "store_info", "catalog",
-] as const;
-export type SectionType = (typeof SECTION_TYPES)[number];
+] as const satisfies readonly SectionType[];
+
+/** The blocks of a single-product landing page (#239). */
+export const LANDING_BLOCK_TYPES = [
+  "gallery_hero", "benefits", "video", "faq", "text_image", "order_form", "buy_bar",
+] as const satisfies readonly SectionType[];
 
 export const PAGE_KINDS = ["home", "policy", "custom"] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
+/** A store page, or a landing page (#239). */
+export type DocumentKind = PageKind | "landing";
+
+/** Which block types a kind of document may hold. */
+export function allowedTypes(kind: DocumentKind): readonly SectionType[] {
+  return kind === "landing" ? LANDING_BLOCK_TYPES : SECTION_TYPES;
+}
 
 export const POLICY_SLUGS = ["about", "returns", "delivery", "privacy", "terms"] as const;
 export type PolicySlug = (typeof POLICY_SLUGS)[number];
@@ -38,7 +58,7 @@ export const LIMITS = { heading: 120, subheading: 240, label: 40, body: 2000, qu
  * What validation needs beyond the input: which page, and where this store's
  * uploads live (null = storage is not configured, so no image is accepted).
  */
-export type ValidationContext = { kind: PageKind; mediaBase: string | null };
+export type ValidationContext = { kind: DocumentKind; mediaBase: string | null };
 /** Re-reading a stored document checks image URLs' shape only; rendering re-checks them (`withAllowedImages`). */
 type ParseContext = ValidationContext & { storedImages?: true };
 
@@ -218,6 +238,21 @@ function settingsSchemas(ctx: ParseContext) {
       mapUrl: z.string().default("").refine((v) => v === "" || isAllowedMapUrl(v), "Use a Google Maps or Apple Maps link"),
     }),
     catalog: z.object({}),
+    gallery_hero: z.object({
+      headlineEn: text(LIMITS.heading), headlineAr: text(LIMITS.heading),
+      subheadlineEn: text(LIMITS.subheading), subheadlineAr: text(LIMITS.subheading),
+      imageUrls: z.array(z.string().max(2048).refine(
+        (v) => (ctx.storedImages ? isPlainHttps(parseUrl(v)) : isAllowedImageUrl(v, ctx.mediaBase)),
+        "Upload the image from your dashboard (https only)",
+      ))
+        .max(6, "At most 6 extra images").default([]),
+    }),
+    benefits: z.object({
+      ...heading,
+      items: z.array(z.object({ textEn: text(LIMITS.subheading), textAr: text(LIMITS.subheading) })).max(10).default([]),
+    }),
+    order_form: z.object({ ...heading, buttonLabelEn: text(LIMITS.label), buttonLabelAr: text(LIMITS.label) }),
+    buy_bar: z.object({ labelEn: text(LIMITS.label), labelAr: text(LIMITS.label) }),
   } satisfies Record<SectionType, z.ZodType>;
 }
 
@@ -230,8 +265,8 @@ export type PageDocument = { v: 1; titleEn: string; titleAr: string; sections: S
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; errors: Record<string, string> };
 
-function isSectionType(v: unknown): v is SectionType {
-  return typeof v === "string" && (SECTION_TYPES as readonly string[]).includes(v);
+function isAllowedType(v: unknown, kind: DocumentKind): v is SectionType {
+  return typeof v === "string" && (allowedTypes(kind) as readonly string[]).includes(v);
 }
 
 /** Validates an untrusted page document. Errors are keyed by path ("sections.2.settings.bodyEn"). */
@@ -261,16 +296,24 @@ function parse(input: unknown, ctx: ParseContext): ParseResult<PageDocument> {
   const sections: Section[] = [];
   const seen = new Set<string>();
   let catalogs = 0;
+  let forms = 0;
+  let bars = 0;
   (raw ?? []).slice(0, MAX_SECTIONS).forEach((entry, i) => {
     const s = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
     const at = `sections.${i}`;
     if (typeof s.id !== "string" || !SECTION_ID.test(s.id)) errors[`${at}.id`] = "Invalid section id";
     else if (seen.has(s.id)) errors[`${at}.id`] = "Duplicate section id";
     else seen.add(s.id);
-    if (!isSectionType(s.type)) {
+    if (!isAllowedType(s.type, ctx.kind)) {
       errors[`${at}.type`] = "Unknown section type";
       return;
     }
+    if (s.type === "order_form") {
+      forms += 1;
+      if (forms > 1) errors[`${at}.type`] = "A landing page has one order form";
+      else if (s.hidden === true) errors[`${at}.hidden`] = "The order form cannot be hidden";
+    }
+    if (s.type === "buy_bar" && ++bars > 1) errors[`${at}.type`] = "A landing page has one buy button";
     if (s.type === "catalog") {
       catalogs += 1;
       if (ctx.kind !== "home") errors[`${at}.type`] = "The full catalog can only be shown on the home page";
@@ -290,6 +333,9 @@ function parse(input: unknown, ctx: ParseContext): ParseResult<PageDocument> {
   if (ctx.kind === "home" && raw && catalogs === 0 && !errors.sections) {
     errors.sections = "The home page must keep the catalog section (it carries the cart and ordering)";
   }
+  if (ctx.kind === "landing" && raw && forms === 0 && !errors.sections) {
+    errors.sections = "A landing page needs its order form";
+  }
   if (Object.keys(errors).length > 0) return { ok: false, errors };
   return { ok: true, value: { v: 1, ...titles, sections } };
 }
@@ -300,7 +346,7 @@ function parse(input: unknown, ctx: ParseContext): ParseResult<PageDocument> {
  * here: whatever renders a stored document for shoppers passes it through
  * `withAllowedImages` with the store's media folder first.
  */
-export function storedPageDocument(json: unknown, kind: PageKind): PageDocument | null {
+export function storedPageDocument(json: unknown, kind: DocumentKind): PageDocument | null {
   if (!json || typeof json !== "object" || (json as { v?: unknown }).v !== 1) return null;
   const r = parse(json, { kind, mediaBase: null, storedImages: true });
   return r.ok ? r.value : null;
@@ -316,6 +362,10 @@ export function withAllowedImages(doc: PageDocument, mediaBase: string | null): 
   return {
     ...doc,
     sections: doc.sections.map((s) => {
+      if (s.type === "gallery_hero") {
+        const kept = s.settings.imageUrls.filter((url) => isAllowedImageUrl(url, mediaBase));
+        return kept.length === s.settings.imageUrls.length ? s : ({ ...s, settings: { ...s.settings, imageUrls: kept } } as Section);
+      }
       if (s.type !== "hero" && s.type !== "text_image") return s;
       const url = s.settings.imageUrl;
       return url && !isAllowedImageUrl(url, mediaBase) ? ({ ...s, settings: { ...s.settings, imageUrl: "" } } as Section) : s;

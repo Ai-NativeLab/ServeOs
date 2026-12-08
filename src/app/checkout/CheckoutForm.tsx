@@ -51,6 +51,10 @@ export function CheckoutForm({
   initialCart,
   initialPayMethod = "cash",
   rxProductIds = [],
+  fixedCart,
+  landingPageId,
+  onPlaced,
+  submitLabel,
 }: {
   slug: string;
   branchId: string;
@@ -79,9 +83,22 @@ export function CheckoutForm({
    *  persisted before `requiresPrescription` existed carries no flag, so the
    *  line alone cannot be trusted to decide whether the upload field renders. */
   rxProductIds?: string[];
+  /**
+   * One-page checkout on a landing page (#239): the page's own cart (its
+   * product, variant and quantity) instead of the browser cart, which is then
+   * neither read nor cleared. Absent on /checkout.
+   */
+  fixedCart?: Cart;
+  /** The landing page the order is placed on — sent with the order for attribution. */
+  landingPageId?: string;
+  /** Called with the placed order instead of navigating to its status page. */
+  onPlaced?: (placed: { statusToken: string; orderNumber: number }) => void;
+  /** The landing page's own button label (its order form block); the total still follows it. */
+  submitLabel?: string;
 }) {
   const { t, tn, money, text, locale } = useI18n();
-  const [cart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
+  const [storedCart, setCart] = useState<Cart>(() => initialCart ?? { branchId: null, lines: [] });
+  const cart = fixedCart ?? storedCart;
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("delivery");
   const [when, setWhen] = useState<"asap" | "scheduled">(openNow ? "asap" : "scheduled");
   const [slotIso, setSlotIso] = useState<string>(slots[0]?.iso ?? "");
@@ -125,7 +142,7 @@ export function CheckoutForm({
 
   useEffect(() => {
     const sync = () => setCart(loadCart());
-    if (!initialCart) sync();
+    if (!initialCart && !fixedCart) sync();
     const saved = loadCustomer();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- hydrating client-only saved customer details after mount
     setName((prev) => prev || saved.name);
@@ -134,6 +151,8 @@ export function CheckoutForm({
     setEmail((prev) => prev || saved.email);
     window.addEventListener("serveos-cart-changed", sync);
     return () => window.removeEventListener("serveos-cart-changed", sync);
+    // fixedCart is read once to decide whether to load the browser cart at all.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialCart]);
 
   useEffect(() => {
@@ -232,6 +251,7 @@ export function CheckoutForm({
             productId: l.productId, variantId: l.variantId, quantity: l.quantity, selectedOptionIds: l.selectedOptionIds,
             dimensions: l.dimensions,
           })),
+          ...(landingPageId ? { landingPageId } : {}),
         },
       });
       if (outcome.kind === "upload_failed") {
@@ -279,6 +299,12 @@ export function CheckoutForm({
         token: placed.statusToken, orderNumber: placed.orderNumber,
         placedAt: new Date().toISOString(), status: "pending",
       });
+      if (onPlaced) {
+        // A landing page confirms in place; the shopper's storefront cart is untouched.
+        setSubmitting(false);
+        onPlaced(placed);
+        return;
+      }
       clearCart();
       window.location.href = `/order/${placed.statusToken}`;
     } catch {
@@ -722,7 +748,9 @@ export function CheckoutForm({
       >
         {submitting
           ? t("checkout.placing")
-          : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
+          : submitLabel
+            ? `${submitLabel} — ${money(totals.total, currency)}`
+            : t("checkout.placeOrder", { method: selectedMethod ? paymentMethodLabel({ t }, selectedMethod) : t("checkout.cash"), total: money(totals.total, currency) })}
       </Button>
       <p className="text-xs text-muted-foreground">{t("checkout.finalPrice")}</p>
     </div>
