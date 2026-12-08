@@ -116,6 +116,9 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
+  // Custom domains (#234). Every entry point emits; the claim helpers and the
+  // routing projection are allowlisted below.
+  "src/server/domains/service.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -249,6 +252,12 @@ export function enumerateMutatingSymbols(): MutatingSymbol[] {
  */
 export const PENDING_SCAN_PREFIX = "pending-scan:";
 export const AUDIT_ALLOWLIST: Record<string, string> = {
+  // Custom domains (#234). These run only inside addCustomDomain /
+  // refreshCustomDomain / removeCustomDomain, which emit domain.added /
+  // domain.status_changed / domain.removed for the same change.
+  "service.writeRoutingProjection": "writes tenants' routing projection on the caller's tx, beside the caller's domain.* event",
+  "service.claimHost": "provisional hostname claim inside addCustomDomain; completed (domain.added) or released by the same call",
+  "service.releaseClaims": "undoes addCustomDomain's own provisional claim when the provider fails; nothing was added, so there is no event",
   // Conversation rows are the bot's internal cursor, not a domain mutation.
   // The domain event — the order — is audited inside the same turn:
   // runPlaceOrder emits whatsapp.order_placed on the caller's tx.

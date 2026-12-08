@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, timestamp, pgEnum, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, uuid, text, timestamp, pgEnum, jsonb, boolean } from "drizzle-orm/pg-core";
 
 export const tenantStatus = pgEnum("tenant_status", [
   "onboarding",
@@ -21,7 +21,17 @@ export const tenants = pgTable("tenants", {
   timezone: text("timezone").notNull().default("Africa/Cairo"),
   /** Fallback Reply-To when a branch has none (Spec 5). */
   contactEmail: text("contact_email"),
+  /**
+   * Custom-domain ROUTING PROJECTION (spec D6), read by the proxy on every
+   * custom-host request. Written only by `src/server/domains`, and only for
+   * hosts whose ownership the provider has verified — an unverified host is
+   * never here, so it can never resolve. `customDomain` is the primary host,
+   * `customDomainAlias` its www/apex companion (308 → primary), and
+   * `customDomainLive` says the primary is healthy enough to be canonical.
+   */
   customDomain: text("custom_domain").unique(),
+  customDomainAlias: text("custom_domain_alias").unique(),
+  customDomainLive: boolean("custom_domain_live").notNull().default(false),
   logoUrl: text("logo_url"),
   coverImageUrl: text("cover_image_url"),
   tagline: text("tagline"),
