@@ -934,7 +934,15 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
   return Number(row.c);
 }
 
-export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
+/**
+ * `userId` is null when the change comes from a public API key (#262): the
+ * key is then the actor (`audit.actorType: "api_key"`, `audit.apiKeyId` in the
+ * event metadata) and the status-history row names no user.
+ */
+export async function transitionStatus(
+  tenantId: string, orderId: string, to: OrderStatus, userId: string | null, reason?: string,
+  audit?: { fingerprint: AuditFingerprint; actorType?: AuditActorType; apiKeyId?: string | null },
+): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const updated = await withTenant(tenantId, async (tx) => {
@@ -974,7 +982,8 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },
       { action: "order.status_changed", entityType: "order", entityId: orderId,
         summary: `Order status ${order.status} → ${to}`,
-        metadata: { before: order.status, after: to, reason: reason ?? null }, actorType: "user" },
+        metadata: { before: order.status, after: to, reason: reason ?? null, ...(audit?.apiKeyId ? { apiKeyId: audit.apiKeyId } : {}) },
+        actorType: audit?.actorType ?? "user" },
       tx,
     );
     return updated;

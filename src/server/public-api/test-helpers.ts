@@ -37,3 +37,29 @@ export async function seedApiKey(scopes: ApiScope[], opts: Parameters<typeof see
   const { key, secret } = await createApiKey(t.tenantId, { name: "Test key", scopes }, t.ownerAudit);
   return { ...t, keyId: key.id, rawKey: secret };
 }
+
+/**
+ * A live store (branch accepting orders, one published 100.00 product in a
+ * category) plus a key with `scopes`. Built on the POS fixture so the order
+ * path is the real one.
+ */
+export async function seedStoreWithKey(scopes: ApiScope[]) {
+  const { seedPosContext } = await import("@/server/pos/test-helpers");
+  const pos = await seedPosContext("owner");
+  const ownerAudit: AuditActorInput = { actorUserId: pos.ctx.cashierUserId, actorType: "user", roleKey: "owner", fingerprint: emptyFingerprint() };
+  const { key, secret } = await createApiKey(pos.tenantId, { name: "Store key", scopes }, ownerAudit);
+  return { tenantId: pos.tenantId, branchId: pos.branchId, productId: pos.productId, userId: pos.ctx.cashierUserId, keyId: key.id, rawKey: secret, ownerAudit };
+}
+
+/** Drive a route module's handler the way Next does. */
+export function callRoute<P extends Record<string, string>>(
+  handler: (req: Request, ctx: { params: Promise<P> }) => Promise<Response>,
+  opts: { key: string; method?: string; path: string; body?: unknown; params?: P; headers?: Record<string, string> },
+): Promise<Response> {
+  const req = new Request(`https://app.serveos.test/api/public/v1${opts.path}`, {
+    method: opts.method ?? "GET",
+    headers: { authorization: `Bearer ${opts.key}`, "content-type": "application/json", ...(opts.headers ?? {}) },
+    body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+  });
+  return handler(req, { params: Promise.resolve((opts.params ?? {}) as P) });
+}

@@ -47,7 +47,8 @@ function auditCtx(tenantId: string, audit?: AuditActorInput) {
 }
 /** Every catalog event carries the actor's roleKey (null for system) in metadata. */
 function auditMeta(audit: AuditActorInput | undefined, extra: Record<string, unknown> = {}) {
-  return { roleKey: audit?.roleKey ?? null, ...extra };
+  // A public API write names its key (#262); absent for every dashboard path.
+  return { roleKey: audit?.roleKey ?? null, ...(audit?.apiKeyId ? { apiKeyId: audit.apiKeyId } : {}), ...extra };
 }
 
 // ── categories ───────────────────────────────────────────────────────────────
