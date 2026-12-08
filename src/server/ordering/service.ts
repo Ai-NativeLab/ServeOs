@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
@@ -951,6 +951,8 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
 export async function transitionStatus(
   tenantId: string, orderId: string, to: OrderStatus, userId: string | null, reason?: string,
   audit?: { fingerprint: AuditFingerprint; actorType?: AuditActorType; apiKeyId?: string | null },
+  /** Run last on the transition's own transaction (the public API stores its idempotency record here). */
+  opts: { inTx?: (tx: Tx, order: Order) => Promise<void> } = {},
 ): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
@@ -996,6 +998,7 @@ export async function transitionStatus(
       tx,
     );
     await enqueueWebhookEvent(tx, tenantId, "order.status_changed", () => orderEventData(tx, orderId, { previous_status: order.status }));
+    await opts.inTx?.(tx, updated);
     return updated;
   });
   // Post-commit (see placeOrder): the queue screens the customer and the till

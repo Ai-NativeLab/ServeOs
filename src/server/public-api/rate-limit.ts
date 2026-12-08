@@ -1,6 +1,6 @@
 import { lt, sql } from "drizzle-orm";
 import { db } from "@/db/client";
-import { apiRateLimitWindows } from "./schema";
+import { apiRateBuckets, apiRateLimitWindows } from "./schema";
 
 const WINDOW_MS = 60_000;
 const RETAIN_MS = 60 * 60_000;
@@ -47,4 +47,6 @@ export async function consumeRateLimit(apiKeyId: string, limit: number, now = ne
 /** Housekeeping for the worker tick: counters are useless after their minute. */
 export async function sweepRateLimitWindows(now = new Date()): Promise<void> {
   await db.delete(apiRateLimitWindows).where(lt(apiRateLimitWindows.windowStart, new Date(now.getTime() - RETAIN_MS)));
+  // Per-tenant and per-address windows too (the address buckets hold IPs: keep them no longer than needed).
+  await db.delete(apiRateBuckets).where(lt(apiRateBuckets.windowStart, new Date(now.getTime() - RETAIN_MS)));
 }

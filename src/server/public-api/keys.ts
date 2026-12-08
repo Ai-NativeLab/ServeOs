@@ -29,6 +29,11 @@ function randomPrefix(): string {
   return Array.from(randomBytes(12), (b) => BASE32[b % 32]).join("");
 }
 
+/** Shape only: whether `raw` could be a key (used to rate-limit failed lookups per address). */
+export function isWellFormedApiKey(raw: string): boolean {
+  return KEY_RE.test(raw);
+}
+
 /** A fresh `sos_<prefix>_<secret>`: 60 random bits of public prefix, 256 of secret. */
 export function generateApiKey(): { prefix: string; secret: string; secretHash: string } {
   const prefix = randomPrefix();

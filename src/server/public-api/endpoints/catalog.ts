@@ -1,6 +1,6 @@
 import { and, eq, getTableColumns } from "drizzle-orm";
 import { z } from "zod";
-import { categories, products } from "@/server/catalog/schema";
+import { categories, products, type Category, type Product } from "@/server/catalog/schema";
 import { createCategory, createProduct, getProduct, updateCategory, updateProduct } from "@/server/catalog/service";
 import type { Tx } from "@/db/with-tenant";
 import type { PublicApiHandler } from "../handler";
@@ -97,8 +97,11 @@ export const createProductHandler: PublicApiHandler<Record<string, string>> = as
   const input = productCreate.parse(body);
   await ctx.withTenant((tx) => assertCategoryInTenant(tx, ctx.tenantId, input.category_id));
   // The dashboard's own service: plan quota, audit (key as actor), catalog version bump.
-  const created = await createProduct(ctx.tenantId, toServiceInput(input) as Parameters<typeof createProduct>[1], ctx.audit);
-  return { status: 201, body: { data: serializeProduct(created) } };
+  const respond = (p: Product) => ({ status: 201, body: { data: serializeProduct(p) } });
+  const created = await createProduct(ctx.tenantId, toServiceInput(input) as Parameters<typeof createProduct>[1], ctx.audit, {
+    inTx: (tx, row) => ctx.completeIdempotentInTx(tx, respond(row)),
+  });
+  return respond(created);
 };
 
 export const updateProductHandler: PublicApiHandler<{ id: string }> = async (ctx, { params, body }) => {
@@ -108,8 +111,11 @@ export const updateProductHandler: PublicApiHandler<{ id: string }> = async (ctx
     const categoryId = input.category_id;
     await ctx.withTenant((tx) => assertCategoryInTenant(tx, ctx.tenantId, categoryId));
   }
-  const updated = await updateProduct(ctx.tenantId, id, toServiceInput(input), ctx.audit);
-  return { body: { data: serializeProduct(updated) } };
+  const respond = (p: Product) => ({ body: { data: serializeProduct(p) } });
+  const updated = await updateProduct(ctx.tenantId, id, toServiceInput(input), ctx.audit, {
+    inTx: (tx, row) => ctx.completeIdempotentInTx(tx, respond(row)),
+  });
+  return respond(updated);
 };
 
 // ── categories ──────────────────────────────────────────────────────────────
@@ -141,14 +147,20 @@ export const getCategoryHandler: PublicApiHandler<{ id: string }> = async (ctx, 
 
 export const createCategoryHandler: PublicApiHandler<Record<string, string>> = async (ctx, { body }) => {
   const input = categoryCreate.parse(body);
-  const created = await createCategory(ctx.tenantId, toServiceInput(input) as Parameters<typeof createCategory>[1], ctx.audit);
-  return { status: 201, body: { data: serializeCategory(created) } };
+  const respond = (c: Category) => ({ status: 201, body: { data: serializeCategory(c) } });
+  const created = await createCategory(ctx.tenantId, toServiceInput(input) as Parameters<typeof createCategory>[1], ctx.audit, {
+    inTx: (tx, row) => ctx.completeIdempotentInTx(tx, respond(row)),
+  });
+  return respond(created);
 };
 
 export const updateCategoryHandler: PublicApiHandler<{ id: string }> = async (ctx, { params, body }) => {
   const id = pathId(params.id, "Category");
   const input = categoryUpdate.parse(body);
   await loadCategory(ctx, id); // updateCategory throws a plain Error on a miss; answer 404 first
-  const updated = await updateCategory(ctx.tenantId, id, toServiceInput(input), ctx.audit);
-  return { body: { data: serializeCategory(updated) } };
+  const respond = (c: Category) => ({ body: { data: serializeCategory(c) } });
+  const updated = await updateCategory(ctx.tenantId, id, toServiceInput(input), ctx.audit, {
+    inTx: (tx, row) => ctx.completeIdempotentInTx(tx, respond(row)),
+  });
+  return respond(updated);
 };

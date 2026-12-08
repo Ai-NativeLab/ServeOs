@@ -4,6 +4,7 @@ import { httpsTransport } from "@/server/webhooks/transport";
 import { sweepRateLimitWindows } from "@/server/public-api/rate-limit";
 import { sweepIdempotencyKeys } from "@/server/public-api/idempotency";
 import { purgeWebhookPayloads } from "@/server/webhooks/retention";
+import { flushApiPiiReads } from "@/server/public-api/pii-reads";
 
 /**
  * Outbound webhook drain + public API housekeeping (#262), driven every 5
@@ -28,6 +29,7 @@ export async function GET(req: NextRequest) {
     ["rate-limit sweep", () => sweepRateLimitWindows()],
     ["idempotency sweep", () => sweepIdempotencyKeys()],
     ["webhook payload purge", () => purgeWebhookPayloads()],
+    ["API personal-data read audit", () => flushApiPiiReads()],
   ] as const) {
     try { await step(); } catch (e) { console.error(`[webhooks-worker] ${name} failed: ${e instanceof Error ? e.name : "error"}`); }
   }

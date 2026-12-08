@@ -1,11 +1,12 @@
 import { and, eq, getTableColumns, gte, lt, asc } from "drizzle-orm";
 import { z } from "zod";
-import { recordAuditEvent } from "@/server/audit/service";
 import { orders, orderItems, orderStatusEvents, orderStatusEnum, orderChannelEnum, paymentStatusEnum, type OrderStatus } from "@/server/ordering/schema";
 import { transitionStatus } from "@/server/ordering/service";
 import { customers } from "@/server/customers/schema";
 import { deliveryAreas } from "@/server/branches/schema";
-import type { PublicApiContext, PublicApiHandler } from "../handler";
+import type { Tx } from "@/db/with-tenant";
+import type { PublicApiContext, PublicApiHandler, PublicApiResult } from "../handler";
+import type { PersonalDataView } from "../pii-reads";
 import { notFound } from "../errors";
 import { serializeCustomer, serializeDeliveryArea, serializeOrder } from "../serializers";
 import { allOf, dateParam, decodeCursor, enumParam, keyset, page, parseLimit, pathId, tsText, uuidParam } from "../params";
@@ -13,26 +14,8 @@ import { allOf, dateParam, decodeCursor, enumParam, keyset, page, parseLimit, pa
 const ORDER_PII_FIELDS = ["customerName", "customerPhone", "customerEmail", "deliveryAddressText"];
 const CUSTOMER_PII_FIELDS = ["name", "email", "phone", "defaultAddressText"];
 
-/**
- * A key read personal data: record THAT it happened (entity ids, field names),
- * never the values — the rule `recordCustomerPiiView` follows for staff. One
- * event per request; an empty page records nothing.
- */
-async function recordApiPiiRead(ctx: PublicApiContext, entityType: "order" | "customer", ids: string[], fields: string[]) {
-  if (ids.length === 0) return;
-  await ctx.withTenant((tx) => recordAuditEvent(
-    { tenantId: ctx.tenantId, actorUserId: null, fingerprint: ctx.audit.fingerprint },
-    {
-      action: "customer.pii_viewed",
-      entityType,
-      entityId: ids.length === 1 ? ids[0] : "list",
-      summary: `Customer personal data read via API key ${ctx.key.prefix} (${ids.length} ${entityType}${ids.length === 1 ? "" : "s"})`,
-      metadata: { apiKeyId: ctx.key.id, via: "public_api", entityIds: ids, fields },
-      actorType: "api_key",
-    },
-    tx,
-  ));
-}
+/** What a response exposed, for the wrapper's personal-data audit (ids and field names, never values). */
+const viewOf = (entityType: "order" | "customer", ids: string[], fields: string[]): PersonalDataView => ({ entityType, ids, fields });
 
 // ── orders ──────────────────────────────────────────────────────────────────
 
@@ -61,24 +44,24 @@ export const listOrdersHandler: PublicApiHandler<Record<string, string>> = async
       .limit(limit + 1),
   );
   const result = page(rows, limit, (r) => serializeOrder(r));
-  await recordApiPiiRead(ctx, "order", result.data.map((o) => o.id), ORDER_PII_FIELDS);
-  return { body: result };
+  return { body: result, personalData: viewOf("order", result.data.map((o) => o.id), ORDER_PII_FIELDS) };
 };
 
-async function loadOrderDetail(ctx: PublicApiContext, id: string) {
-  return ctx.withTenant(async (tx) => {
-    const [order] = await tx.select().from(orders).where(and(eq(orders.id, id), eq(orders.tenantId, ctx.tenantId))).limit(1);
-    if (!order) throw notFound("Order");
-    const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, id));
-    const events = await tx.select().from(orderStatusEvents).where(eq(orderStatusEvents.orderId, id)).orderBy(asc(orderStatusEvents.createdAt));
-    return serializeOrder(order, items, events);
-  });
+async function orderDetail(tx: Tx, tenantId: string, id: string) {
+  const [order] = await tx.select().from(orders).where(and(eq(orders.id, id), eq(orders.tenantId, tenantId))).limit(1);
+  if (!order) throw notFound("Order");
+  const items = await tx.select().from(orderItems).where(eq(orderItems.orderId, id));
+  const events = await tx.select().from(orderStatusEvents).where(eq(orderStatusEvents.orderId, id)).orderBy(asc(orderStatusEvents.createdAt));
+  return serializeOrder(order, items, events);
+}
+
+function loadOrderDetail(ctx: PublicApiContext, id: string) {
+  return ctx.withTenant((tx) => orderDetail(tx, ctx.tenantId, id));
 }
 
 export const getOrderHandler: PublicApiHandler<{ id: string }> = async (ctx, { params }) => {
   const data = await loadOrderDetail(ctx, pathId(params.id, "Order"));
-  await recordApiPiiRead(ctx, "order", [data.id], ORDER_PII_FIELDS);
-  return { body: { data } };
+  return { body: { data }, personalData: viewOf("order", [data.id], ORDER_PII_FIELDS) };
 };
 
 const statusChange = z.object({
@@ -94,13 +77,19 @@ const statusChange = z.object({
 export const changeOrderStatusHandler: PublicApiHandler<{ id: string }> = async (ctx, { params, body }) => {
   const id = pathId(params.id, "Order");
   const input = statusChange.parse(body);
+  // The response carries PII like any order read, and is recorded as one. It
+  // is built (and, with an Idempotency-Key, stored) on the transition's own
+  // transaction, so the stored replay is exactly the committed state.
+  let result: PublicApiResult | null = null;
   await transitionStatus(ctx.tenantId, id, input.status as OrderStatus, null, input.reason, {
     fingerprint: ctx.audit.fingerprint, actorType: "api_key", apiKeyId: ctx.key.id,
+  }, {
+    inTx: async (tx) => {
+      result = { body: { data: await orderDetail(tx, ctx.tenantId, id) }, personalData: viewOf("order", [id], ORDER_PII_FIELDS) };
+      await ctx.completeIdempotentInTx(tx, result);
+    },
   });
-  // The response carries PII like any order read, and is recorded as one.
-  const data = await loadOrderDetail(ctx, id);
-  await recordApiPiiRead(ctx, "order", [id], ORDER_PII_FIELDS);
-  return { body: { data } };
+  return result!;
 };
 
 // ── customers ───────────────────────────────────────────────────────────────
@@ -115,8 +104,7 @@ export const listCustomersHandler: PublicApiHandler<Record<string, string>> = as
       .limit(limit + 1),
   );
   const result = page(rows, limit, (r) => serializeCustomer(r));
-  await recordApiPiiRead(ctx, "customer", result.data.map((c) => c.id), CUSTOMER_PII_FIELDS);
-  return { body: result };
+  return { body: result, personalData: viewOf("customer", result.data.map((c) => c.id), CUSTOMER_PII_FIELDS) };
 };
 
 export const getCustomerHandler: PublicApiHandler<{ id: string }> = async (ctx, { params }) => {
@@ -125,8 +113,7 @@ export const getCustomerHandler: PublicApiHandler<{ id: string }> = async (ctx, 
     tx.select().from(customers).where(and(eq(customers.id, id), eq(customers.tenantId, ctx.tenantId))).limit(1),
   );
   if (!row) throw notFound("Customer");
-  await recordApiPiiRead(ctx, "customer", [row.id], CUSTOMER_PII_FIELDS);
-  return { body: { data: serializeCustomer(row) } };
+  return { body: { data: serializeCustomer(row) }, personalData: viewOf("customer", [row.id], CUSTOMER_PII_FIELDS) };
 };
 
 // ── delivery areas ──────────────────────────────────────────────────────────

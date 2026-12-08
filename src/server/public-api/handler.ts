@@ -6,10 +6,14 @@ import { headersFingerprint } from "@/server/audit/fingerprint";
 import type { AuditActorInput } from "@/server/audit/service";
 import { getTenantById, isTenantServable } from "@/server/tenancy/service";
 import { DomainError } from "@/shared/errors";
-import { resolveApiKey, touchLastUsed, type ResolvedApiKey } from "./keys";
+import { isWellFormedApiKey, resolveApiKey, touchLastUsed, type ResolvedApiKey } from "./keys";
+import { clientAddress, configuredTenantRateLimit, configuredUnauthLimit, consumeBucket, peekBucket, readCappedBody } from "./limits";
+import { apiIdempotencyKeys } from "./schema";
+import { eq } from "drizzle-orm";
 import { consumeRateLimit, configuredRateLimit, type RateLimitResult } from "./rate-limit";
 import { beginIdempotent, completeIdempotent, releaseIdempotent } from "./idempotency";
 import { PublicApiError } from "./errors";
+import { queueApiPiiRead, type PersonalDataView } from "./pii-reads";
 import type { ApiScope } from "./scopes";
 import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 
@@ -24,9 +28,23 @@ export type PublicApiContext = {
   key: ResolvedApiKey;
   audit: AuditActorInput & { apiKeyId: string };
   withTenant<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
+  /**
+   * Store this request's Idempotency-Key response ON THE WRITE'S OWN
+   * TRANSACTION (call it last inside the service's transaction, via its
+   * `inTx` hook). The stored response then commits or rolls back with the
+   * write, so nothing after the commit can free the key and let a retry write
+   * twice. A no-op when the request carries no Idempotency-Key.
+   */
+  completeIdempotentInTx(tx: Tx, result: PublicApiResult): Promise<void>;
 };
 
-export type PublicApiResult = { status?: number; body: unknown };
+/**
+ * `personalData`: what customer personal data this response exposes (ids and
+ * field names). The wrapper records it — on the original response and on every
+ * idempotent replay of it — so no handler can forget, and none takes the audit
+ * chain's lock on the request path.
+ */
+export type PublicApiResult = { status?: number; body: unknown; personalData?: PersonalDataView };
 
 type RouteContext<P> = { params: Promise<P> };
 
@@ -74,6 +92,17 @@ function mapError(e: unknown): PublicApiError {
   return new PublicApiError(500, "internal_error", "Something went wrong. Quote the request_id if you contact support.");
 }
 
+function unauthThrottled(retryAfterSeconds: number): PublicApiError {
+  return new PublicApiError(429, "rate_limited", "Too many requests with an invalid API key from this address.", undefined,
+    { "retry-after": String(retryAfterSeconds) });
+}
+
+async function idempotentResponseStored(tenantId: string, recordId: string): Promise<boolean> {
+  const [row] = await withTenant(tenantId, (tx) => tx.select({ s: apiIdempotencyKeys.responseStatus })
+    .from(apiIdempotencyKeys).where(eq(apiIdempotencyKeys.id, recordId)).limit(1));
+  return Boolean(row && row.s !== null);
+}
+
 function errorBody(err: PublicApiError, requestId: string) {
   return { error: { code: err.code, message: err.message, request_id: requestId, ...(err.details ? { details: err.details } : {}) } };
 }
@@ -92,20 +121,39 @@ export function publicApiRoute<P = Record<string, string>>(
     const base: Record<string, string> = { "x-request-id": requestId };
     let tenantForRelease: string | null = null;
     let idemRecord: string | null = null;
+    let completedInTx = false;
     try {
       const auth = req.headers.get("authorization") ?? "";
       const raw = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-      const key = raw ? await resolveApiKey(raw) : null;
-      if (!key) throw new PublicApiError(401, "invalid_api_key", "Missing or invalid API key.");
+      // A well-formed key that does not resolve costs a lookup: per address,
+      // only so many a minute (a malformed one is refused without a lookup).
+      const wellFormed = raw !== "" && isWellFormedApiKey(raw);
+      const addressBucket = `ip:${clientAddress(req.headers)}`;
+      if (wellFormed) {
+        const seen = await peekBucket(addressBucket, configuredUnauthLimit());
+        if (!seen.allowed) throw unauthThrottled(seen.retryAfterSeconds);
+      }
+      const key = wellFormed ? await resolveApiKey(raw) : null;
+      if (!key) {
+        if (wellFormed) {
+          const counted = await consumeBucket(addressBucket, configuredUnauthLimit());
+          if (!counted.allowed) throw unauthThrottled(counted.retryAfterSeconds);
+        }
+        throw new PublicApiError(401, "invalid_api_key", "Missing or invalid API key.");
+      }
 
       const tenant = await getTenantById(key.tenantId);
       if (!tenant || !isTenantServable(tenant)) {
         throw new PublicApiError(403, "tenant_unavailable", "This business is not currently active.");
       }
 
-      const rate = await consumeRateLimit(key.id, configuredRateLimit());
+      // Per key AND per tenant: a business's keys share one tenant budget, so
+      // minting more keys does not multiply what one business can send.
+      const perKey = await consumeRateLimit(key.id, configuredRateLimit());
+      const perTenant = await consumeBucket(`tenant:${key.tenantId}`, configuredTenantRateLimit());
+      const rate = !perTenant.allowed || (perKey.allowed && perTenant.remaining < perKey.remaining) ? perTenant : perKey;
       Object.assign(base, rateHeaders(rate));
-      if (!rate.allowed) {
+      if (!perKey.allowed || !perTenant.allowed) {
         throw new PublicApiError(429, "rate_limited", "Rate limit exceeded. Retry after the window resets.", undefined,
           { "retry-after": String(rate.retryAfterSeconds) });
       }
@@ -119,7 +167,7 @@ export function publicApiRoute<P = Record<string, string>>(
       let body: unknown = undefined;
       let rawBody = "";
       if (opts.write) {
-        rawBody = await req.text();
+        rawBody = await readCappedBody(req);
         if (rawBody.trim()) {
           try { body = JSON.parse(rawBody); } catch {
             throw new PublicApiError(400, "invalid_json", "The request body is not valid JSON.");
@@ -133,6 +181,12 @@ export function publicApiRoute<P = Record<string, string>>(
           const hash = sha256Hex(`${req.method} ${url.pathname}${url.search}\n${rawBody}`);
           const begun = await beginIdempotent(key.tenantId, key.id, idemKey, hash);
           if (begun.kind === "replay") {
+            if (begun.personalData) {
+              await queueApiPiiRead({
+                tenantId: key.tenantId, apiKeyId: key.id, keyPrefix: key.prefix, requestId, view: begun.personalData,
+                fingerprint: headersFingerprint(req.headers), replayed: true,
+              });
+            }
             return json(begun.status, begun.body, { ...base, "idempotent-replayed": "true" });
           }
           idemRecord = begun.recordId;
@@ -149,17 +203,37 @@ export function publicApiRoute<P = Record<string, string>>(
           fingerprint: headersFingerprint(req.headers),
         },
         withTenant: (fn) => withTenant(key.tenantId, fn),
+        completeIdempotentInTx: async (tx, r) => {
+          if (!idemRecord) return;
+          await tx.update(apiIdempotencyKeys)
+            .set({ responseStatus: r.status ?? 200, responseBody: r.body as Record<string, unknown>, piiView: r.personalData ?? null })
+            .where(eq(apiIdempotencyKeys.id, idemRecord));
+          completedInTx = true;
+        },
       };
       const params = (await routeCtx?.params) ?? ({} as P);
       const result = await handler(ctx, { req, params, body, url });
       const status = result.status ?? 200;
-      if (idemRecord) await completeIdempotent(key.tenantId, idemRecord, status, result.body);
+      // Handlers whose service offers an in-transaction hook have stored the
+      // response with the write already; the rest store it now.
+      if (idemRecord && !completedInTx) await completeIdempotent(key.tenantId, idemRecord, status, result.body, result.personalData ?? null);
+      if (result.personalData) {
+        await queueApiPiiRead({
+          tenantId: key.tenantId, apiKeyId: key.id, keyPrefix: key.prefix, requestId, view: result.personalData, fingerprint: ctx.audit.fingerprint,
+        });
+      }
       // Deliver any webhook this write queued right after the response.
       if (opts.write) scheduleWebhookDrain(key.tenantId);
       return json(status, result.body, base);
     } catch (e) {
       const err = mapError(e);
-      if (idemRecord && tenantForRelease) {
+      if (idemRecord && tenantForRelease && completedInTx) {
+        // The write committed and its response is stored: never release. If
+        // the error came from a rolled-back transaction, the flag is stale but
+        // the stored response rolled back too — check before keeping the key.
+        if (!(await idempotentResponseStored(tenantForRelease, idemRecord))) completedInTx = false;
+      }
+      if (idemRecord && tenantForRelease && !completedInTx) {
         // A client error is a real answer and is replayed; a server error or
         // a throttle is released so the same key can be retried.
         if (err.status >= 500 || err.status === 429) await releaseIdempotent(tenantForRelease, idemRecord).catch(() => {});

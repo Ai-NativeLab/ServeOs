@@ -7,3 +7,4 @@ export { publicApiRoute, type PublicApiContext, type PublicApiResult } from "./h
 export { PublicApiError, InvalidApiKeyInputError, ApiKeyLimitError, ApiKeyNotFoundError } from "./errors";
 export { sweepRateLimitWindows } from "./rate-limit";
 export { sweepIdempotencyKeys } from "./idempotency";
+export { flushApiPiiReads, queueApiPiiRead, type PersonalDataView } from "./pii-reads";

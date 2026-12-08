@@ -104,6 +104,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/public-api/keys.ts",
   "src/server/public-api/rate-limit.ts",
   "src/server/public-api/idempotency.ts",
+  "src/server/public-api/pii-reads.ts",
   // Outbound webhooks (#262): owner endpoint management emits; the outbox and
   // the delivery worker are dispositioned below.
   "src/server/webhooks/endpoints.ts",
@@ -447,6 +448,7 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   "idempotency.beginIdempotent": "stores a replay record for an Idempotency-Key; the write it guards is audited by its own service",
   "idempotency.completeIdempotent": "stores the response for replay; the write it guards is audited by its own service",
   "idempotency.releaseIdempotent": "frees a replay record after a 5xx/429 so the client can retry; nothing was written",
+  "pii-reads.queueApiPiiRead": "pending personal-data read, folded into the chain as customer.pii_viewed by flushApiPiiReads (one per request); kept off the request path so no API read takes the chain lock",
   "idempotency.sweepIdempotencyKeys": "housekeeping delete of replay records older than 24 hours",
   "outbox.enqueueWebhookEvent": "outbox rows written on the caller's transaction, beside the domain event that caller already records (order.placed, order.status_changed, order.marked_paid / payment.confirmed, catalog.product.*)",
   "retention.purgeWebhookPayloads": "retention housekeeping: empties webhook event payloads older than 30 days (the delivery log and its audit trail stay); not an actor's action",

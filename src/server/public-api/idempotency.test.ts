@@ -14,7 +14,7 @@ describe("idempotency keys", () => {
     if (first.kind !== "proceed") return;
     await completeIdempotent(k.tenantId, first.recordId, 201, { data: { id: "p1" } });
     const again = await beginIdempotent(k.tenantId, k.keyId, "abc", "h1");
-    expect(again).toEqual({ kind: "replay", status: 201, body: { data: { id: "p1" } } });
+    expect(again).toEqual({ kind: "replay", status: 201, body: { data: { id: "p1" } }, personalData: null });
   });
 
   it("refuses the same key with a different request, and a key still in flight", async () => {
@@ -53,5 +53,21 @@ describe("idempotency keys", () => {
     await sweepIdempotencyKeys(new Date("2026-12-09T10:00:00Z"));
     const rows = await withTenant(k.tenantId, (tx) => tx.select().from(apiIdempotencyKeys));
     expect(rows.map((r) => r.idempotencyKey)).toEqual(["new"]);
+  });
+
+  it("never replays or refuses on a record older than 24 hours, swept or not", async () => {
+    const k = await seedApiKey(["products:write"]);
+    const t0 = new Date("2026-12-07T10:00:00Z");
+    const first = await beginIdempotent(k.tenantId, k.keyId, "stale", "h1", t0);
+    if (first.kind !== "proceed") throw new Error("expected proceed");
+    await completeIdempotent(k.tenantId, first.recordId, 201, { data: { id: "p1" } });
+    const later = new Date("2026-12-08T10:00:01Z"); // 24 h + 1 s, no sweep in between
+    expect((await beginIdempotent(k.tenantId, k.keyId, "stale", "h1", later)).kind).toBe("proceed");
+    const other = await seedApiKey(["products:write"]);
+    const o1 = await beginIdempotent(other.tenantId, other.keyId, "stale", "h1", t0);
+    if (o1.kind !== "proceed") throw new Error("expected proceed");
+    await completeIdempotent(other.tenantId, o1.recordId, 201, { data: {} });
+    // A different request under the same, expired key is a new request, not idempotency_key_reused.
+    expect((await beginIdempotent(other.tenantId, other.keyId, "stale", "h2", later)).kind).toBe("proceed");
   });
 });

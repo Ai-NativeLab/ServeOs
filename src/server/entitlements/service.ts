@@ -18,6 +18,11 @@ export async function checkQuota(tenantId: string, resource: keyof PlanLimits, c
   if (currentCount >= limit) throw new QuotaExceededError(resource, limit, currentCount);
 }
 
+/** The plan's limit for `resource`, for callers that must re-count under their own lock. */
+export async function quotaLimit(tenantId: string, resource: keyof PlanLimits): Promise<number> {
+  return (await planOrThrow(tenantId)).limits[resource];
+}
+
 export async function hasFeature(tenantId: string, feature: keyof PlanFeatures): Promise<boolean> {
   const plan = await planOrThrow(tenantId);
   return Boolean(plan.features[feature]);

@@ -14,6 +14,7 @@ import * as customersRoute from "@/app/api/public/v1/customers/route";
 import * as customerRoute from "@/app/api/public/v1/customers/[id]/route";
 import * as areasRoute from "@/app/api/public/v1/delivery-areas/route";
 import { callRoute, seedStoreWithKey } from "../test-helpers";
+import { flushApiPiiReads } from "../pii-reads";
 
 async function order(s: { tenantId: string; branchId: string; productId: string }, name = "Mona") {
   return placeOrder(s.tenantId, {
@@ -22,7 +23,9 @@ async function order(s: { tenantId: string; branchId: string; productId: string 
   });
 }
 
+/** Reads are recorded off the request path; the worker's flush folds them into the chain. */
 async function piiEvents(tenantId: string) {
+  await flushApiPiiReads();
   return withTenant(tenantId, (tx) => tx.select().from(auditEvents)
     .where(and(eq(auditEvents.action, "customer.pii_viewed"), eq(auditEvents.actorType, "api_key"))));
 }
