@@ -168,3 +168,28 @@ not "caused by".
 
 [optin]: https://developers.facebook.com/docs/whatsapp/overview/getting-opt-in
 [pricing]: https://developers.facebook.com/docs/whatsapp/pricing
+
+## 11. Implementation notes (as built)
+
+* Module `src/server/messaging/` (`index.ts` barrel): `settings`, `order-emails`,
+  `consent`, `segments`, `campaigns`, `campaign-worker`, `campaign-render`,
+  `results`. Tables `messaging_settings`, `marketing_consents`,
+  `marketing_campaigns`, `marketing_sends` (FORCE RLS, hand-appended policies,
+  migrations 0058–0060); `whatsapp_templates.category`/`body_text` (nullable
+  columns on a small table).
+* Shopper-facing strings live beside the checkout because this base has no
+  storefront dictionaries: `src/app/checkout/checkout-messaging.ts` (email
+  label), `src/app/checkout/checkout-marketing.ts` (offers box — the server
+  imports it so the stored wording is the rendered wording), and
+  `src/app/unsubscribe/[token]/unsubscribe-copy.ts`.
+* Allowance: `reserveUsage` before each campaign send, `refundUsage` when the
+  send then fails (a retry reserves again). Skipped rows reserve nothing.
+* Campaign email is sent by the campaign worker directly (idempotency key =
+  `marketing_sends.id`), with `List-Unsubscribe` and
+  `List-Unsubscribe-Post: List-Unsubscribe=One-Click` headers
+  (`EmailMessage.headers`, forwarded by the Resend provider).
+* WhatsApp campaign sends are logged in `whatsapp_messages` (`kind:
+  marketing`) so the existing status webhook stamps delivery.
+* Not built: a WhatsApp send failing on a revoked token does not flag the
+  number for reconnecting (the status worker's `recordSendFailure` is tied to
+  its own queue); it is retried and then recorded as failed.
