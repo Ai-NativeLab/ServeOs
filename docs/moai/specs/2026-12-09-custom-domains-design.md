@@ -185,11 +185,13 @@ per-project CNAME targets, so values are never hard-coded).
 
 The daily `/api/notifications/worker` tick (the only cron slot Hobby allows)
 also runs `checkAllCustomDomains`, guarded so a provider failure never fails
-the mail drain. Per store: plan check (D8), then verify + config. A transition
-into `misconfigured` notifies the owners (in-app + email, `system_alert`,
-warning) once per episode; recovery clears the episode. While a domain is
-`pending`/`verified`, the dashboard page re-checks every 30 s while open
-(throttled server-side to one provider round per 20 s per store).
+the mail drain. Per store: plan check (D8), then verify + config. A live
+domain found `misconfigured` notifies the owners (in-app + email,
+`system_alert`, warning) once per episode (`alerted_at`); recovery clears the
+episode. Plan loss notifies them once too. While a domain is `pending`,
+`verified` or `misconfigured`, the dashboard page re-checks every 30 s while
+open and visible (throttled server-side to one provider round per 20 s per
+store), and "Check now" does the same on demand.
 
 ### D12. Permissions, gating, audit
 

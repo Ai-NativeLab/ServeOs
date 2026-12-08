@@ -107,6 +107,15 @@ describe("addCustomDomain", () => {
     expect(await withTenant(t.id, (tx) => tx.select().from(customDomains))).toEqual([]);
   });
 
+  it("skips a companion the provider says is taken elsewhere, keeping the primary", async () => {
+    const t = await tenant("roma");
+    provider.takenElsewhere.add("mystore.com");
+    const view = await addCustomDomain(t.id, "www.mystore.com", deps());
+    expect(view.hosts.map((h) => h.hostname)).toEqual(["www.mystore.com"]);
+    // The skipped companion's claim is released, so it is not held by this store.
+    expect((await withTenant(t.id, (tx) => tx.select().from(customDomains))).map((r) => r.hostname)).toEqual(["www.mystore.com"]);
+  });
+
   it("rolls back fully when the provider fails mid-way", async () => {
     const t = await tenant("roma");
     provider.failNext("add");

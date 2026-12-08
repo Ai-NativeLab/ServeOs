@@ -13,6 +13,7 @@ import { buildDnsRecords, nextStatus, routes } from "./records";
 import { customDomains, type CustomDomainRow, type DnsRecord, type DomainRole, type DomainStatus } from "./schema";
 import {
   DomainAlreadyConfiguredError, DomainProviderError, DomainTakenError, InvalidDomainError, NoCustomDomainError,
+  ProviderRejectedDomainError,
 } from "./errors";
 
 /** A dashboard poll re-asks the provider at most this often per store. */
@@ -167,9 +168,17 @@ export async function addCustomDomain(tenantId: string, input: string, deps: Dom
     // primary is what the owner asked for.
     if (companion && (await claimHost(tenantId, companion, "redirect"))) {
       claimed.push(companion);
-      const redirect = await deps.provider.add(companion, { redirectTo: hostname });
-      registered.push(companion);
-      results.push({ role: "redirect", domain: redirect, config: null });
+      try {
+        const redirect = await deps.provider.add(companion, { redirectTo: hostname });
+        registered.push(companion);
+        results.push({ role: "redirect", domain: redirect, config: null });
+      } catch (e) {
+        // Same rule at the provider: a companion it says is someone else's
+        // (or refuses) is dropped; any other failure fails the add.
+        if (!(e instanceof DomainTakenError || e instanceof ProviderRejectedDomainError)) throw e;
+        await releaseClaims(tenantId, [companion]);
+        claimed.pop();
+      }
     }
   } catch (e) {
     for (const h of registered) await deps.provider.remove(h).catch(() => undefined);
