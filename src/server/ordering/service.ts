@@ -721,12 +721,15 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     const placed: PlaceOrderResult = { orderId: order.id, orderNumber, statusToken, total: totals.total, itemIds: inserted.map((i) => i.id) };
-    // Outbox (#262): on this transaction, so a rolled-back order never emits.
-    // One indexed SELECT for a tenant with no webhook endpoint.
-    await enqueueWebhookEvent(tx, tenantId, "order.created", () => orderEventData(tx, order.id));
-    // Last statement before the transaction returns: a throw here rolls back
-    // the order, its items, the stock deduction, and order.placed together.
+    // A throw here rolls back the order, its items, the stock deduction, and
+    // order.placed together.
     await input.onPlaced?.(tx, placed);
+    // Outbox (#262): on this transaction, so a rolled-back order never emits.
+    // One indexed SELECT for a tenant with no webhook endpoint. AFTER onPlaced,
+    // so the payload is the order as committed — a POS sale settles its
+    // payment status inside onPlaced, and an integrator must not be told a
+    // paid sale is unpaid.
+    await enqueueWebhookEvent(tx, tenantId, "order.created", () => orderEventData(tx, order.id));
     return placed;
   });
 
