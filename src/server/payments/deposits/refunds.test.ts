@@ -13,7 +13,8 @@ import { paymobCallback } from "@/server/payments/gateway/test-support";
 import type { RefundInput } from "@/server/pos/refund";
 import { recordBalancePayment } from "./balance";
 import { DepositNotCancellableError } from "./errors";
-import { seedDepositStore, webOrder, cardDepositOrder, orderState, type DepositSeed } from "./test-support";
+import { seedDepositStore, webOrder, cardDepositOrder, confirmedOfflineDepositOrder, tillWithOpenShift, orderState, type DepositSeed } from "./test-support";
+import { addTender } from "@/server/pos/record-sale";
 
 afterEach(() => setGatewayTransportForTests(null));
 
@@ -84,7 +85,7 @@ describe("cancelling a deposit order (#232)", () => {
 describe("refunds after full payment split across deposit and balance (#232)", () => {
   async function fullyPaid(s: DepositSeed) {
     const orderId = await paidDepositOrder(s);
-    await recordBalancePayment({ tenantId: s.tenantId, userId: s.ownerId }, { orderId, method: "cash", clientPaymentId: "bal" });
+    await recordBalancePayment({ tenantId: s.tenantId, userId: s.ownerId }, { orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "bal" });
     return orderId;
   }
 
@@ -114,5 +115,64 @@ describe("refunds after full payment split across deposit and balance (#232)", (
     const orderId = await fullyPaid(s);
     await expect(refundOrder(actor(s), refund(orderId, [{ method: "card", amount: 10 }, { method: "cash", amount: 10 }]))).rejects.toThrow(/separately/i);
     expect(refundCalls(s)).toEqual([]);
+  });
+});
+
+describe("refunds route by how each payment was actually taken (#232 review)", () => {
+  it("a balance paid on the card terminal goes back in person, never to Paymob; the online deposit still goes back online", async () => {
+    const s = await seedDepositStore();
+    const orderId = await paidDepositOrder(s);
+    await recordBalancePayment({ tenantId: s.tenantId, userId: s.ownerId }, { orderId, collectedVia: "card_terminal", reference: "slip 7781", clientPaymentId: "bal" });
+
+    // "Card" alone is ambiguous here — card money came in both ways — so it is refused, and nothing is sent.
+    await expect(refundOrder(actor(s), refund(orderId, [{ method: "card", amount: 50 }]))).rejects.toThrow(/Paymob|terminal|in person/i);
+    expect(refundCalls(s)).toEqual([]);
+
+    await refundOrder(actor(s), refund(orderId, [{ method: "card", amount: 109.8 }], { source: "in_person" }));
+    expect(refundCalls(s)).toEqual([]);
+    expect(await recorded(s, orderId)).toEqual([{ method: "card", amount: "109.80", gatewayProvider: null }]);
+
+    // In person is bounded by what was taken in person; the deposit's 27.00 stays online money.
+    await expect(refundOrder(actor(s), refund(orderId, [{ method: "card", amount: 1 }], { source: "in_person" }))).rejects.toBeInstanceOf(PosRefundError);
+    await refundOrder(actor(s), refund(orderId, [{ method: "card", amount: 27 }], { source: "online" }));
+    expect(refundCalls(s)).toEqual([2700]);
+    expect((await orderState(s.tenantId, orderId)).order.paymentStatus).toBe("refunded");
+  });
+
+  it("a card balance taken at the till on a transfer-deposit order is refunded in person — there is nothing online to send it to", async () => {
+    const s = await seedDepositStore();
+    const placed = await confirmedOfflineDepositOrder(s);
+    const till = await tillWithOpenShift(s);
+    await addTender(till, placed.orderId, { method: "card", amount: 109.8, clientPaymentId: "till-card" });
+
+    await refundOrder(actor(s), refund(placed.orderId, [{ method: "card", amount: 109.8 }]));
+    expect(refundCalls(s)).toEqual([]);
+    expect(await recorded(s, placed.orderId)).toEqual([{ method: "card", amount: "109.80", gatewayProvider: null }]);
+    await expect(refundOrder(actor(s), refund(placed.orderId, [{ method: "card", amount: 1 }], { source: "online" }))).rejects.toThrow(/online/i);
+    expect(refundCalls(s)).toEqual([]);
+  });
+});
+
+
+describe("a card void is refused on a deposit order (#232 review)", () => {
+  const voidCalls = (s: DepositSeed) => s.paymob.sent.filter((r) => r.url.endsWith("/void_refund/void"));
+
+  it("after full payment: the deposit and the balance are refunded, never voided", async () => {
+    const s = await seedDepositStore();
+    const orderId = await paidDepositOrder(s);
+    await recordBalancePayment({ tenantId: s.tenantId, userId: s.ownerId }, { orderId, collectedVia: "courier", reference: "Courier Ali", clientPaymentId: "bal" });
+    await expect(voidGatewayPayment(actor(s), { orderId, clientRefundId: "v-paid", reasonCode: "other" })).rejects.toThrow(/deposit/i);
+    expect(voidCalls(s)).toEqual([]);
+    expect(await recorded(s, orderId)).toEqual([]);
+    expect((await orderState(s.tenantId, orderId)).tenders.every((t) => t.status !== "voided")).toBe(true);
+  });
+
+  it("after the store cancels: the deposit went back as a refund, and a void is still refused", async () => {
+    const s = await seedDepositStore();
+    const orderId = await paidDepositOrder(s);
+    await transitionStatus(s.tenantId, orderId, "cancelled", s.ownerId);
+    await expect(voidGatewayPayment(actor(s), { orderId, clientRefundId: "v-cancel", reasonCode: "other" })).rejects.toThrow(/deposit/i);
+    expect(voidCalls(s)).toEqual([]);
+    expect(refundCalls(s)).toEqual([2700]);
   });
 });

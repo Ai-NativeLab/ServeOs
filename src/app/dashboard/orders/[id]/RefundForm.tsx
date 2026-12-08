@@ -16,7 +16,14 @@ const newRefundId = () =>
 
 type FormItem = { id: string; nameEn: string; quantity: number; lineTotal: string };
 type RefundLine = { orderItemId: string; quantity: number; amount: number; restock: boolean };
-type RefundTender = { method: "cash" | "card" | "store_credit" | "other" | "wallet"; amount: number; reference?: string };
+type RefundTender = { method: "cash" | "card" | "store_credit" | "other" | "wallet"; amount: number; reference?: string; via?: "online" | "in_person" };
+
+/** #232 review: on a deposit order a card refund goes back the way that card money came — online (Paymob) or in person (card terminal). */
+const optionValue = (p: RefundTender) => (p.via ? `${p.method}@${p.via}` : p.method);
+const fromOption = (v: string): Pick<RefundTender, "method" | "via"> => {
+  const [method, via] = v.split("@") as [RefundTender["method"], RefundTender["via"] | undefined];
+  return { method, via };
+};
 
 const inputCls =
   "rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
@@ -48,7 +55,10 @@ export function RefundForm({
       })
       .map((it) => ({ orderItemId: it.id, quantity: 1, amount: Number(it.lineTotal), restock: false })),
   );
-  const [payments, setPayments] = useState<RefundTender[]>(() => [{ method: onlineMethod ?? "cash", amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
+  const firstPayment = (): RefundTender => (onlineMethod && depositSplit
+    ? (depositSplit.online > 0 ? { method: onlineMethod, via: "online" } : { method: "cash" })
+    : { method: onlineMethod ?? "cash" }) as RefundTender;
+  const [payments, setPayments] = useState<RefundTender[]>(() => [{ ...firstPayment(), amount: netPaidRemaining > 0 ? netPaidRemaining : 0 }]);
   const [reasonCode, setReasonCode] = useState<(typeof REASON_CODES)[number]>("customer_changed_mind");
   const [reasonText, setReasonText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -82,7 +92,9 @@ export function RefundForm({
           kind,
           lines: lineEntries,
           // The server types refund methods as the till's; `wallet` is accepted only on the gateway path.
-          payments: payEntries as { method: "card"; amount: number }[],
+          payments: payEntries.map(({ method, amount, reference }) => ({ method, amount, reference })) as { method: "card"; amount: number }[],
+          // #232 review: a deposit order says where the refund goes back (the server routes on it).
+          source: depositSplit ? (payEntries.some((p) => p.via === "online") ? "online" : "in_person") : undefined,
           reasonCode,
           reasonText: reasonText.trim() || undefined,
           clientRefundId,
@@ -93,7 +105,7 @@ export function RefundForm({
           if (result.code === "declined" || result.code === "refused" || result.code === "method") setClientRefundId(newRefundId());
           return;
         }
-        toast.success(onlineMethod ? "Refunded through Paymob" : "Refund issued");
+        toast.success(onlineMethod && (!depositSplit || payEntries.some((p) => p.via === "online")) ? "Refunded through Paymob" : "Refund issued");
         router.refresh();
       } catch (err) {
         toast.error(toastMessageFor(err));
@@ -107,10 +119,10 @@ export function RefundForm({
       {depositSplit && (
         <p className="mb-2 rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
           Deposit order: {onlineMethod ? `up to ${depositSplit.online.toFixed(2)} goes back online through Paymob (choose ${onlineMethod}), and ` : ""}
-          up to {depositSplit.inPerson.toFixed(2)} paid in person or by transfer is refunded as cash or other. Refund the two separately.
+          up to {depositSplit.inPerson.toFixed(2)} paid in person, on a card terminal or by transfer is refunded in person (cash, card terminal or other). Refund the two separately.
         </p>
       )}
-      {onlineMethod && (
+      {onlineMethod && !depositSplit && (
         <p className="mb-3 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground">
           Paid online by {onlineMethod}. The refund is sent to Paymob and goes back to the customer&apos;s {onlineMethod}; it is recorded here only once Paymob confirms it.
         </p>
@@ -172,13 +184,14 @@ export function RefundForm({
         {payments.map((p, i) => (
           <div key={i} className="flex items-center gap-2 text-sm">
             <select
-              value={p.method}
-              onChange={(e) => setPayments(payments.map((x, j) => (j === i ? { ...x, method: e.target.value as RefundTender["method"] } : x)))}
+              value={optionValue(p)}
+              onChange={(e) => setPayments(payments.map((x, j) => (j === i ? { ...x, ...fromOption(e.target.value) } : x)))}
               className={inputCls}
             >
-              {onlineMethod && depositSplit ? (
+              {depositSplit ? (
                 <>
-                  <option value={onlineMethod}>{onlineMethod === "wallet" ? "Wallet (Paymob)" : "Card (Paymob)"}</option>
+                  {onlineMethod && <option value={`${onlineMethod}@online`}>{onlineMethod === "wallet" ? "Wallet (online, Paymob)" : "Card (online, Paymob)"}</option>}
+                  <option value="card@in_person">Card (in person, card terminal)</option>
                   <option value="cash">Cash</option>
                   <option value="store_credit">Store credit</option>
                   <option value="other">Other</option>
@@ -209,7 +222,7 @@ export function RefundForm({
             </button>
           </div>
         ))}
-        <button onClick={() => setPayments([...payments, { method: onlineMethod ?? "cash", amount: 0 }])} className="text-xs font-medium text-primary">
+        <button onClick={() => setPayments([...payments, { ...firstPayment(), amount: 0 }])} className="text-xs font-medium text-primary">
           + Add payment
         </button>
       </div>

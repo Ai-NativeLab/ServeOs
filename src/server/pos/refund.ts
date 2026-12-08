@@ -55,6 +55,14 @@ export type RefundInput = {
   clientRefundId: string;
   shiftId?: string | null;
   grantToken?: string;
+  /**
+   * #232 review, deposit orders only: where this refund goes back — `online`
+   * through the gateway (the online deposit) or `in_person` (money taken by
+   * hand, including a card-terminal balance). Omitted, it follows how the
+   * order's card money was taken, and is refused when that is ambiguous.
+   * Ignored on every other order.
+   */
+  source?: "online" | "in_person";
 };
 
 /**

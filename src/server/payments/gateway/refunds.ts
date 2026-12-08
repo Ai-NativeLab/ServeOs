@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { withTenant } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
@@ -101,15 +101,39 @@ async function refundDepositOrder(
   }
   const payments = input.payments ?? [];
   const online = (m: string) => m === "card" || m === "wallet";
-  if (tender && payments.length > 0 && payments.every((p) => online(p.method))) {
+
+  // #232 review: route by how the money was actually TAKEN, never by the
+  // refund's method alone — a balance paid on a card terminal (at the till or
+  // recorded on the dashboard) is card money that never went through Paymob.
+  let route: "gateway" | "in_person";
+  if (input.source === "online") route = "gateway";
+  else if (input.source === "in_person") route = "in_person";
+  else if (!payments.some((p) => online(p.method))) route = "in_person";
+  else {
+    const { gatewayMinor, byHandCardMinor } = await withTenant(actor.tenantId, async (tx) => ({
+      ...(await refundableBySource(tx, input.orderId)),
+      byHandCardMinor: (await tx.select({ amount: orderPayments.amount }).from(orderPayments)
+        .where(and(eq(orderPayments.orderId, input.orderId), isNull(orderPayments.gatewayProvider), eq(orderPayments.method, "card"))))
+        .reduce((n, r) => n + Math.round(Number(r.amount) * 100), 0),
+    }));
+    const gatewayLeft = tender !== null && gatewayMinor > 0;
+    if (gatewayLeft && byHandCardMinor > 0) {
+      throw new GatewayRefundError("This order was paid by card both online (Paymob) and in person (card terminal). Choose where this card refund goes: back online through Paymob, or in person.", "method");
+    }
+    route = gatewayLeft ? "gateway" : "in_person";
+  }
+
+  if (route === "gateway") {
+    if (!tender) throw new GatewayRefundError("Nothing on this order was paid online, so nothing can be refunded online through Paymob. Refund it in person.", "method");
+    if (!payments.length) throw new PosRefundError("A refund needs at least one refund payment");
+    if (!payments.every((p) => online(p.method))) {
+      throw new GatewayRefundError("Refund the online deposit (by card) and the amount paid in person separately — one refund goes back one way.", "method");
+    }
     for (const p of payments) {
       if (!(typeof p.amount === "number" && Number.isFinite(p.amount) && p.amount > 0)) throw new PosRefundError("A refund payment must be a positive number");
     }
     const total = round2(payments.reduce((s, p) => s + p.amount, 0));
     return runGatewayReversal(actor, input, tender, "refund", total, { allowClosedOrder: true });
-  }
-  if (tender && payments.some((p) => online(p.method))) {
-    throw new GatewayRefundError("Refund the online deposit (by card) and the amount paid in person separately — one refund goes back one way.", "method");
   }
   return issueRefund(actor, input, undefined, { allowClosedOrder: true, byHandOnly: true });
 }
