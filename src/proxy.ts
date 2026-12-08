@@ -1,11 +1,14 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { classifyHost } from "./middleware-routing";
+import { classifyHost, customDomainPathAllowed, isCustomDomainCandidate, type HostClass } from "./middleware-routing";
 import { declaresLocaleInQuery, marketingLocaleAction, queryLocale } from "./marketing-locale";
 import { FALLBACK_LOCALE, STOREFRONT_LOCALE_COOKIE, isLocale, type Locale } from "./lib/i18n";
 import { getTenantDefaultLocale } from "./server/tenancy/default-locale";
+import { lookupCustomDomainHost, type CustomHostMatch } from "./server/domains/host-lookup";
 
 /** How long the proxy waits for a store's default locale before guessing. */
 export const LOCALE_LOOKUP_TIMEOUT_MS = 300;
+/** How long the proxy waits to learn which store a custom domain belongs to. */
+export const CUSTOM_DOMAIN_LOOKUP_TIMEOUT_MS = 300;
 
 const ONE_YEAR_SECONDS = 365 * 24 * 60 * 60;
 
@@ -50,6 +53,28 @@ async function storeDefaultLocale(slug: string): Promise<Locale | null> {
   }
 }
 
+/**
+ * Which store a custom host belongs to (spec D5): a match, null for "not a
+ * custom domain", or "unavailable" when the database did not answer in time.
+ * Unlike the locale, there is no safe guess here — serving marketing or the
+ * wrong store on a merchant's domain is worse than a brief 503.
+ */
+async function customHost(host: string): Promise<CustomHostMatch | null | "unavailable"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"unavailable">((resolve) => {
+    timer = setTimeout(() => resolve("unavailable"), CUSTOM_DOMAIN_LOOKUP_TIMEOUT_MS);
+  });
+  const found = lookupCustomDomainHost(host).catch((error: unknown) => {
+    console.error("custom domain lookup failed", { host, error });
+    return "unavailable" as const;
+  });
+  try {
+    return await Promise.race([found, timedOut]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function isHttps(req: NextRequest): boolean {
   return req.nextUrl.protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
 }
@@ -57,7 +82,31 @@ function isHttps(req: NextRequest): boolean {
 export async function proxy(req: NextRequest) {
   const root = process.env.ROOT_DOMAIN ?? "serveos.localhost";
   const host = req.headers.get("host") ?? root;
-  const cls = classifyHost(host, root);
+  let cls: HostClass = classifyHost(host, root);
+
+  // A host outside the platform's own may be a store's custom domain. Only the
+  // storefront ever serves there, and only on its allowlisted paths (spec D4);
+  // the store comes from the database, never from the request.
+  if (cls.surface === "marketing" && isCustomDomainCandidate(host, root)) {
+    const match = await customHost(host);
+    if (match === "unavailable") {
+      return new NextResponse("Service temporarily unavailable", {
+        status: 503,
+        headers: { "retry-after": "5", "cache-control": "no-store" },
+      });
+    }
+    if (match) {
+      if (match.isAlias) {
+        // Built from the stored primary host; the request supplies only the
+        // path, so `//elsewhere` stays a path on the primary — not an open redirect.
+        return NextResponse.redirect(`https://${match.primary}${req.nextUrl.pathname}${req.nextUrl.search}`, 308);
+      }
+      if (!customDomainPathAllowed(req.nextUrl.pathname)) {
+        return new NextResponse("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+      }
+      cls = { surface: "storefront", slug: match.slug };
+    }
+  }
 
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set("x-surface", cls.surface);

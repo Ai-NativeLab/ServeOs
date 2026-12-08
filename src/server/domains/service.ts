@@ -6,6 +6,7 @@ import { requireFeature } from "@/server/entitlements";
 import { tenants } from "@/server/tenancy/schema";
 import { DomainError } from "@/shared/errors";
 import { companionOf, normalizeHostname } from "./hostname";
+import { clearCustomDomainHostCache } from "./host-lookup";
 import type { DomainProvider, ProviderConfig, ProviderDomain } from "./provider";
 import { buildDnsRecords, nextStatus, routes } from "./records";
 import { customDomains, type CustomDomainRow, type DnsRecord, type DomainRole, type DomainStatus } from "./schema";
@@ -202,6 +203,7 @@ export async function addCustomDomain(tenantId: string, input: string, deps: Dom
     }, tx);
     return written;
   });
+  clearCustomDomainHostCache();
   return toView(rows)!;
 }
 
@@ -235,7 +237,7 @@ export async function refreshCustomDomain(
     }
   }
 
-  return withTenant(tenantId, async (tx) => {
+  const result = await withTenant(tenantId, async (tx) => {
     const transitions: StatusTransition[] = [];
     const written: CustomDomainRow[] = [];
     for (const { row, domain, config, error } of checks) {
@@ -273,6 +275,9 @@ export async function refreshCustomDomain(
     }
     return { view: toView(written)!, transitions };
   });
+  // This instance routes the change at once; others within the lookup's TTL.
+  if (result.transitions.length > 0) clearCustomDomainHostCache();
+  return result;
 }
 
 /**
@@ -296,4 +301,5 @@ export async function removeCustomDomain(tenantId: string, deps: DomainDeps): Pr
       actorType: deps.audit?.actorType,
     }, tx);
   });
+  clearCustomDomainHostCache();
 }

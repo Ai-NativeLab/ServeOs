@@ -79,8 +79,15 @@ login form or receive a staff session cookie.
   exactly (no database read).
 - Any other host is looked up against `tenants.custom_domain` /
   `tenants.custom_domain_alias` — a control table, populated **only** with
-  hosts whose ownership the provider has verified. An unverified, pending or
-  removed host is never in those columns, so it can never resolve.
+  hosts that have been live (ownership verified by the provider AND DNS
+  pointing at it). An unverified, pending, disabled or removed host is never
+  in those columns, so it can never resolve.
+- Why "has been live" and not just "ownership verified": Vercel asks for the
+  TXT challenge only when a domain is already in use on another Vercel
+  account ([add a domain][vd-add]), so `verified: true` alone does not prove
+  the store controls the domain's DNS. DNS pointing at the project does.
+  (A dangling DNS record pointing at Vercel remains the domain owner's risk;
+  see Out of scope.)
 - The lookup is cached per process (60 s, bounded) and races a 300 ms timer,
   like the locale lookup. A slow or failing database yields **503 with
   `Retry-After`** for that request — never marketing, never another store —
@@ -109,7 +116,7 @@ login form or receive a staff session cookie.
 | Status | Meaning | Routes? | Canonical? |
 |---|---|---|---|
 | `pending` | Added; ownership not verified (TXT challenge outstanding) or not yet checked. | no | no |
-| `verified` | Provider verified ownership; DNS not yet pointing at Vercel. | yes | no |
+| `verified` | Provider verified ownership; DNS not yet pointing at Vercel. | no | no |
 | `certificate_issued` | Verified and Vercel's config check reports `misconfigured: false`. | yes | **yes** |
 | `misconfigured` | Was `certificate_issued`; the check now fails. | yes | no |
 | `disabled` | The plan no longer includes `custom_domain`. | no | no |
@@ -207,6 +214,10 @@ and `src/server/domains/service.ts` is in `AUDITED_SERVICE_FILES`.
 - Redirect mode for the slug address (D2), and a host-level redirect for
   routes outside the allowlist.
 - Bringing an existing session or cart across hosts.
+- Expiring hostname claims that never go live (a store can hold a host it
+  cannot prove by keeping it `pending`); release is manual (remove) for now.
+- Protection against a dangling DNS record that points at Vercel with no
+  project attached (standard subdomain takeover; owner's DNS hygiene).
 - Uploading a merchant's own certificate (Enterprise-only on Vercel).
 - Buying domains, managing DNS on the merchant's behalf, nameserver delegation.
 - Reacting to a plan change instantly (the daily sweep applies it).
