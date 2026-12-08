@@ -1,6 +1,7 @@
 export { customDomains, DOMAIN_STATUSES, type DomainStatus, type DnsRecord, type CustomDomainRow } from "./schema";
 export {
   addCustomDomain, refreshCustomDomain, removeCustomDomain, getCustomDomain, REFRESH_THROTTLE_MS,
+  disableCustomDomain, alertMisconfiguredDomain,
   type CustomDomainView, type CustomDomainHostView, type DomainDeps, type StatusTransition,
 } from "./service";
 export { normalizeHostname, companionOf } from "./hostname";
@@ -13,3 +14,4 @@ export {
   DomainsNotConfiguredError, ProviderRejectedDomainError, DomainProviderError,
 } from "./errors";
 export { storePrimaryUrl, storePrimaryHost, type PrimaryUrlTenant } from "./primary-url";
+export { checkAllCustomDomains, type DomainSweepResult } from "./sweep";

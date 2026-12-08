@@ -119,6 +119,9 @@ export const AUDITED_SERVICE_FILES = [
   // Custom domains (#234). Every entry point emits; the claim helpers and the
   // routing projection are allowlisted below.
   "src/server/domains/service.ts",
+  // The scheduled re-check writes nothing itself (every write is an audited
+  // service call); listed so a write added there later is caught.
+  "src/server/domains/sweep.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };

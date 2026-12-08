@@ -3,6 +3,7 @@ import { withTenant, type Tx } from "@/db/with-tenant";
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { requireFeature } from "@/server/entitlements";
+import { notify } from "@/server/notifications/service";
 import { tenants } from "@/server/tenancy/schema";
 import { DomainError } from "@/shared/errors";
 import { companionOf, normalizeHostname } from "./hostname";
@@ -302,4 +303,72 @@ export async function removeCustomDomain(tenantId: string, deps: DomainDeps): Pr
     }, tx);
   });
   clearCustomDomainHostCache();
+}
+
+/**
+ * The plan no longer includes custom domains (spec D8): every host goes to
+ * `disabled`, routing is cleared, the owners are told. The rows — and so the
+ * hostname claim — and the provider registration are KEPT, so an upgrade and
+ * the next check restore the domain without new DNS work. Returns whether
+ * anything changed (an already-disabled domain is left alone).
+ */
+export async function disableCustomDomain(tenantId: string, now: Date = new Date()): Promise<boolean> {
+  const changed = await withTenant(tenantId, async (tx) => {
+    const rows = await tx.select().from(customDomains).where(eq(customDomains.tenantId, tenantId));
+    const view = toView(rows);
+    if (!view || rows.every((r) => r.status === "disabled")) return false;
+    const written = await tx.update(customDomains)
+      .set({ status: "disabled", misconfiguredSince: null, alertedAt: null, updatedAt: now })
+      .where(eq(customDomains.tenantId, tenantId)).returning();
+    await writeRoutingProjection(tx, tenantId, written);
+    await recordAuditEvent(auditCtx(tenantId), {
+      action: "domain.disabled", entityType: "custom_domain", entityId: view.hostname,
+      summary: `Custom domain ${view.hostname} switched off: the plan no longer includes custom domains`,
+      metadata: { previous: rows.map((r) => ({ hostname: r.hostname, status: r.status })) },
+      actorType: "system",
+    }, tx);
+    await notify({ tenantId }, {
+      type: "system_alert", severity: "warning",
+      title: "Custom domain switched off",
+      body: `Your plan no longer includes a custom domain, so ${view.hostname} has been switched off. Your store is still online at its original address. Upgrade your plan to turn the domain back on — your DNS records can stay as they are.`,
+      entityType: "custom_domain", entityId: view.hostname,
+      targets: [{ role: "owner" }], channels: ["in_app", "email"],
+      emailTemplate: "domain_disabled",
+      emailPayload: { Domain: view.hostname, Reason: "Your plan no longer includes a custom domain" },
+    }, tx);
+    return true;
+  });
+  if (changed) clearCustomDomainHostCache();
+  return changed;
+}
+
+/**
+ * Tells the owners — once per episode — that their live domain has become
+ * misconfigured (spec D11). The episode ends when a check finds the domain
+ * healthy again (`refreshCustomDomain` clears `alertedAt`), so a domain that
+ * breaks twice alerts twice, and one that stays broken alerts once.
+ */
+export async function alertMisconfiguredDomain(tenantId: string, now: Date = new Date()): Promise<boolean> {
+  return withTenant(tenantId, async (tx) => {
+    const [primary] = await tx.select().from(customDomains)
+      .where(and(eq(customDomains.tenantId, tenantId), eq(customDomains.role, "primary"))).limit(1);
+    if (!primary || primary.status !== "misconfigured" || primary.alertedAt) return false;
+    await tx.update(customDomains).set({ alertedAt: now, updatedAt: now }).where(eq(customDomains.id, primary.id));
+    await recordAuditEvent(auditCtx(tenantId), {
+      action: "domain.alert_sent", entityType: "custom_domain", entityId: primary.hostname,
+      summary: `Owners alerted: ${primary.hostname} is misconfigured`,
+      metadata: { misconfiguredSince: primary.misconfiguredSince?.toISOString() ?? null },
+      actorType: "system",
+    }, tx);
+    await notify({ tenantId }, {
+      type: "system_alert", severity: "warning",
+      title: "Your custom domain needs attention",
+      body: `${primary.hostname} no longer points to your store correctly — a DNS record was probably changed or removed. Your store still works at its original address. Open Settings → Domain to see the records to put back.`,
+      entityType: "custom_domain", entityId: primary.hostname,
+      targets: [{ role: "owner" }], channels: ["in_app", "email"],
+      emailTemplate: "domain_misconfigured",
+      emailPayload: { Domain: primary.hostname, "What to do": "Open Settings → Domain in your dashboard and restore the DNS records shown there." },
+    }, tx);
+    return true;
+  });
 }

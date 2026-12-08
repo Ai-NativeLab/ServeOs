@@ -5,6 +5,9 @@ import { drainWhatsappStatus } from "@/server/whatsapp/status-worker";
 import { CloudApiProvider } from "@/server/whatsapp/cloud-api-provider";
 import { purgeStalePaymentProofs } from "@/server/payments/offline/proof-cleanup";
 import { purgeCustomerSecurityData } from "@/server/customers/purge";
+import { activeDomainProvider } from "@/server/domains/active-provider";
+import { checkAllCustomDomains } from "@/server/domains/sweep";
+import { getEnv } from "@/env";
 
 /**
  * The outbox drain, fired by Vercel Cron (vercel.json). CRON_SECRET-gated:
@@ -48,5 +51,14 @@ export async function GET(req: NextRequest) {
     console.error("customer security data purge failed", error);
     customerSecurity = { error: "purge_failed" };
   }
-  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity });
+  // Same tick, same guard: re-verify custom domains, switch off those whose
+  // plan lost the feature, alert owners of newly misconfigured ones (#234).
+  let customDomains: Awaited<ReturnType<typeof checkAllCustomDomains>> | { error: string };
+  try {
+    customDomains = await checkAllCustomDomains(activeDomainProvider(), { root: getEnv().ROOT_DOMAIN });
+  } catch (error) {
+    console.error("custom domain check failed", error);
+    customDomains = { error: "domain_check_failed" };
+  }
+  return NextResponse.json({ email, whatsapp, paymentProofs, customerSecurity, customDomains });
 }

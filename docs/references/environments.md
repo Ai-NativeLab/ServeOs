@@ -67,6 +67,23 @@ SQL policy — and stays inert until both exist. See
 [realtime.md](realtime.md), including the concurrent-connection budget to
 check against the plan before enabling it in production.
 
+## Store custom domains (#234)
+
+Merchants' own domains are added to the **same** Vercel project as the
+storefront wildcard, through the REST API (design:
+`docs/moai/specs/2026-12-09-custom-domains-design.md`). The feature stays
+switched off on an environment until these are set in that project's env:
+
+| Variable | What |
+|---|---|
+| `VERCEL_DOMAINS_TOKEN` | Vercel API token that can manage the project's domains (secret) |
+| `VERCEL_DOMAINS_PROJECT_ID` | `prj_qdLE3YwFEsATt8gaKdgLeJBWzcs2` (prod) / `prj_T2r2hWgyqU02OmQDk2dRMtOqc9sZ` (QA) |
+| `VERCEL_DOMAINS_TEAM_ID` | only if the projects move under a team |
+| `DOMAIN_PROVIDER=fake` | local development only: an in-memory provider that verifies instantly |
+
+The daily `/api/notifications/worker` tick re-checks every domain. Hobby
+allows 50 custom domains per project.
+
 ## Cloudflare R2
 
 Bucket `serveos-backups` (EU jurisdiction — endpoint
