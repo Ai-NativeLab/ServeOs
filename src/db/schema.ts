@@ -26,3 +26,4 @@ export * from "../server/purchasing/schema";
 export * from "../server/purchasing/reorder-schema";
 export * from "../server/enquiries/schema";
 export * from "../server/public-api/schema";
+export * from "../server/webhooks/schema";

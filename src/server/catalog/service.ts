@@ -28,6 +28,7 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { enqueueWebhookEvent, productEventData } from "@/server/webhooks/outbox";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -174,6 +175,7 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
       metadata: auditMeta(audit, { basePrice: row.basePrice }), actorType: audit?.actorType,
     }, tx);
     await bumpCatalogVersion(tenantId, tx);
+    await enqueueWebhookEvent(tx, tenantId, "product.created", async () => productEventData(row));
     return row;
   });
 }
@@ -200,6 +202,7 @@ export async function updateProduct(tenantId: string, productId: string, input: 
       }, tx);
     }
     await bumpCatalogVersion(tenantId, tx);
+    await enqueueWebhookEvent(tx, tenantId, "product.updated", async () => productEventData(row));
     return row;
   });
 }

@@ -7,6 +7,7 @@ import { CUSTOMER_COOKIE } from "@/server/customers/require-customer";
 import { validateCustomerSession } from "@/server/customers/service";
 import { DomainError } from "@/shared/errors";
 import { isUuid } from "@/lib/uuid";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 
 /** P4: an explicit allowlist, not a spread — a numeric field only, never a
  *  string that could smuggle something into a jsonb column. */
@@ -86,6 +87,9 @@ export async function POST(req: NextRequest) {
 
   try {
     const result = await placeOrder(tenant.id, input);
+    // #262: deliver an order.created webhook (if this tenant has an endpoint)
+    // right after the response instead of waiting for the scheduled worker.
+    scheduleWebhookDrain(tenant.id);
     return NextResponse.json(result, { status: 201 });
   } catch (e) {
     if (e instanceof DomainError) {

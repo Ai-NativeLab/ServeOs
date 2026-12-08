@@ -32,6 +32,7 @@ import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
+import { enqueueWebhookEvent, orderEventData } from "@/server/webhooks/outbox";
 import type { AuditActorType } from "@/server/audit/canonical";
 
 export type PlaceOrderLine = {
@@ -720,6 +721,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     const placed: PlaceOrderResult = { orderId: order.id, orderNumber, statusToken, total: totals.total, itemIds: inserted.map((i) => i.id) };
+    // Outbox (#262): on this transaction, so a rolled-back order never emits.
+    // One indexed SELECT for a tenant with no webhook endpoint.
+    await enqueueWebhookEvent(tx, tenantId, "order.created", () => orderEventData(tx, order.id));
     // Last statement before the transaction returns: a throw here rolls back
     // the order, its items, the stock deduction, and order.placed together.
     await input.onPlaced?.(tx, placed);
@@ -986,6 +990,7 @@ export async function transitionStatus(
         actorType: audit?.actorType ?? "user" },
       tx,
     );
+    await enqueueWebhookEvent(tx, tenantId, "order.status_changed", () => orderEventData(tx, orderId, { previous_status: order.status }));
     return updated;
   });
   // Post-commit (see placeOrder): the queue screens the customer and the till
@@ -1019,6 +1024,7 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
         summary: `Order marked paid`, metadata: { total: updated.total }, actorType: "user" },
       tx,
     );
+    await enqueueWebhookEvent(tx, tenantId, "order.paid", () => orderEventData(tx, orderId));
     return updated;
   });
   // Post-commit (see placeOrder).
@@ -1090,6 +1096,7 @@ export async function confirmOrderPayment(
       },
       tx,
     );
+    await enqueueWebhookEvent(tx, tenantId, "order.paid", () => orderEventData(tx, orderId));
     return updated;
   });
   // Post-commit (see placeOrder). The payments queue is a shared work list —

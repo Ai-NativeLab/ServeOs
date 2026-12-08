@@ -104,6 +104,11 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/public-api/keys.ts",
   "src/server/public-api/rate-limit.ts",
   "src/server/public-api/idempotency.ts",
+  // Outbound webhooks (#262): owner endpoint management emits; the outbox and
+  // the delivery worker are dispositioned below.
+  "src/server/webhooks/endpoints.ts",
+  "src/server/webhooks/outbox.ts",
+  "src/server/webhooks/dispatch.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -442,6 +447,8 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   "idempotency.completeIdempotent": "stores the response for replay; the write it guards is audited by its own service",
   "idempotency.releaseIdempotent": "frees a replay record after a 5xx/429 so the client can retry; nothing was written",
   "idempotency.sweepIdempotencyKeys": "housekeeping delete of replay records older than 24 hours",
+  "outbox.enqueueWebhookEvent": "outbox rows written on the caller's transaction, beside the domain event that caller already records (order.placed, order.status_changed, order.marked_paid / payment.confirmed, catalog.product.*)",
+  "dispatch.recordResult": "delivery bookkeeping: the attempt log row IS the record of each send; the one state change with consequences (auto-disable) emits webhook.endpoint.auto_disabled in countFailure",
   // Forward references — land with later specs; the guardrail enforces they emit then.
   "forward:refund.*": "Spec 3 refunds must emit refund.* via recordAuditEvent",
   // NOTE: `forward:eta.*` was retired here — Spec 11's worker emits

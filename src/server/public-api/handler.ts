@@ -11,6 +11,7 @@ import { consumeRateLimit, configuredRateLimit, type RateLimitResult } from "./r
 import { beginIdempotent, completeIdempotent, releaseIdempotent } from "./idempotency";
 import { PublicApiError } from "./errors";
 import type { ApiScope } from "./scopes";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 
 /**
  * Everything a public API handler is allowed to know. There is deliberately no
@@ -34,12 +35,6 @@ export type PublicApiHandler<P> = (
   input: { req: Request; params: P; body: unknown; url: URL },
 ) => Promise<PublicApiResult>;
 
-/** Post-commit hook for writes (the webhook delivery kick). Registered by the
- *  webhooks module so this module does not import it. */
-let afterWriteHook: ((tenantId: string) => void) | null = null;
-export function onPublicApiWrite(fn: ((tenantId: string) => void) | null): void {
-  afterWriteHook = fn;
-}
 
 const IDEMPOTENCY_KEY_RE = /^[\x21-\x7e]{1,255}$/;
 
@@ -159,7 +154,8 @@ export function publicApiRoute<P = Record<string, string>>(
       const result = await handler(ctx, { req, params, body, url });
       const status = result.status ?? 200;
       if (idemRecord) await completeIdempotent(key.tenantId, idemRecord, status, result.body);
-      if (opts.write) afterWriteHook?.(key.tenantId);
+      // Deliver any webhook this write queued right after the response.
+      if (opts.write) scheduleWebhookDrain(key.tenantId);
       return json(status, result.body, base);
     } catch (e) {
       const err = mapError(e);
