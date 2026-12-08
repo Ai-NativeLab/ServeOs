@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { emitStorefrontEvent, drainQueuedEvents, purchaseEventId, itemsValue } from "./events";
+import { emitStorefrontEvent, drainQueuedEvents, purchaseEventId, itemsValue, catalogItemId } from "./events";
+
+describe("catalogItemId", () => {
+  it("is the variant id when a variant is chosen and the product id otherwise, as in the catalog feeds", () => {
+    expect(catalogItemId({ productId: "p", variantId: "v" })).toBe("v");
+    expect(catalogItemId({ productId: "p", variantId: null })).toBe("p");
+    expect(catalogItemId({ productId: "p" })).toBe("p");
+  });
+});
 
 function fakeWindow() {
   const dispatched: string[] = [];

@@ -21,6 +21,18 @@ describe("vendorCalls", () => {
     ]);
   });
 
+  it("sends variant ids as products, and a product with no variant chosen as a product group", () => {
+    // Feeds list a variant under its own id with item_group_id = the product
+    // id. Meta and TikTok match content_type "product" against item ids and
+    // "product_group" against item_group_id.
+    const variant = vendorCalls({ name: "add_to_cart", items: [{ id: "v1", name: "Shirt", price: 50, quantity: 1 }], value: 50, eventId: "e" }, ALL, "EGP");
+    expect(variant[0][3]).toMatchObject({ content_ids: ["v1"], content_type: "product" });
+    expect(variant[1][2]).toMatchObject({ contents: [expect.objectContaining({ content_id: "v1" })], content_type: "product" });
+    const group = vendorCalls({ name: "view_content", items: [{ id: "shirt", name: "Shirt", price: 50, quantity: 1, group: true }], value: 50, eventId: "e" }, ALL, "EGP");
+    expect(group[0][3]).toMatchObject({ content_ids: ["shirt"], content_type: "product_group" });
+    expect(group[1][2]).toMatchObject({ content_type: "product_group" });
+  });
+
   it("maps each shopping event to each vendor's standard name", () => {
     const names = (name: "view_content" | "add_to_cart" | "initiate_checkout") =>
       vendorCalls({ name, items, value: 200, eventId: "e" }, ALL, "EGP").map((c) => (c[0] === "ttq.track" ? c[1] : c[2]));

@@ -8,7 +8,26 @@
  * tracking root's effect has subscribed. The root drains the queue once the
  * shopper has accepted, and discards it on decline.
  */
-export type TrackedItem = { id: string; name: string; price: number; quantity: number };
+export type TrackedItem = {
+  /** The catalog item id — the one the product feeds list (`catalogItemId`). */
+  id: string;
+  name: string;
+  price: number;
+  quantity: number;
+  /** True when `id` is a product whose variant is not chosen yet: the feeds
+   *  list it only as `item_group_id`, so it is sent as a product group. */
+  group?: boolean;
+};
+
+/**
+ * The id a pixel, the server relay and the catalog feeds all use for one
+ * purchasable item (S8 F3): the variant id when a variant is chosen, the
+ * product id otherwise. A variant's feed item carries the product id as
+ * `item_group_id`.
+ */
+export function catalogItemId(line: { productId: string; variantId?: string | null }): string {
+  return line.variantId || line.productId;
+}
 
 export type StorefrontEvent =
   | { name: "page_view"; url?: string; title?: string }

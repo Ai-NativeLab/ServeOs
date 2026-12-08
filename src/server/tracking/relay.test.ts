@@ -9,6 +9,7 @@ import { auditEvents } from "@/server/audit/schema";
 import { notifications } from "@/server/notifications/schema";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { trackingEventOutbox } from "./schema";
+import { productVariants } from "@/server/catalog/schema";
 import { SECRET_KEY_ENV } from "./secret-box";
 import { updateTrackingSettings } from "./settings";
 import { enqueuePurchaseRelay, drainTrackingOutbox, RELAY_MAX_ATTEMPTS, relayBackoffMs } from "./relay";
@@ -88,6 +89,22 @@ describe("server-side purchase relay", () => {
 
     const relayed = await withTenant(tenant.id, (tx) => tx.select().from(auditEvents).where(eq(auditEvents.action, "tracking.purchase_relayed")));
     expect(relayed).toHaveLength(2);
+  });
+
+  it("relays a variant line under its variant id, the id the catalog feeds list", async () => {
+    const { tenant, branch, pizza } = await seedTrackingStore("relay-variant");
+    await configure(tenant.id);
+    const [large] = await withTenant(tenant.id, (tx) => tx.insert(productVariants)
+      .values({ tenantId: tenant.id, productId: pizza.id, nameEn: "Large", nameAr: "كبير", price: "150" }).returning());
+    const order = webOrder(branch.id, pizza.id);
+    const res = await placeOrder(tenant.id, {
+      ...order, lines: [{ ...order.lines[0], variantId: large.id }], attribution: { data: campaign, adConsent: true, relay },
+    });
+    const { meta, tiktok, providers } = fakes();
+    await drainTrackingOutbox(providers, { tenantId: tenant.id });
+    expect(meta.sent[0].payload.items.map((i) => i.id)).toEqual([large.id]);
+    expect(tiktok.sent[0].payload.items.map((i) => i.id)).toEqual([large.id]);
+    expect(res.orderId).toBeTruthy();
   });
 
   it("never shares the first-party visitor id with a vendor", async () => {
