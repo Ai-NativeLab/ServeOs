@@ -139,6 +139,7 @@ Permission strings are defined in `src/server/rbac/permissions.ts`; the role →
 | POST | `/api/whatsapp/webhook` | Meta HMAC signature | — | Inbound WhatsApp messages/statuses |
 | POST | `/api/payments/webhook/paymob` | Paymob HMAC (tenant's own secret) | — | Online payment callbacks; marks card/wallet orders paid (#49) |
 | GET | `/api/payments/worker` | `Bearer $CRON_SECRET` | — | Expires unpaid online orders past their payment window, releases stock |
+| GET | `/api/reconciliation/worker` | `Bearer $CRON_SECRET` | — | Runs yesterday's reconciliation (tenant time zone) for each live tenant with none yet; never closes a day (#50) |
 | POST | `/api/orders/[token]/pay` | status token | — | Shopper retries payment on an unpaid online order before it expires |
 
 

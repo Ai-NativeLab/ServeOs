@@ -8,3 +8,10 @@ export { exceptionFingerprint, type ExceptionDraft } from "./types";
 export { cashDrawerLayer, type CashDrawerTotals, type DrawerRow } from "./cash-drawer";
 export { settlementBatches, settlementLines, type SettlementBatchRow, type SettlementLineRow } from "./schema";
 export { importSettlement, settlementLayer, SETTLEMENT_LAG_DAYS, SettlementImportError, type SettlementAvailability, type SettlementTotals } from "./settlement";
+export {
+  runDailyClose, resolveException, closeRun, verifyRunDigest, getRun, listRunsForDay, currentRunForDay, listRecentRuns, tenantToday,
+  runScheduledDailyCloses,
+  ReconciliationForbiddenError, DayClosedError, RunNotFoundError, RunNotOpenError, RunProvisionalError, UnresolvedExceptionsError,
+  ResolutionNoteRequiredError, ExceptionNotFoundError, ExceptionAlreadyResolvedError,
+  type ReconActor, type RunDailyCloseOptions,
+} from "./daily-close";

@@ -1,0 +1,51 @@
+# Runs yesterday's transaction reconciliation for every live tenant that has
+# none yet (GET /api/reconciliation/worker), hourly, so each tenant's day is
+# picked up within the hour after its own midnight (#50). It never closes a
+# day — an owner or manager reviews and closes it on the dashboard.
+#
+# A GitHub schedule for the same reason as fiscal-worker.yml: the Vercel Hobby
+# plan rejects sub-daily crons.
+#
+# Configuration (repo settings; until both exist every run warns and exits 0):
+#   - variable RECONCILIATION_WORKER_URL: https://<prod host>/api/reconciliation/worker
+#   - secret   CRON_SECRET: the same value as the production Vercel env var.
+name: reconciliation-worker
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reconciliation-worker
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call the reconciliation worker
+        env:
+          RECONCILIATION_WORKER_URL: ${{ vars.RECONCILIATION_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${RECONCILIATION_WORKER_URL:-}" ]; then
+            echo "::warning::repo variable RECONCILIATION_WORKER_URL is not set; skipping the daily reconciliation"
+            exit 0
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::warning::repo secret CRON_SECRET is not set; skipping the daily reconciliation"
+            exit 0
+          fi
+          # The header is passed via a file descriptor so the secret never
+          # appears in the process list or the log. No --retry: the next hourly
+          # run is the retry, and a day that already has a run is skipped.
+          curl --silent --show-error --fail-with-body --max-time 280 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$RECONCILIATION_WORKER_URL"
+          echo

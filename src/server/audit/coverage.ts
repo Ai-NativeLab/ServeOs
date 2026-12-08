@@ -77,6 +77,7 @@ export const AUDITED_SERVICE_FILES = [
   // Transaction reconciliation (#50): reads operational rows, writes only its
   // own tables, and every write emits (settlement.imported, reconciliation.*).
   "src/server/reconciliation/settlement.ts",
+  "src/server/reconciliation/daily-close.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",
   "src/server/notifications/worker.ts",
