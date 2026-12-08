@@ -59,21 +59,25 @@ offline:  pending_verification ──(merchant confirms)──► partially_paid
 - **Balance due** = `total − Σ order_payments` (the deposit is a tender). Shown on the order page (shopper), the dashboard order page and list, and the POS orders queue.
 - **Gate.** Unpaid gateway deposit → only cancel/reject (existing #49 rule); `pending_verification` → existing release gate; `partially_paid` → the order may be confirmed, prepared, made ready and sent out; **`completed` is refused while a balance is due** (`BalanceDueError`): recording the balance completes the payment.
 - **Recording the balance.**
-  - Dashboard: *Record balance* on the order (`orders:manage`, as "mark paid"): method cash/card/other, amount is always the server's balance (never typed), writes one tender, sets `paid`, audit `payment.balance_recorded`. "Mark paid" is refused on a deposit order (it would set `paid` with no tender and break every sum).
-  - POS: the orders queue shows the balance and a *Collect balance (cash)* action that uses the existing `addTender` route; `addTender` refuses a deposit order whose deposit is not confirmed yet and never accepts more than the balance (existing cap).
+  - Dashboard: *Record balance* on the order (`orders:manage`, as "mark paid"): amount is always the server's balance (never typed), writes one tender, sets `paid`, audit `payment.balance_recorded`. "Mark paid" is refused on a deposit order (it would set `paid` with no tender and break every sum). **Review decision (R4 below):** this is money taken *outside the till*, so the choices are *collected by courier*, *bank transfer*, *card terminal* and *other* — never plain cash — each with a required reference; the tender stores the choice in `order_payments.collected_via` (method `card` for a terminal slip, `other` for the rest) and has no shift.
+  - POS: the orders queue shows the balance and a *Collect balance (cash)* action that uses the existing `addTender` route; `addTender` refuses a deposit order whose deposit is not confirmed yet and never accepts more than the balance (existing cap). Counter cash goes this way, so it lands in the open shift and its X/Z reports.
+  - **Serialization (review fix).** `addTender` locks the order row before reading it (as `recordBalancePayment` does), so the dashboard and the till recording the balance at the same moment cannot both pass the cap, and a tender is refused on any cancelled/rejected order under that lock.
+  - **Daily report.** Dashboard → Payments → *Collected outside the till* lists, per day in the store's timezone, every balance recorded on the dashboard (order, how, reference, who, amount, total).
 - **Courier hook.** There are no couriers on this base. `cashToCollect(order, tenders)` in the deposits module returns the balance (not the total) for the future courier package's cash-on-delivery amount.
 
 ## 5. Cancellation and refunds (item 5)
 
 - **Store cancels/rejects a gateway deposit order after the deposit** → the existing automatic refund (§A14.2) runs for `partially_paid` too, for the gateway-paid amount only (deposit − earlier gateway refunds). Declined/unknown → existing alert + refund form.
 - **Store cancels an offline-proof deposit order after confirmation** → no money can move automatically. The order is cancelled, owners get an in-app alert and `payment.deposit_refund_due` is audited. The merchant returns the money themselves and records it with the refund form (method cash/other with a reference), which is allowed on a cancelled deposit order and bounded by the existing ceiling.
-- **Shopper self-cancel** is refused once a deposit is confirmed (`partially_paid`): the store cancels, so the refund happens.
+- **Shopper self-cancel** is refused once a deposit is confirmed (`partially_paid`) — and, after review, once *any* payment is confirmed or recorded on the order: the store cancels, so the refund happens. `cancelOrderByToken` locks the order row and its guarded update also requires `payment_status` `unpaid` or `pending_verification`, so a merchant confirming the transfer at the same moment always wins or always loses cleanly.
+- **Every close path alerts.** Whatever closes a deposit order (store cancel/reject, shopper cancel, payment expiry) runs the same post-commit check: money taken by hand on it raises the owner alert and `payment.deposit_refund_due`. (After the shopper and expiry guards above it can only fire from the store's path; the check stays on the others as a backstop.)
 - **Refund split after full payment.** A deposit order can hold two kinds of money. For deposit orders only:
   - refund payments by **card/wallet** on an order whose deposit was paid through the gateway go back through the gateway, bounded by **gateway-paid − gateway-refunded** (checked under the order lock with the existing reservation);
   - refund payments by **cash/other/store credit** are recorded directly, bounded by **non-gateway-paid − non-gateway-refunded** (checked inside `issueRefund` under the order lock);
   - one refund mixing both is refused ("refund the online deposit and the balance separately"), so each recorded refund matches exactly one movement of money.
+  - **Routed by how each payment was taken (review fix), not by the refund's method.** A card refund goes to Paymob only when the card money came through Paymob: a balance paid on a card terminal (at the till or recorded on the dashboard) is refunded in person. The refund carries `source: online | in_person`; the dashboard form offers *Card (online, Paymob)* and *Card (in person, card terminal)*. Without a source, a card refund follows the only kind of card money the order holds, and is refused when it holds both.
   - Validation (reason, lines, quantities, partial lines = payments, VAT split) is the existing `pos/refund.ts` path, unchanged.
-- A card **void** is refused on a deposit order (it would reverse the whole deposit while the order goes ahead); the deposit goes back as a refund once the order is cancelled.
+- A card **void** is refused on a deposit order at every stage (going ahead, fully paid, cancelled) — it would reverse the whole deposit; the deposit goes back as a refund.
 - Before the balance is in, a deposit order is refundable only once cancelled or rejected — never while it is going ahead on its deposit.
 - Non-deposit orders: unchanged (a gateway order still refunds only through the gateway).
 
@@ -85,6 +89,7 @@ The existing fiscal design files **one document per sale** (receipt v1.2 carries
 - **Cancelled before full payment:** no receipt exists, so the deposit refund queues nothing (`refundFiscalFollowUp` → `none`, existing).
 - **Refund after full payment:** a return receipt against that e-receipt, exactly as today.
 - No per-payment documents. See §9 for what this rests on.
+- **Review note (R5).** Law 67/2016 may make a partial collection (the deposit, or a balance taken before delivery) a tax point of its own, which would need a document at receipt. A tax adviser must confirm before this ships to an ETA-filing store; until then the one-receipt-at-full-payment rule stands as designed.
 
 ## 7. Payment-method rules (item 6)
 
@@ -102,6 +107,8 @@ Table `payment_method_rules` (tenant-scoped, FORCE RLS), unique per `(tenant, me
 
 **On ETA documents:** the discount is part of `discount_amount`, which the existing builder pushes down onto the item lines (no new code). The fee is its own document line classified by a new `feeLines.paymentFee` entry in the store's ETA settings (like the delivery fee: no VAT on the line); an order with a fee and no classification fails visibly with `FeeLineConfigMissingError`, as a delivery fee does today. The VAT identity in `vatMode` adds the fee.
 
+**ETA-filing stores (review decision R5).** Until a tax adviser confirms that a payment-method fee may sit outside the VAT base (§9.4), a fee cannot be enabled for a tenant whose ETA activation is `active` (`PaymentFeeBlockedByFiscalError`, explained on the settings page); a fee saved before activation is not charged while ETA is active (checkout and `placeOrder` both drop it). Discounts stay allowed.
+
 **Changing method at checkout** recomputes the breakdown on the client from the rules the page was rendered with; the server recomputes and stores the authoritative figures.
 
 ## 8. Out of scope
@@ -117,3 +124,14 @@ Courier cash-on-delivery (no couriers; hook only) · risk-based deposits (no ord
 5. **ETA classification of the fee line** (item code, tax type) is the merchant's entry, as for delivery.
 6. **A refunded payment-method fee on a return receipt.** The existing return-receipt builder reports refund money that no refund line names as a service-charge line (`buildReturnReceipt`); a refund that includes a payment fee (or a delivery fee, today) is classified that way. Not changed here.
 7. **Paymob amount for a deposit.** The intention carries one item "Deposit for order #N" summing to the amount (documented rule §A2); that Paymob's hosted page shows the deposit wording is not checked.
+
+## 10. Review decisions (2026-12-08) — defaults for the owner to confirm
+
+| # | Decision | Default taken |
+|---|---|---|
+| R4 | Shiftless cash | The dashboard never records plain cash: *collected by courier*, *bank transfer*, *card terminal*, *other*, each with a required reference, stored in `order_payments.collected_via` (no shift). Counter cash goes through the till (shift, X/Z). A daily *Collected outside the till* report lists the dashboard recordings. |
+| R5 | Fiscal | One e-receipt at full payment, as designed; Law 67/2016 may make a partial collection a tax point — tax adviser to confirm. Until the adviser confirms a payment-method fee may be untaxed, no fee can be enabled while ETA is active (a discount can). |
+| — | Shopper cancel | Refused once any payment on the order is confirmed or recorded (not only a deposit). |
+| — | Refund routing | By how the money was taken (gateway vs in person); an ambiguous card refund asks for the source. |
+| — | Verification queue | Shows the amount due for that payment (the deposit on a deposit order) with the total for context. |
+
