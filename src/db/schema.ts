@@ -28,3 +28,4 @@ export * from "../server/purchasing/reorder-schema";
 export * from "../server/enquiries/schema";
 export * from "../server/payments/gateway/schema";
 export * from "../server/payments/deposits/schema";
+export * from "../server/reconciliation/schema";

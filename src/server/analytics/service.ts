@@ -343,39 +343,35 @@ export type ReconciliationSummaryRow = {
 };
 
 /**
- * Financial (reports:financial). cash_counts (Spec 2) and settlement_batches
- * (Spec 6) FEED reconciliation runs; this report only reads the runs (Spec 7).
- * Returns [] until reconciliation_runs migrates.
+ * Financial (reports:financial). The daily reconciliation (#50): one row per
+ * business day in the window, from that day's latest run that has not been
+ * superseded — the closed daily close, or a later correction of it, or the
+ * open run still under review. Money is stored in minor units and returned in
+ * currency units, like every other report here.
  */
 export async function getReconciliationSummary(tenantId: string, days: number): Promise<ReconciliationSummaryRow[]> {
   const timezone = await getTenantTimezone(tenantId);
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   return withTenant(tenantId, async (tx) => {
-    if (!(await tableExists(tx, "reconciliation_runs"))) return [];
     const { rows } = await tx.execute<{
-      day: string; expected_cash: string; counted_cash: string; variance: string;
-      matched: string; unmatched: string; fees: string;
+      day: string; expected_cash_minor: string; counted_cash_minor: string; variance_minor: string;
+      matched_lines: number; unmatched_lines: number; fees_minor: string;
     }>(sql`
-      SELECT (rr.run_for AT TIME ZONE ${timezone})::date AS day,
-             COALESCE(SUM(rr.expected_cash), 0) AS expected_cash,
-             COALESCE(SUM(rr.counted_cash), 0) AS counted_cash,
-             COALESCE(SUM(rr.counted_cash - rr.expected_cash), 0) AS variance,
-             COALESCE(SUM(rr.matched_settlement_lines), 0) AS matched,
-             COALESCE(SUM(rr.unmatched_settlement_lines), 0) AS unmatched,
-             COALESCE(SUM(rr.fees), 0) AS fees
+      SELECT DISTINCT ON (rr.business_date)
+             rr.business_date::text AS day, rr.expected_cash_minor, rr.counted_cash_minor, rr.variance_minor,
+             rr.matched_lines, rr.unmatched_lines, rr.fees_minor
       FROM reconciliation_runs rr
-      WHERE rr.run_for >= ${since}
-      GROUP BY day
-      ORDER BY day
+      WHERE rr.status <> 'superseded'
+        AND rr.business_date >= (now() AT TIME ZONE ${timezone})::date - ${days}::int
+      ORDER BY rr.business_date, rr.created_at DESC
     `);
     return rows.map((r) => ({
       day: r.day,
-      expectedCash: Number(r.expected_cash),
-      countedCash: Number(r.counted_cash),
-      variance: Number(r.variance),
-      matchedSettlementLines: Number(r.matched),
-      unmatchedSettlementLines: Number(r.unmatched),
-      fees: Number(r.fees),
+      expectedCash: Number(r.expected_cash_minor) / 100,
+      countedCash: Number(r.counted_cash_minor) / 100,
+      variance: Number(r.variance_minor) / 100,
+      matchedSettlementLines: Number(r.matched_lines),
+      unmatchedSettlementLines: Number(r.unmatched_lines),
+      fees: Number(r.fees_minor) / 100,
     }));
   });
 }

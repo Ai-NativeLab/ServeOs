@@ -565,7 +565,7 @@ An independent review of the first build found money-losing paths. What changed,
 
 - **Money** is converted once, on the way in, from the stored 2-dp `numeric` strings to **integer minor units** (`toMinor`, exact string arithmetic, signed); all comparisons are integer. Display converts back. A tie within **±1 minor unit** is not an exception (Part B rule above, kept).
 - **Business day** = `[local midnight, next local midnight)` in `tenants.timezone`, computed by Postgres (`(date::timestamp) AT TIME ZONE tz`), so DST days are 23 or 25 hours and never split.
-- **Cut-off.** A run counts only rows created **before the end of its day**, so re-running a past day gives the same numbers whatever happened since. A day that has not ended may be run (provisional) but cannot be closed.
+- **What belongs to a day.** Money totals (by channel and method, refunds, outside the till, fees) count only rows **created within the day**, so a day's takings never move. An order's tie is judged on its **current** state (all its tenders and refunds, its current payment status — payment status has no history), so re-running an open past day reflects what has happened since; a closed day never changes (§B6). A day that has not ended may be run (provisional) but cannot be closed.
 - **Exceptions** carry a `layer`, a `type`, a signed `amount_minor` (actual − expected), `expected_minor`/`actual_minor` where they apply, and links (`order_id`, `order_payment_id`, `refund_id`, `shift_id`, `settlement_line_id`, `detail`). Links are plain uuids, not foreign keys: reconciliation history must outlive a deleted demo order.
 
 ### B3. Layer (a) — decisions

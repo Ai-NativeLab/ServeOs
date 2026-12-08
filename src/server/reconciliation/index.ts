@@ -1,0 +1,7 @@
+// Transaction reconciliation (#50). Design: the 2026-12-09 addendum of
+// docs/ailab/specs/2026-07-24-payments-gateway-and-reconciliation-design.md
+export { reconciliationRuns, reconciliationExceptions, type ReconciliationRun, type ReconciliationException, type ReconLayer, type LayerStatus, type RunStatus, type RunKind } from "./schema";
+export { toMinor, formatMinor, ties, TIE_TOLERANCE_MINOR } from "./minor";
+export { businessDayWindow, localDate, previousDate, type BusinessDayWindow } from "./business-day";
+export { orderTenderLayer, type OrderTenderTotals } from "./order-tender";
+export { exceptionFingerprint, type ExceptionDraft } from "./types";

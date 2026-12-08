@@ -470,6 +470,13 @@
       "when": 1796692747240,
       "tag": "0066_abandoned_rhodey",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1796704413130,
+      "tag": "0067_oval_marvex",
+      "breakpoints": true
     }
   ]
 }

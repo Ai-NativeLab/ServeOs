@@ -170,7 +170,7 @@ describe("cross-channel sales aggregations", () => {
     expect(rv.refunds).toEqual({ amount: 0, count: 0, byReason: [] });
   });
 
-  it("getReconciliationSummary degrades to [] while reconciliation_runs is absent (Spec 7)", async () => {
+  it("getReconciliationSummary returns [] when no day has been reconciled yet (Spec 7)", async () => {
     const { tenantId } = await seedPosContext("owner");
     await expect(getReconciliationSummary(tenantId, 30)).resolves.toEqual([]);
   });
