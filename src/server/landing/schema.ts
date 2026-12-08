@@ -7,13 +7,20 @@ import { products } from "@/server/catalog/schema";
  * Single-product landing pages (#239): one product, its own address
  * (/lp/<slug>), a block document versioned like store pages (#238) — draft,
  * published, one-step revert — and a plain view counter. Never hard-deleted
- * (unpublished instead), so an order's `landing_page_id` never dangles.
+ * (unpublished instead, also when its product is deleted), so an order's
+ * `landing_page_id` never dangles.
  * FORCE RLS (hand-appended to the migration; guarded by service.test.ts).
  */
 export const landingPages = pgTable("landing_pages", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
-  productId: uuid("product_id").notNull().references(() => products.id, { onDelete: "cascade" }),
+  /**
+   * The product the page sells. Null once that product is deleted: the page
+   * is kept (unpublished, `landing.product_removed`) and listed as needing a
+   * product — `releaseLandingPagesOfProduct` does it on the deleting
+   * transaction, and SET NULL is only the backstop.
+   */
+  productId: uuid("product_id").references(() => products.id, { onDelete: "set null" }),
   slug: text("slug").notNull(),
   draft: jsonb("draft"),
   published: jsonb("published"),

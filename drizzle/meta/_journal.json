@@ -463,6 +463,13 @@
       "when": 1796681319189,
       "tag": "0065_unique_praxagora",
       "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "7",
+      "when": 1796694907003,
+      "tag": "0066_kind_speed",
+      "breakpoints": true
     }
   ]
 }

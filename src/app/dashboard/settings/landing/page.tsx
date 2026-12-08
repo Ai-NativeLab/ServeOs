@@ -36,14 +36,17 @@ export default async function LandingPagesSettingsPage() {
             {pages.map((p) => (
               <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 border-b py-3 last:border-b-0">
                 <div className="grid gap-0.5">
-                  <span className="font-medium">{p.titleEn || p.titleAr || p.productName}</span>
+                  <span className="font-medium">{p.titleEn || p.titleAr || p.productName || p.slug}</span>
                   <a className="text-xs text-muted-foreground underline" dir="ltr" href={buildTenantUrl(tenant.slug, `/lp/${p.slug}`)} target="_blank" rel="noreferrer">/lp/{p.slug}</a>
-                  <span className="text-xs text-muted-foreground">{p.productName}</span>
+                  <span className="text-xs text-muted-foreground">{p.productName || "Product deleted"}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-sm">
                   <span data-testid={`landing-views-${p.slug}`}>{p.views} {p.views === 1 ? "view" : "views"}</span>
                   <span data-testid={`landing-orders-${p.slug}`}>{p.orders} {p.orders === 1 ? "order" : "orders"}</span>
                   <Badge variant={p.status === "published" ? "default" : "secondary"}>{STATUS[p.status]}</Badge>
+                  {p.blocked === "needs_product" && (
+                    <Badge variant="destructive" data-testid={`landing-blocked-${p.slug}`}>Needs a product — its product was deleted</Badge>
+                  )}
                   {p.blocked === "prescription" && (
                     <Badge variant="destructive" data-testid={`landing-blocked-${p.slug}`}>Not shown: prescription-only product</Badge>
                   )}

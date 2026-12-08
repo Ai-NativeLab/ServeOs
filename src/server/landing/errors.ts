@@ -57,3 +57,16 @@ export class LandingPrescriptionProductError extends DomainError {
       : "Prescription-only medicines cannot have a landing page.";
   }
 }
+
+export class LandingNeedsProductError extends DomainError {
+  readonly code = "landing_needs_product";
+  constructor() {
+    super("This landing page's product was deleted");
+    this.name = "LandingNeedsProductError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "حُذف المنتج الذي تبيعه هذه الصفحة، فلا يمكن نشرها."
+      : "The product this page sold was deleted, so it cannot be published.";
+  }
+}

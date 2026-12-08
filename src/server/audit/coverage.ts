@@ -122,6 +122,8 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/pages/service.ts",
   // Landing pages (#239): every writer emits landing.* on its tx; the view counter is allowlisted.
   "src/server/landing/service.ts",
+  // A deleted product's landing pages: kept, unpublished, landing.product_removed on the catalog's tx.
+  "src/server/landing/product-removed.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };

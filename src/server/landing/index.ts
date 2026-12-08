@@ -8,4 +8,6 @@ export {
 } from "./service";
 export {
   LandingNotFoundError, InvalidLandingError, LandingSlugTakenError, LandingPagesUnavailableError, LandingPrescriptionProductError,
+  LandingNeedsProductError,
 } from "./errors";
+export { releaseLandingPagesOfProduct } from "./product-removed";
