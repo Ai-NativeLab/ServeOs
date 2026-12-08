@@ -5,6 +5,7 @@ import { authorize } from "@/server/rbac/authorize";
 import { ROLE_PERMISSIONS } from "@/server/rbac/permissions";
 import { getOrder } from "@/server/ordering/service";
 import { issueRefund, type RefundInput } from "@/server/pos/refund";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 
 export async function issueRefundAction(input: RefundInput) {
   const { tenantId, user, roleKeys } = await requireOrdersPermission();
@@ -14,5 +15,6 @@ export async function issueRefundAction(input: RefundInput) {
   // a caller could otherwise attribute a refund to another tenant's branch.
   const order = await getOrder(tenantId, input.orderId);
   await issueRefund({ tenantId, branchId: order.branchId, actorUserId: user.id, permissions }, input);
+  scheduleWebhookDrain(tenantId); // #262: the order.refunded webhook
   revalidatePath(`/dashboard/orders/${input.orderId}`);
 }

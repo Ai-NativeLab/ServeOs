@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { recordSale, type RecordSaleInput } from "@/server/pos/record-sale";
 import { listSales, endOfDay, type SalesFilters } from "@/server/pos/sales-history";
@@ -104,6 +105,9 @@ export async function POST(req: NextRequest) {
       // builder if it is malformed. See `RecordSaleInput.buyer`.
       buyer: body.buyer,
     });
+    // #262: deliver order.created / order.paid webhooks (if this tenant has an
+    // endpoint) right after the response. Changes nothing the till sees.
+    scheduleWebhookDrain(ctx.tenantId);
     return NextResponse.json(receipt);
   } catch (e) {
     // The register must fail loudly on a price change, never silently charge a

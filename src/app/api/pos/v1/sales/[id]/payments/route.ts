@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { addTender, type TenderInput } from "@/server/pos/record-sale";
 import { posAuthResponse, NoOpenShiftError, PosCashierError, PosForbiddenError, PosSaleError } from "@/server/pos/errors";
@@ -28,6 +29,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 
   try {
     const receipt = await addTender(ctx, id, body as TenderInput);
+    scheduleWebhookDrain(ctx.tenantId); // #262: an order.paid this tender queued
     return NextResponse.json(receipt);
   } catch (e) {
     if (e instanceof NoOpenShiftError) {

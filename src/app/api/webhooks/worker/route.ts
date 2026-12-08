@@ -19,8 +19,15 @@ export async function GET(req: NextRequest) {
   if (!secret || req.headers.get("authorization") !== `Bearer ${secret}`) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+  // The drain is round-robin across tenants with a per-tenant budget and an
+  // overall deadline well inside maxDuration, so the housekeeping below
+  // always gets its turn; each step is isolated so one failure skips only itself.
   const webhooks = await drainWebhookDeliveries(httpsTransport);
-  await sweepRateLimitWindows();
-  await sweepIdempotencyKeys();
+  for (const [name, step] of [
+    ["rate-limit sweep", () => sweepRateLimitWindows()],
+    ["idempotency sweep", () => sweepIdempotencyKeys()],
+  ] as const) {
+    try { await step(); } catch (e) { console.error(`[webhooks-worker] ${name} failed: ${e instanceof Error ? e.name : "error"}`); }
+  }
   return NextResponse.json({ webhooks });
 }

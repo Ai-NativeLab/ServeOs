@@ -7,13 +7,19 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { notify } from "@/server/notifications/service";
 import { webhookDeliveries, webhookDeliveryAttempts, webhookEndpoints, webhookEvents } from "./schema";
 import { decryptSecret, signWebhook } from "./crypto";
-import type { WebhookTransport, WebhookResponse } from "./transport";
+import { DELIVERY_TIMEOUT_MS, type WebhookTransport, type WebhookResponse } from "./transport";
 
 export const MAX_ATTEMPTS = 8;
 export const DISABLE_AFTER_CONSECUTIVE_FAILURES = 15;
 const STALL_RECLAIM_SECONDS = 5 * 60;
 const BACKOFF_BASE_MS = 30_000;
 const BACKOFF_CAP_MS = 60 * 60_000;
+/** A delivery slower than this counts as slow (the receiver should answer well inside the 10 s timeout). */
+export const SLOW_DELIVERY_MS = 5_000;
+/** Throttled when more than half of the endpoint's last SLOW_WINDOW attempts were slow. */
+export const SLOW_WINDOW = 20;
+/** A throttled endpoint gets at most one delivery per interval (in practice one per drain run). */
+export const THROTTLE_INTERVAL_MS = 60_000;
 
 /** Delay after attempt number `attempts` (1-7): 1, 2, 4, 8, 16, 32, 60 minutes. */
 export function backoffMs(attempts: number): number {
@@ -78,28 +84,81 @@ async function recordResult(tenantId: string, d: Claimed, r: WebhookResponse): P
   const ok = r.statusCode !== null && r.statusCode >= 200 && r.statusCode < 300;
   const attempts = d.attempts + 1;
   await withTenant(tenantId, async (tx) => {
+    const now = new Date();
+    const dead = !ok && (d.isTest || attempts >= MAX_ATTEMPTS);
+    // Settle the delivery FIRST: if its endpoint was deleted while the request
+    // was in flight, the cascade took the delivery too and there is nothing
+    // to log against (an attempt row would fail its foreign key).
+    const [settled] = await tx.update(webhookDeliveries).set(ok
+      ? { status: "succeeded", attempts, lastStatusCode: r.statusCode, lastError: null, lastAttemptAt: now, succeededAt: now }
+      : {
+          status: dead ? "dead" : "failed",
+          attempts,
+          lastStatusCode: r.statusCode,
+          lastError: r.error ?? (r.statusCode !== null ? `http_${r.statusCode}` : "failed"),
+          lastAttemptAt: now,
+          nextAttemptAt: new Date(now.getTime() + backoffMs(attempts)),
+        })
+      .where(eq(webhookDeliveries.id, d.id))
+      .returning({ id: webhookDeliveries.id });
+    if (!settled) return;
     await tx.insert(webhookDeliveryAttempts).values({
       tenantId, deliveryId: d.id, attemptNumber: attempts, statusCode: r.statusCode, error: r.error, durationMs: r.durationMs,
     });
-    const now = new Date();
-    if (ok) {
-      await tx.update(webhookDeliveries).set({
-        status: "succeeded", attempts, lastStatusCode: r.statusCode, lastError: null, lastAttemptAt: now, succeededAt: now,
-      }).where(eq(webhookDeliveries.id, d.id));
-      if (!d.isTest) await tx.update(webhookEndpoints).set({ consecutiveFailures: 0 }).where(eq(webhookEndpoints.id, d.endpointId));
-      return;
-    }
-    const dead = d.isTest || attempts >= MAX_ATTEMPTS;
-    await tx.update(webhookDeliveries).set({
-      status: dead ? "dead" : "failed",
-      attempts,
-      lastStatusCode: r.statusCode,
-      lastError: r.error ?? (r.statusCode !== null ? `http_${r.statusCode}` : "failed"),
-      lastAttemptAt: now,
-      nextAttemptAt: new Date(now.getTime() + backoffMs(attempts)),
-    }).where(eq(webhookDeliveries.id, d.id));
-    if (!d.isTest) await countFailure(tx, tenantId, d.endpointId);
+    if (d.isTest) return;
+    if (ok) await tx.update(webhookEndpoints).set({ consecutiveFailures: 0 }).where(eq(webhookEndpoints.id, d.endpointId));
+    else await countFailure(tx, tenantId, d.endpointId);
+    await assessSpeed(tx, tenantId, d.endpointId);
   });
+}
+
+/**
+ * Slow-but-successful receivers are never disabled by the failure counter, yet
+ * each one can hold a drain turn for up to 10 s. When most of an endpoint's
+ * last 20 deliveries took over 5 s it is throttled to one delivery per
+ * interval (queued deliveries wait, nothing is dropped) and the owners are
+ * warned once per slow spell; the throttle lifts by itself when the window
+ * recovers.
+ */
+async function assessSpeed(tx: Tx, tenantId: string, endpointId: string): Promise<void> {
+  const { rows } = await tx.execute<{ slow: number }>(sql`
+    SELECT count(*) FILTER (WHERE w.duration_ms > ${SLOW_DELIVERY_MS})::int AS slow FROM (
+      SELECT a.duration_ms FROM webhook_delivery_attempts a
+      JOIN webhook_deliveries d ON d.id = a.delivery_id
+      WHERE d.endpoint_id = ${endpointId} AND NOT d.is_test
+      ORDER BY a.created_at DESC, a.attempt_number DESC
+      LIMIT ${SLOW_WINDOW}
+    ) w
+  `);
+  const isSlow = (rows[0]?.slow ?? 0) * 2 > SLOW_WINDOW;
+  const [ep] = await tx.select().from(webhookEndpoints).where(eq(webhookEndpoints.id, endpointId)).limit(1);
+  if (!ep) return;
+  if (!isSlow) {
+    if (ep.slowSince || ep.throttledUntil) {
+      await tx.update(webhookEndpoints).set({ slowSince: null, throttledUntil: null }).where(eq(webhookEndpoints.id, endpointId));
+    }
+    return;
+  }
+  const now = new Date();
+  await tx.update(webhookEndpoints)
+    .set({ slowSince: ep.slowSince ?? now, throttledUntil: new Date(now.getTime() + THROTTLE_INTERVAL_MS) })
+    .where(eq(webhookEndpoints.id, endpointId));
+  if (ep.slowSince) return; // already warned for this spell
+  const host = safeHost(ep.url);
+  await recordAuditEvent(
+    { tenantId, actorUserId: null, fingerprint: emptyFingerprint() },
+    { action: "webhook.endpoint.throttled", entityType: "webhook_endpoint", entityId: ep.id,
+      summary: `Webhook endpoint ${host} throttled: most recent deliveries took over ${SLOW_DELIVERY_MS / 1000} s`,
+      metadata: { host, slowOfLast: SLOW_WINDOW, thresholdMs: SLOW_DELIVERY_MS }, actorType: "system" },
+    tx,
+  );
+  await notify({ tenantId }, {
+    type: "system_alert", severity: "warning",
+    title: "A webhook endpoint is responding slowly",
+    body: `Most recent deliveries to ${host} took more than ${SLOW_DELIVERY_MS / 1000} seconds, so ServeOS now sends to it at most once a minute and its events are queuing. Make the receiver answer quickly (acknowledge first, process later); full speed resumes automatically once it does.`,
+    entityType: "webhook_endpoint", entityId: ep.id,
+    targets: [{ role: "owner" }], channels: ["in_app"],
+  }, tx);
 }
 
 async function countFailure(tx: Tx, tenantId: string, endpointId: string): Promise<void> {
@@ -133,46 +192,99 @@ export function safeHost(url: string): string {
   try { return new URL(url).host; } catch { return "(invalid url)"; }
 }
 
+export type DrainOptions = {
+  /** Only this tenant (the post-response kick). */
+  tenantId?: string;
+  /** Most deliveries one tenant may send in one run. */
+  limitPerTenant?: number;
+  /** Wall time one tenant may spend in one run; once used, it waits for the next run. */
+  perTenantBudgetMs?: number;
+  /** Wall time for the whole run. No send starts unless a full timeout still fits before it. */
+  deadlineMs?: number;
+  /** Injected for tests; defaults to Date.now. */
+  clock?: () => number;
+};
+
+export const DEFAULT_DRAIN = { limitPerTenant: 25, perTenantBudgetMs: 30_000, deadlineMs: 240_000 } as const;
+
+async function claimOne(tenantId: string): Promise<Claimed | null> {
+  return withTenant(tenantId, async (tx) => {
+    const { rows } = await tx.execute<Claimed>(sql`
+      UPDATE webhook_deliveries SET status = 'sending',
+             next_attempt_at = now() + make_interval(secs => ${STALL_RECLAIM_SECONDS})
+      WHERE id IN (
+        SELECT d.id FROM webhook_deliveries d
+        JOIN webhook_endpoints e ON e.id = d.endpoint_id
+        WHERE d.status IN ('pending', 'failed', 'sending')
+          AND d.next_attempt_at <= now()
+          AND d.attempts < ${MAX_ATTEMPTS}
+          AND e.status = 'active'
+          AND (e.throttled_until IS NULL OR e.throttled_until <= now())
+        ORDER BY d.next_attempt_at
+        FOR UPDATE OF d SKIP LOCKED
+        LIMIT 1
+      )
+      RETURNING id, endpoint_id AS "endpointId", event_id AS "eventId", attempts, is_test AS "isTest"
+    `);
+    return rows[0] ?? null;
+  });
+}
+
 /**
- * The drain: per tenant (the tables are FORCE RLS), claim due deliveries of
- * ACTIVE endpoints with SKIP LOCKED — a row stuck in `sending` past the stall
- * window is reclaimed — then attempt each. Safe to run concurrently.
+ * The drain. Tenants take turns (round-robin, one delivery per turn, in a
+ * shuffled order) so no tenant's queue or slow receiver can hold the others
+ * back: each tenant has a time budget per run, the run has a deadline that is
+ * checked before every send, and a tenant whose turn throws is dropped from
+ * this run without touching anyone else's. Claims are one row at a time with
+ * SKIP LOCKED (a row stuck in `sending` past the stall window is reclaimed),
+ * so stopping early never strands claimed rows. Safe to run concurrently.
  */
 export async function drainWebhookDeliveries(
   transport: WebhookTransport,
-  opts: { tenantId?: string; limitPerTenant?: number } = {},
+  opts: DrainOptions = {},
 ): Promise<{ succeeded: number; failed: number }> {
-  const limit = opts.limitPerTenant ?? 25;
+  const clock = opts.clock ?? Date.now;
+  const limit = opts.limitPerTenant ?? DEFAULT_DRAIN.limitPerTenant;
+  const budget = opts.perTenantBudgetMs ?? DEFAULT_DRAIN.perTenantBudgetMs;
+  const startedAt = clock();
+  const deadline = startedAt + (opts.deadlineMs ?? DEFAULT_DRAIN.deadlineMs);
   const tenantIds = opts.tenantId
     ? [opts.tenantId]
-    : (await db.select({ id: tenants.id }).from(tenants)).map((t) => t.id);
+    : shuffle((await db.select({ id: tenants.id }).from(tenants)).map((t) => t.id));
+
+  type Turn = { tenantId: string; spentMs: number; sent: number };
+  let queue: Turn[] = tenantIds.map((tenantId) => ({ tenantId, spentMs: 0, sent: 0 }));
   let succeeded = 0;
   let failed = 0;
-  for (const tenantId of tenantIds) {
-    const claimed = await withTenant(tenantId, async (tx) => {
-      const { rows } = await tx.execute<Claimed>(sql`
-        UPDATE webhook_deliveries SET status = 'sending',
-               next_attempt_at = now() + make_interval(secs => ${STALL_RECLAIM_SECONDS})
-        WHERE id IN (
-          SELECT d.id FROM webhook_deliveries d
-          JOIN webhook_endpoints e ON e.id = d.endpoint_id
-          WHERE d.status IN ('pending', 'failed', 'sending')
-            AND d.next_attempt_at <= now()
-            AND d.attempts < ${MAX_ATTEMPTS}
-            AND e.status = 'active'
-          ORDER BY d.next_attempt_at
-          FOR UPDATE OF d SKIP LOCKED
-          LIMIT ${limit}
-        )
-        RETURNING id, endpoint_id AS "endpointId", event_id AS "eventId", attempts, is_test AS "isTest"
-      `);
-      return rows;
-    });
-    for (const d of claimed) {
-      const r = await attemptDelivery(tenantId, d, transport);
-      if (r.statusCode !== null && r.statusCode >= 200 && r.statusCode < 300) succeeded++;
-      else failed++;
+  while (queue.length > 0) {
+    const next: Turn[] = [];
+    for (const turn of queue) {
+      if (clock() + DELIVERY_TIMEOUT_MS > deadline) return { succeeded, failed };
+      const t0 = clock();
+      try {
+        const d = await claimOne(turn.tenantId);
+        if (!d) continue; // nothing due: this tenant is done for the run
+        const r = await attemptDelivery(turn.tenantId, d, transport);
+        if (r.statusCode !== null && r.statusCode >= 200 && r.statusCode < 300) succeeded++;
+        else failed++;
+      } catch (e) {
+        // Name only: a driver error can carry query parameters (payload values).
+        console.error(`[webhooks] drain failed for tenant ${turn.tenantId}: ${e instanceof Error ? e.name : "error"}`);
+        continue; // dropped for this run; the stall window reclaims its claimed row
+      }
+      turn.spentMs += clock() - t0;
+      turn.sent++;
+      if (turn.sent < limit && turn.spentMs < budget) next.push(turn);
     }
+    queue = next;
   }
   return { succeeded, failed };
+}
+
+function shuffle<T>(xs: T[]): T[] {
+  for (let i = xs.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [xs[i], xs[j]] = [xs[j], xs[i]];
+  }
+  return xs;
 }

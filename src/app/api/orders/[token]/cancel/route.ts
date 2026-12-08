@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 import { getTenantBySlug } from "@/server/tenancy";
 import { cancelOrderByToken } from "@/server/ordering/service";
 import { webFingerprint } from "@/server/audit/fingerprint";
@@ -14,6 +15,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ tok
 
   try {
     const order = await cancelOrderByToken(tenant.id, token, { fingerprint: webFingerprint(req) });
+    scheduleWebhookDrain(tenant.id); // #262: the order.status_changed it queued
     return NextResponse.json({ status: order.status });
   } catch (e) {
     if (e instanceof DomainError) {

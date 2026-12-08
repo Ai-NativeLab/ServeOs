@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 import { requirePosCashier, assertPermission } from "@/server/pos/require-cashier";
 import { issueRefund, type RefundInput } from "@/server/pos/refund";
 import { posAuthResponse, PosCashierError, PosForbiddenError, PosRefundError } from "@/server/pos/errors";
@@ -60,6 +61,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       },
       { ...(input as Omit<RefundInput, "orderId">), orderId: id },
     );
+    scheduleWebhookDrain(ctx.tenantId); // #262: an order.refunded this refund queued
     return NextResponse.json(result);
   } catch (e) {
     if (e instanceof PosForbiddenError) return NextResponse.json({ error: e.message }, { status: 403 });
