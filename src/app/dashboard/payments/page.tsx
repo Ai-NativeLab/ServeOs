@@ -12,6 +12,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { resolveProofViews } from "./proof-view";
 
+import { amountToVerify } from "./amount-to-verify";
 export default async function PaymentsQueuePage() {
   const ctx = await requirePaymentsPermission();
   const orders = await listAwaitingPaymentOrders(ctx.tenantId);
@@ -40,6 +41,7 @@ export default async function PaymentsQueuePage() {
               <Card key={o.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-3 text-sm">
                 {proof.kind === "image" && (
+            const amount = amountToVerify(o);
                   <a
                     href={proof.url}
                     target="_blank"
@@ -60,7 +62,12 @@ export default async function PaymentsQueuePage() {
                 <div>
                   <div className="font-medium text-ink">#{o.orderNumber} · {o.customerName}</div>
                   <div className="text-muted-foreground">
-                    {o.paymentMethod} · ref {o.paymentReference ?? "—"} · {Number(o.total).toFixed(2)} · <span className="capitalize">{o.status}</span>
+                    {o.paymentMethod} · ref {o.paymentReference ?? "—"} · <span className="capitalize">{o.status}</span>
+                  </div>
+                  {/* #232 review: the amount this transfer must show — the deposit on a deposit order, never the whole total. */}
+                  <div className="text-ink" data-testid="amount-to-verify">
+                    {amount.label}: <span className="font-mono font-semibold">{amount.due}</span>
+                    {amount.context && <span className="text-muted-foreground"> ({amount.context})</span>}
                   </div>
                   {(proof.kind === "image" || proof.kind === "link") && (
                     <a href={proof.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">

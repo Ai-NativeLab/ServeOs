@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { balanceDue } from "@/lib/deposit";
 import { depositRefundSplit } from "@/server/payments/deposits";
 import { RefundForm } from "./RefundForm";
+import { amountToVerify } from "../../payments/amount-to-verify";
 import { orderRefundsViaGateway, listUnsettledGatewayRefunds } from "@/server/payments/gateway/refunds";
 import { resolveGatewayRefundAction } from "./refund-actions";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
@@ -53,6 +54,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // release targets and say why; cancel/reject stay available so a blocked
   // order is never stuck.
   const releaseBlocked = order.paymentStatus === "pending_verification";
+  const toVerify = amountToVerify(order);
   const RELEASE_TARGETS: OrderStatus[] = ["ready", "out_for_delivery", "completed"];
   const actions = releaseBlocked
     ? nextStatuses(order.status, order.fulfillmentType).filter((to) => !RELEASE_TARGETS.includes(to))
@@ -190,7 +192,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         ))}
         {releaseBlocked && (
           <span className="self-center rounded-md border border-status-danger-fg/30 bg-status-danger-fg/10 px-3 py-1.5 text-xs font-medium text-status-danger-fg">
-            Resolve the payment in the <Link href="/dashboard/payments" className="underline">payments queue</Link> before handing over.
+            Resolve the payment in the <Link href="/dashboard/payments" className="underline">payments queue</Link> before handing over
+            {" "}({toVerify.label.toLowerCase()}: {toVerify.due}{toVerify.context ? `, ${toVerify.context}` : ""}).
           </span>
         )}
         {balanceOpen && (
