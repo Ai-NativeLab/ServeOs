@@ -4,5 +4,5 @@ export { getDepositPolicy, saveDepositPolicy, normalizeDepositPolicy, depositReq
 export { getOrderBalance, recordBalancePayment, cashToCollect, fileReceiptAfterFullPayment, listCollectedOutsideTill, orderBalances, type RecordBalanceInput, type OutsideTillRow } from "./balance";
 export { DepositPaymentMethodError, BalanceDueError, BalanceNotRecordableError, DepositNotCancellableError } from "./errors";
 export { refundableBySource, flagDepositRefundDue, depositRefundSplit } from "./refund-sources";
-export { listPaymentMethodRules, getPaymentMethodRule, savePaymentMethodRule, removePaymentMethodRule, normalizeMethodRule, PaymentMethodRuleInvalidError, type StoredMethodRule } from "./method-rules";
+export { listPaymentMethodRules, checkoutPaymentMethodRules, getPaymentMethodRule, savePaymentMethodRule, removePaymentMethodRule, normalizeMethodRule, PaymentMethodRuleInvalidError, PaymentFeeBlockedByFiscalError, type StoredMethodRule } from "./method-rules";
 export { depositPolicies, paymentMethodRules, type DepositPolicy } from "./schema";

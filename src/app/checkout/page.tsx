@@ -16,7 +16,7 @@ import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { getCheckoutGatewayMethods } from "@/server/payments/gateway/config";
 import { PREVIEW_COOKIE, verifyPreviewToken } from "@/server/payments/gateway/preview";
-import { getDepositPolicy, listPaymentMethodRules } from "@/server/payments/deposits";
+import { getDepositPolicy, checkoutPaymentMethodRules } from "@/server/payments/deposits";
 
 export default async function CheckoutPage({
   searchParams,
@@ -70,7 +70,8 @@ export default async function CheckoutPage({
     getCheckoutGatewayMethods(tenant.id, { preview: gatewayPreview }),
     // #232: shown so the shopper sees the deposit before paying; placeOrder recomputes it.
     getDepositPolicy(tenant.id),
-    listPaymentMethodRules(tenant.id),
+    // #232 review: a fee is not charged while the store files ETA e-receipts.
+    checkoutPaymentMethodRules(tenant.id),
   ]);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =

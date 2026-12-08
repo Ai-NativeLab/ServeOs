@@ -3,8 +3,8 @@ import { db } from "@/db/client";
 import { withTenant } from "@/db/with-tenant";
 import { setGatewayTransportForTests } from "@/server/payments/gateway/registry";
 import { recordSale } from "@/server/pos/record-sale";
-import { seedPosContext, openShiftForCtx } from "@/server/pos/test-helpers";
-import { savePaymentMethodRule, removePaymentMethodRule, listPaymentMethodRules, getPaymentMethodRule, PaymentMethodRuleInvalidError } from "./method-rules";
+import { seedPosContext, openShiftForCtx, activateFiscal } from "@/server/pos/test-helpers";
+import { savePaymentMethodRule, removePaymentMethodRule, listPaymentMethodRules, getPaymentMethodRule, checkoutPaymentMethodRules, PaymentMethodRuleInvalidError, PaymentFeeBlockedByFiscalError } from "./method-rules";
 import { paymentMethodRules } from "./schema";
 import { seedDepositStore, webOrder, orderState } from "./test-support";
 
@@ -96,5 +96,30 @@ describe("placing an order with a payment-method rule (#232)", () => {
     expect(order.paymentMethodFee).toBe("0.00");
     expect(Number(order.total)).toBe(pos.total);
   });
-});
 
+  // #232 review, decision 5: until a tax adviser confirms a payment-method fee
+  // may sit outside the VAT base, a store filing e-receipts cannot charge one.
+  it("refuses to enable a fee while ETA is active, with a clear reason — a discount is still allowed", async () => {
+    const s = await seedDepositStore({ policy: false });
+    const actor = { tenantId: s.tenantId, userId: s.ownerId };
+    await activateFiscal(s.tenantId, "active");
+    const err = await savePaymentMethodRule(actor, { method: "cash", kind: "fee", valueType: "fixed", value: "10" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PaymentFeeBlockedByFiscalError);
+    expect((err as PaymentFeeBlockedByFiscalError).messageFor("en")).toMatch(/e-receipt|ETA/i);
+    expect(await listPaymentMethodRules(s.tenantId)).toEqual([]);
+    const { audits } = await orderState(s.tenantId, "00000000-0000-4000-8000-000000000000");
+    expect(audits.some((a) => a.action === "payment.method_rule_updated")).toBe(false);
+
+    await savePaymentMethodRule(actor, { method: "card", kind: "discount", valueType: "percent", value: "5" });
+    expect(await listPaymentMethodRules(s.tenantId)).toEqual([{ method: "card", kind: "discount", valueType: "percent", value: 5 }]);
+  });
+
+  it("a fee saved before ETA was activated is not charged while ETA is active — at checkout or at placement", async () => {
+    const s = await seedDepositStore({ policy: false });
+    await savePaymentMethodRule({ tenantId: s.tenantId, userId: s.ownerId }, { method: "cash", kind: "fee", valueType: "fixed", value: "10" });
+    await activateFiscal(s.tenantId, "active");
+    expect(await checkoutPaymentMethodRules(s.tenantId)).toEqual([]);
+    const placed = await webOrder(s, { paymentMethod: "cash" });
+    expect((await orderState(s.tenantId, placed.orderId)).order).toMatchObject({ total: "136.80", paymentMethodFee: "0.00" });
+  });
+});

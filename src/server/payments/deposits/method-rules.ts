@@ -6,6 +6,7 @@ import { DomainError, type Locale } from "@/shared/errors";
 import { paymentMethodEnum, type OrderPaymentMethod } from "@/server/ordering/schema";
 import type { PaymentMethodRule } from "@/lib/order-totals";
 import { paymentMethodRules, type PaymentMethodRuleRow } from "./schema";
+import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 
 /**
  * Payment-method fees and discounts (#232, design §7). Owner-set from Settings
@@ -23,6 +24,26 @@ export class PaymentMethodRuleInvalidError extends DomainError {
     const en = { method: "Choose a payment method.", kind: "Choose a fee or a discount, fixed or a percentage.", value: "Enter a positive amount (a percentage must be below 100) with at most two decimals." }[this.field];
     const ar = { method: "اختر طريقة دفع.", kind: "اختر رسوماً أو خصماً، مبلغاً ثابتاً أو نسبة.", value: "أدخل مبلغاً موجباً (النسبة أقل من 100) بخانتين عشريتين على الأكثر." }[this.field];
     return locale === "ar" ? ar : en;
+  }
+}
+
+/**
+ * #232 review, decision 5: whether a payment-method FEE may sit outside the VAT
+ * base (as the delivery fee does) is not confirmed — a fee for a service may be
+ * taxable (design §9.4). Until a tax adviser confirms it, a store filing ETA
+ * e-receipts cannot enable a fee. Discounts lower the taxable base like any
+ * other discount and stay allowed.
+ */
+export class PaymentFeeBlockedByFiscalError extends DomainError {
+  readonly code = "payment_fee_blocked_by_fiscal";
+  constructor() {
+    super("A payment-method fee cannot be enabled while ETA e-receipts are active");
+    this.name = "PaymentFeeBlockedByFiscalError";
+  }
+  messageFor(locale: Locale): string {
+    return locale === "ar"
+      ? "لا يمكن تفعيل رسوم على طريقة الدفع بينما الإيصالات الإلكترونية (ETA) مفعّلة لمتجرك، حتى يؤكد مستشار ضريبي معاملتها في ضريبة القيمة المضافة. الخصومات مسموحة."
+      : "A payment-method fee can't be turned on while your store files ETA e-receipts, until a tax adviser confirms how VAT applies to it. Discounts are still allowed.";
   }
 }
 
@@ -49,12 +70,25 @@ export async function listPaymentMethodRules(tenantId: string): Promise<StoredMe
   return rows.map(toRule);
 }
 
-/** The rule for one method, or null — what `placeOrder` applies. */
+/**
+ * The rules a shopper is charged at checkout: every enabled rule, except that
+ * a fee is dropped while the store files ETA e-receipts (decision 5 — a fee
+ * saved before activation is not charged either). The checkout page shows
+ * these; `placeOrder` applies the same through `getPaymentMethodRule`.
+ */
+export async function checkoutPaymentMethodRules(tenantId: string): Promise<StoredMethodRule[]> {
+  const rules = await listPaymentMethodRules(tenantId);
+  if (!rules.some((r) => r.kind === "fee") || !(await isFiscalEnabled(tenantId))) return rules;
+  return rules.filter((r) => r.kind !== "fee");
+}
+
+/** The rule for one method, or null — what `placeOrder` applies (a fee not while ETA is active). */
 export async function getPaymentMethodRule(tenantId: string, method: OrderPaymentMethod): Promise<PaymentMethodRule | null> {
   const [row] = await withTenant(tenantId, (tx) => tx.select().from(paymentMethodRules)
     .where(and(eq(paymentMethodRules.tenantId, tenantId), eq(paymentMethodRules.method, method), eq(paymentMethodRules.enabled, true))).limit(1));
   if (!row) return null;
   const { kind, valueType, value } = toRule(row);
+  if (kind === "fee" && (await isFiscalEnabled(tenantId))) return null;
   return { kind, valueType, value };
 }
 
@@ -63,6 +97,7 @@ export async function savePaymentMethodRule(
   input: PaymentMethodRuleInput,
 ): Promise<void> {
   const next = normalizeMethodRule(input);
+  if (next.kind === "fee" && (await isFiscalEnabled(actor.tenantId))) throw new PaymentFeeBlockedByFiscalError();
   await withTenant(actor.tenantId, async (tx) => {
     const [existing] = await tx.select().from(paymentMethodRules)
       .where(and(eq(paymentMethodRules.tenantId, actor.tenantId), eq(paymentMethodRules.method, next.method))).for("update").limit(1);

@@ -1,5 +1,6 @@
 import { requirePaymentGatewayPermission } from "../../payment-gateway-permission";
 import { getDepositPolicy, listPaymentMethodRules } from "@/server/payments/deposits";
+import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { saveDepositPolicyAction, savePaymentMethodRuleAction, removePaymentMethodRuleAction } from "./actions";
 import { ConfirmActionButton } from "@/components/dashboard/ConfirmActionButton";
 import { PageHeader } from "@/components/dashboard/PageHeader";
@@ -20,7 +21,7 @@ const METHOD_LABELS: Record<string, string> = {
  */
 export default async function DepositSettingsPage() {
   const ctx = await requirePaymentGatewayPermission();
-  const [policy, rules] = await Promise.all([getDepositPolicy(ctx.tenantId), listPaymentMethodRules(ctx.tenantId)]);
+  const [policy, rules, etaActive] = await Promise.all([getDepositPolicy(ctx.tenantId), listPaymentMethodRules(ctx.tenantId), isFiscalEnabled(ctx.tenantId)]);
 
   return (
     <>
@@ -70,12 +71,18 @@ export default async function DepositSettingsPage() {
         <p className="mb-4 text-xs text-muted-foreground">
           Online orders only. A percentage is of the items after other discounts. A discount is taken before VAT; a fee is added after VAT, like the delivery fee, and needs a &ldquo;Payment method fee&rdquo; classification in ETA settings if you file e-receipts.
         </p>
+        {etaActive && (
+          <p role="note" className="mb-4 rounded-md border border-status-danger-fg/30 bg-status-danger-fg/10 px-3 py-2 text-xs font-medium text-status-danger-fg">
+            Your store files ETA e-receipts, so payment-method fees are turned off until a tax adviser confirms how VAT applies to them. Discounts are still allowed.
+          </p>
+        )}
         {rules.length > 0 && (
           <ul className="mb-4 divide-y divide-border text-sm">
             {rules.map((r) => (
               <li key={r.method} className="flex items-center justify-between gap-3 py-2">
                 <span>
                   {METHOD_LABELS[r.method] ?? r.method}: {r.kind === "fee" ? "fee" : "discount"} {r.valueType === "percent" ? `${r.value}%` : r.value.toFixed(2)}
+                  {etaActive && r.kind === "fee" && <span className="ml-2 text-xs text-status-danger-fg">not charged while ETA e-receipts are on</span>}
                 </span>
                 <ConfirmActionButton
                   action={removePaymentMethodRuleAction.bind(null, r.method)}
@@ -98,7 +105,7 @@ export default async function DepositSettingsPage() {
             <Label htmlFor="rule-kind">Type</Label>
             <select id="rule-kind" name="kind" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
               <option value="discount">Discount</option>
-              <option value="fee">Fee</option>
+              <option value="fee" disabled={etaActive}>Fee{etaActive ? " (off while ETA e-receipts are on)" : ""}</option>
             </select>
           </div>
           <div className="grid gap-1.5">
