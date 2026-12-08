@@ -14,3 +14,13 @@ describe("settings tabs — Theme (#197)", () => {
     expect(visibleSettingsTabs(["manager"])[0].href).toBe("/dashboard/settings/whatsapp");
   });
 });
+
+describe("settings tabs — Pages (#238)", () => {
+  it("shows Pages after Theme to owners and managers, not staff", () => {
+    const pages = "/dashboard/settings/pages";
+    const owner = visibleSettingsTabs(["owner"]).map((t) => t.href);
+    expect(owner.slice(-2)).toEqual(["/dashboard/settings/theme", pages]);
+    expect(visibleSettingsTabs(["manager"]).map((t) => t.href)).toContain(pages);
+    expect(visibleSettingsTabs(["staff"]).map((t) => t.href)).not.toContain(pages);
+  });
+});

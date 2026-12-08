@@ -1,6 +1,7 @@
 "use client";
 import { useEffect } from "react";
 import { previewStyleFromMessage, PREVIEW_EXPIRED, PREVIEW_READY } from "@/server/themes/render";
+import { focusTargetFromMessage } from "@/server/pages/preview";
 
 /**
  * Rendered only on a storefront request carrying the store's valid preview
@@ -14,6 +15,12 @@ export function ThemePreviewBridge({ dashboardOrigins, label }: { dashboardOrigi
     if (window.parent === window) return;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== window.parent) return;
+      // The page editor (#238): scroll to the section being edited.
+      const sectionId = focusTargetFromMessage(event.data, event.origin, dashboardOrigins);
+      if (sectionId) {
+        document.querySelector(`[data-section-id="${sectionId}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
       const style = previewStyleFromMessage(event.data, event.origin, dashboardOrigins);
       if (!style) return;
       const targets = [document.body, ...document.querySelectorAll<HTMLElement>("[data-sf-theme-root]")];

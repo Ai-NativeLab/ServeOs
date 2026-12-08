@@ -82,3 +82,25 @@ describe("POST /api/media-upload", () => {
     expect(body.error).not.toContain("SUPABASE_URL,");
   });
 });
+
+describe("POST /api/media-upload — section images (#238)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it("accepts the section type and stores it under the store's own folder", async () => {
+    vi.spyOn(auth, "requireDashboardUser").mockResolvedValue(mockCtx());
+    vi.stubEnv("SUPABASE_URL", "https://abc.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-key");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
+    const form = new FormData();
+    form.set("type", "section");
+    form.set("file", new File(["img"], "a.png", { type: "image/png" }));
+    const res = await POST(new NextRequest("http://localhost:3000/api/media-upload", { method: "POST", body: form }));
+    expect(res.status).toBe(200);
+    const { url } = await res.json();
+    expect(url).toMatch(/^https:\/\/abc\.supabase\.co\/storage\/v1\/object\/public\/media\/t1\/section\/[0-9a-f-]+\.png$/);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/media/t1/section/");
+  });
+});
