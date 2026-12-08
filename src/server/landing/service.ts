@@ -1,4 +1,5 @@
-import { and, asc, count, eq, isNotNull, like, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, asc, count, eq, isNotNull, like, lt, sql } from "drizzle-orm";
 import { orders } from "@/server/ordering/schema";
 import { db } from "@/db/client";
 import { withTenant, type Tx } from "@/db/with-tenant";
@@ -10,7 +11,7 @@ import { getCapabilities, type VerticalId } from "@/server/verticals";
 import { isValidCustomSlug, mediaBaseFor, InvalidPageSlugError, NoPageDraftError, NothingToRevertPageError, PageNotPublishedError } from "@/server/pages";
 import { parsePageDocument, sectionChanges, storedPageDocument, withAllowedImages, type PageDocument } from "@/server/pages/sections";
 import { createI18n } from "@/lib/i18n";
-import { landingPages, type LandingPageRow } from "./schema";
+import { landingPages, landingPageViews, type LandingPageRow } from "./schema";
 import { InvalidLandingError, LandingNotFoundError, LandingPagesUnavailableError, LandingNeedsProductError, LandingPrescriptionProductError, LandingSlugTakenError } from "./errors";
 
 export type LandingStatus = "draft" | "published" | "changed";
@@ -316,13 +317,48 @@ export async function getLandingDraftBySlug(tenantId: string, slug: string): Pro
   return row && doc ? served(tenantId, row, doc) : null;
 }
 
+/** Who is looking: the request's client address (first X-Forwarded-For hop) and user agent. */
+export type LandingVisitor = { ip: string | null; userAgent: string | null };
+
 /**
- * One more view of a live landing page. A counter, not a domain event: it is
- * allowlisted in the audit coverage, and a failure never reaches the shopper.
+ * Crawlers, link-preview fetchers (the card a chat app or social network
+ * draws for a shared link) and scripted clients. None of them is a shopper,
+ * so none of them is a view.
  */
-export async function recordLandingView(tenantId: string, id: string): Promise<void> {
-  if (!UUID.test(id)) return;
-  await withTenant(tenantId, (tx) =>
-    tx.update(landingPages).set({ viewCount: sql`${landingPages.viewCount} + 1` })
-      .where(and(eq(landingPages.id, id))));
+const NOT_A_SHOPPER = new RegExp([
+  "bot", "crawl", "spider", "slurp", "preview", "facebookexternalhit", "facebookcatalog", "meta-externalagent",
+  "whatsapp", "telegram", "slack", "discord", "skype", "linkedin", "pinterest", "embedly", "vkshare", "snapchat",
+  "lighthouse", "curl/", "wget/", "python-requests", "go-http-client", "okhttp", "node-fetch", "axios/",
+].join("|"), "i");
+
+/** Whether a request may count as a view: it has a user agent, and not a bot's or a link preview's. */
+export function isCountedVisitor(v: LandingVisitor): boolean {
+  const ua = (v.userAgent ?? "").trim();
+  return ua.length > 0 && !NOT_A_SHOPPER.test(ua);
+}
+
+/**
+ * A shopper's view of a landing page, counted at most once per visitor per
+ * UTC day (a reload or a second tab is not another view). The visitor is a
+ * daily SHA-256 of the page, the day, the address and the user agent; the
+ * previous days' keys for the page are dropped as a new one is written.
+ * Returns whether this view was counted. Called after the response is sent
+ * (`after()` in the /lp route), never on the shopper's path.
+ *
+ * A counter, not a domain event: it is allowlisted in the audit coverage.
+ */
+export async function recordLandingView(tenantId: string, id: string, visitor: LandingVisitor, now = new Date()): Promise<boolean> {
+  if (!UUID.test(id) || !isCountedVisitor(visitor)) return false;
+  const day = now.toISOString().slice(0, 10);
+  const key = createHash("sha256").update(`${id}|${day}|${visitor.ip ?? ""}|${(visitor.userAgent ?? "").trim()}`).digest("hex");
+  return withTenant(tenantId, async (tx) => {
+    const [fresh] = await tx.insert(landingPageViews)
+      .values({ tenantId, landingPageId: id, day, visitor: key })
+      .onConflictDoNothing()
+      .returning({ day: landingPageViews.day });
+    if (!fresh) return false;
+    await tx.update(landingPages).set({ viewCount: sql`${landingPages.viewCount} + 1` }).where(eq(landingPages.id, id));
+    await tx.delete(landingPageViews).where(and(eq(landingPageViews.landingPageId, id), lt(landingPageViews.day, day)));
+    return true;
+  });
 }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
+import { after } from "next/server";
 import { notFound } from "next/navigation";
 import { isTenantServable } from "@/server/tenancy";
 import { getRequestTenantBySlug } from "@/server/tenancy/request-tenant";
@@ -8,7 +9,7 @@ import { getWhatsappNumber } from "@/server/tenancy/settings";
 import { selectStorefrontTemplate, getVerticalStorefrontCopy, getCapabilities, VERTICAL_ACCENTS, type VerticalId } from "@/server/verticals";
 import { resolveStorefrontTheme } from "@/server/themes/storefront";
 import { storefrontThemeStyle } from "@/server/themes/render";
-import { getPublishedLanding, getLandingDraftBySlug, recordLandingView } from "@/server/landing";
+import { getPublishedLanding, getLandingDraftBySlug, recordLandingView, isCountedVisitor } from "@/server/landing";
 import { getRequestFooterPages } from "@/server/pages/storefront";
 import { createI18n } from "@/lib/i18n";
 import { dashboardOrigins } from "@/lib/urls";
@@ -20,6 +21,12 @@ import { LandingOrderForm } from "@/app/_components/storefront/landing/LandingOr
 import { loadCheckoutContext } from "@/app/checkout/checkout-context";
 
 type Params = { params: Promise<{ slug: string }> };
+
+/** The client address as the audit fingerprint reads it: first X-Forwarded-For hop, else X-Real-IP. */
+function clientIp(h: Headers): string | null {
+  const first = h.get("x-forwarded-for")?.split(",")[0]?.trim();
+  return first || h.get("x-real-ip")?.trim() || null;
+}
 
 /**
  * The request's store, landing page and product, or null (→ 404). Storefront
@@ -71,9 +78,17 @@ export default async function LandingRoute({ params, searchParams }: Params & { 
   if (!landing || !menu || !product) notFound();
   const { pagesPreview, branch: branchParam } = await searchParams;
 
-  // A shopper's visit counts; a preview never does. A failed count never fails the page.
-  if (theme.status === "live") {
-    await recordLandingView(tenant.id, landing.id).catch((error) => console.error("landing view count failed", { error }));
+  // A shopper's visit counts — once a day per visitor; never a preview, a
+  // bot, a link preview or a router prefetch — and only after the response
+  // has been sent: nothing on the page waits on the write, and a failed count
+  // never reaches the shopper. Request headers are read here, not in after().
+  const visitor = { ip: clientIp(h), userAgent: h.get("user-agent") };
+  const prefetch = h.get("next-router-prefetch") === "1" || /prefetch/i.test(`${h.get("purpose") ?? ""} ${h.get("sec-purpose") ?? ""}`);
+  if (theme.status === "live" && !prefetch && isCountedVisitor(visitor)) {
+    const tenantId = tenant.id;
+    const landingId = landing.id;
+    after(() => recordLandingView(tenantId, landingId, visitor)
+      .then(() => undefined, (error) => console.error("landing view count failed", { tenantId, error })));
   }
 
   // The checkout data /checkout itself uses — same fulfilment, slots,

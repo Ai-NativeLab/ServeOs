@@ -19,10 +19,22 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
   usePathname: () => "/",
 }));
+// after() runs once the response is sent; here its work is held until the test flushes it.
+const pendingAfter: (() => unknown)[] = [];
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after: (task: () => unknown) => { pendingAfter.push(task); },
+}));
+async function flushAfter() {
+  while (pendingAfter.length) await pendingAfter.shift()!();
+}
 // next/font only runs under the Next compiler.
 vi.mock("@/app/_components/storefront/StorefrontThemeFonts", () => ({ StorefrontThemeFonts: () => null }));
 
 const { default: LandingRoute, generateMetadata } = await import("./page");
+
+const PHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1";
+const shopper = (ip: string) => ({ "x-forwarded-for": ip, "user-agent": PHONE });
 
 function on(slug: string, extra: Record<string, string> = {}) {
   requestHeaders = new Headers({ "x-surface": "storefront", "x-tenant-slug": slug, "x-locale": "en", ...extra });
@@ -46,6 +58,7 @@ async function published() {
 
 beforeEach(() => {
   requestHeaders = new Headers();
+  pendingAfter.length = 0;
 });
 
 describe("/lp/[slug] — landing pages", () => {
@@ -77,12 +90,42 @@ describe("/lp/[slug] — landing pages", () => {
 
   it("counts a shopper's view, never a preview's", async () => {
     const s = await published();
-    on(s.slug);
+    on(s.slug, shopper("203.0.113.7"));
     await render("clay-mug");
+    await flushAfter();
     const { token } = await issueThemePreviewToken(s.tenantId);
-    on(s.slug, { "x-theme-preview": token });
+    on(s.slug, { ...shopper("198.51.100.9"), "x-theme-preview": token });
     await render("clay-mug");
+    expect(pendingAfter).toHaveLength(0);
     expect((await listLandingPages(s.tenantId))[0].views).toBe(1);
+  });
+
+  it("renders without waiting on the view count, which is written after the response", async () => {
+    const s = await published();
+    on(s.slug, shopper("203.0.113.7"));
+    expect(await render("clay-mug")).toContain('id="order"');
+    expect(pendingAfter).toHaveLength(1);
+    expect((await listLandingPages(s.tenantId))[0].views).toBe(0);
+    await flushAfter();
+    expect((await listLandingPages(s.tenantId))[0].views).toBe(1);
+  });
+
+  it("counts a visitor once a day; bots, link previews and prefetches not at all", async () => {
+    const s = await published();
+    for (let i = 0; i < 3; i++) {
+      on(s.slug, shopper("203.0.113.7"));
+      await render("clay-mug");
+    }
+    on(s.slug, shopper("198.51.100.9"));
+    await render("clay-mug");
+    on(s.slug, { "x-forwarded-for": "192.0.2.1", "user-agent": "WhatsApp/2.23.20.0 A" });
+    await render("clay-mug");
+    on(s.slug, { "x-forwarded-for": "192.0.2.2", "user-agent": "facebookexternalhit/1.1" });
+    await render("clay-mug");
+    on(s.slug, { ...shopper("192.0.2.3"), "next-router-prefetch": "1" });
+    await render("clay-mug");
+    await flushAfter();
+    expect((await listLandingPages(s.tenantId))[0].views).toBe(2);
   });
 
   it("a verified preview shows the saved draft, marked noindex", async () => {

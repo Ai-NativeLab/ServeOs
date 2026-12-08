@@ -82,8 +82,9 @@ describe("landing pages", () => {
   it("counts views; the list shows status and views", async () => {
     const { tenantId, productId, audit } = await landingStore();
     const id = await createLandingPage(tenantId, { productId, slug: "mug" }, audit);
-    await recordLandingView(tenantId, id);
-    await recordLandingView(tenantId, id);
+    const phone = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36";
+    await recordLandingView(tenantId, id, { ip: "203.0.113.7", userAgent: phone });
+    await recordLandingView(tenantId, id, { ip: "198.51.100.2", userAgent: phone });
     const [row] = await listLandingPages(tenantId);
     expect(row).toMatchObject({ id, slug: "mug", productName: "Clay mug", status: "draft", views: 2, orders: 0 });
   });

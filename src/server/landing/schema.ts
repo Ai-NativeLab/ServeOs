@@ -1,4 +1,4 @@
-import { pgTable, uuid, jsonb, text, timestamp, integer, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, uuid, jsonb, text, timestamp, integer, uniqueIndex, date, primaryKey } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 import { users } from "@/server/auth/schema";
 import { products } from "@/server/catalog/schema";
@@ -34,3 +34,18 @@ export const landingPages = pgTable("landing_pages", {
 }, (t) => [uniqueIndex("landing_pages_tenant_slug_uq").on(t.tenantId, t.slug)]);
 
 export type LandingPageRow = typeof landingPages.$inferSelect;
+
+/**
+ * Who has already been counted today, per landing page (#239): one row per
+ * page, UTC day and visitor, so a reload or a second tab is not a second
+ * view. `visitor` is a SHA-256 of the page, the day, the address and the user
+ * agent — no address or user agent is stored, and the key changes daily.
+ * Rows from earlier days are deleted as the page's next view is counted.
+ * FORCE RLS (hand-appended to the migration).
+ */
+export const landingPageViews = pgTable("landing_page_views", {
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  landingPageId: uuid("landing_page_id").notNull().references(() => landingPages.id, { onDelete: "cascade" }),
+  day: date("day").notNull(),
+  visitor: text("visitor").notNull(),
+}, (t) => [primaryKey({ columns: [t.landingPageId, t.day, t.visitor] })]);

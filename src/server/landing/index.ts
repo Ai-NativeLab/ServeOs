@@ -3,8 +3,8 @@ export { landingPages, type LandingPageRow } from "./schema";
 export {
   landingPagesEnabled, defaultLandingDocument, createLandingPage, getLandingForEditor, saveLandingDraft, publishLanding,
   revertLanding, unpublishLanding, duplicateLanding, listLandingPages, getPublishedLanding, getLandingDraftBySlug,
-  recordLandingView,
-  type LandingSummary, type LandingEditorState, type ServedLanding, type LandingStatus,
+  recordLandingView, isCountedVisitor,
+  type LandingSummary, type LandingEditorState, type LandingVisitor, type ServedLanding, type LandingStatus,
 } from "./service";
 export {
   LandingNotFoundError, InvalidLandingError, LandingSlugTakenError, LandingPagesUnavailableError, LandingPrescriptionProductError,
