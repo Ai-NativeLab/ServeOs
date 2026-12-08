@@ -19,7 +19,7 @@ const publicDns = async () => [{ address: "93.184.216.34", family: 4 }];
 async function posStore(events: string[]) {
   const s = await seedPosContext("owner");
   await openShiftForCtx(s.ctx);
-  await createWebhookEndpoint(s.tenantId, { url: "https://hooks.example.com/x", events }, {
+  await createWebhookEndpoint(s.tenantId, { url: "https://hooks.example.com/x", events, personalDataAcknowledged: true }, {
     actorUserId: s.ctx.cashierUserId, actorType: "user", roleKey: "owner", fingerprint: emptyFingerprint(),
   }, publicDns);
   return s;

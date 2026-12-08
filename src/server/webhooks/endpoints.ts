@@ -6,7 +6,7 @@ import { DomainError, type Locale } from "@/shared/errors";
 import { webhookDeliveries, webhookDeliveryAttempts, webhookEndpoints, webhookEvents, type WebhookEndpoint } from "./schema";
 import { encryptSecret, generateSigningSecret } from "./crypto";
 import { assertSafeWebhookUrl, type Resolver } from "./url-guard";
-import { WEBHOOK_EVENT_TYPES, TEST_EVENT_TYPE, type WebhookEventType } from "./outbox";
+import { WEBHOOK_EVENT_TYPES, TEST_EVENT_TYPE, eventCarriesPersonalData, type WebhookEventType } from "./outbox";
 import { attemptDelivery, safeHost } from "./dispatch";
 import type { WebhookResponse, WebhookTransport } from "./transport";
 
@@ -46,14 +46,28 @@ const ctxOf = (tenantId: string, audit: AuditActorInput) =>
 const metaOf = (audit: AuditActorInput, url: string, extra: Record<string, unknown> = {}) =>
   ({ host: safeHost(url), roleKey: audit.roleKey ?? null, ...extra });
 
+const ACK_REQUIRED = "Tick the box to confirm you understand which customer personal data this endpoint will receive";
+
+/**
+ * Creating an endpoint that receives order events hands customer personal
+ * data to a third party: the owner must have been shown what each event
+ * contains and acknowledged it (`personalDataAcknowledged`). Contact fields
+ * (name, phone, email, address) are excluded unless `includeCustomerContact`.
+ */
 export async function createWebhookEndpoint(
   tenantId: string,
-  input: { url: string; description?: string | null; events: string[] },
+  input: {
+    url: string; description?: string | null; events: string[];
+    includeCustomerContact?: boolean; personalDataAcknowledged?: boolean;
+  },
   audit: AuditActorInput,
   resolver?: Resolver,
 ): Promise<{ endpoint: WebhookEndpointView; secret: string }> {
   const url = (await assertSafeWebhookUrl(input.url.trim(), resolver)).toString();
   const events = validateEvents(input.events);
+  const includeCustomerContact = input.includeCustomerContact === true;
+  const carriesPersonalData = events.some(eventCarriesPersonalData);
+  if (carriesPersonalData && input.personalDataAcknowledged !== true) throw new WebhookInputError(ACK_REQUIRED);
   const description = input.description?.trim().slice(0, 200) || null;
   const secret = generateSigningSecret();
   const secretCiphertext = encryptSecret(secret);
@@ -61,11 +75,13 @@ export async function createWebhookEndpoint(
     const [{ n }] = await tx.select({ n: count() }).from(webhookEndpoints).where(eq(webhookEndpoints.tenantId, tenantId));
     if (Number(n) >= MAX_ENDPOINTS) throw new WebhookInputError(`At most ${MAX_ENDPOINTS} webhook endpoints`);
     const [row] = await tx.insert(webhookEndpoints).values({
-      tenantId, url, description, events, secretCiphertext, createdByUserId: audit.actorUserId ?? null,
+      tenantId, url, description, events, secretCiphertext, includeCustomerContact, createdByUserId: audit.actorUserId ?? null,
     }).returning();
     await recordAuditEvent(ctxOf(tenantId, audit), {
       action: "webhook.endpoint.created", entityType: "webhook_endpoint", entityId: row.id,
-      summary: `Webhook endpoint ${safeHost(url)} created`, metadata: metaOf(audit, url, { events }), actorType: audit.actorType,
+      summary: `Webhook endpoint ${safeHost(url)} created`,
+      metadata: metaOf(audit, url, { events, includeCustomerContact, personalDataAcknowledged: carriesPersonalData }),
+      actorType: audit.actorType,
     }, tx);
     return { endpoint: toView(row), secret };
   });
@@ -117,6 +133,25 @@ export async function setWebhookEndpointEnabled(tenantId: string, id: string, en
     await recordAuditEvent(ctxOf(tenantId, audit), {
       action: enabled ? "webhook.endpoint.enabled" : "webhook.endpoint.disabled", entityType: "webhook_endpoint", entityId: row.id,
       summary: `Webhook endpoint ${safeHost(row.url)} ${enabled ? "enabled" : "disabled"}`, metadata: metaOf(audit, row.url), actorType: audit.actorType,
+    }, tx);
+    return toView(row);
+  });
+}
+
+/** Per-endpoint switch for customer contact fields; turning them ON needs the owner's acknowledgement again. */
+export async function setWebhookEndpointContact(
+  tenantId: string, id: string, include: boolean, audit: AuditActorInput, opts: { personalDataAcknowledged?: boolean } = {},
+): Promise<WebhookEndpointView> {
+  if (include && opts.personalDataAcknowledged !== true) throw new WebhookInputError(ACK_REQUIRED);
+  return withTenant(tenantId, async (tx) => {
+    const [row] = await tx.update(webhookEndpoints)
+      .set({ includeCustomerContact: include, updatedAt: new Date() })
+      .where(and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.tenantId, tenantId))).returning();
+    if (!row) throw new WebhookNotFoundError();
+    await recordAuditEvent(ctxOf(tenantId, audit), {
+      action: "webhook.endpoint.contact_fields_changed", entityType: "webhook_endpoint", entityId: row.id,
+      summary: `Webhook endpoint ${safeHost(row.url)} ${include ? "now receives" : "no longer receives"} customer contact fields`,
+      metadata: metaOf(audit, row.url, { includeCustomerContact: include, personalDataAcknowledged: include }), actorType: audit.actorType,
     }, tx);
     return toView(row);
   });
@@ -202,6 +237,8 @@ export async function retryDelivery(
     if (!row) throw new WebhookNotFoundError("Failed delivery");
     const [ep] = await tx.select().from(webhookEndpoints).where(eq(webhookEndpoints.id, row.endpointId)).limit(1);
     if (!ep || ep.status !== "active") throw new WebhookInputError("Re-enable the endpoint before retrying");
+    const [ev] = await tx.select({ purgedAt: webhookEvents.payloadPurgedAt }).from(webhookEvents).where(eq(webhookEvents.id, row.eventId)).limit(1);
+    if (!ev || ev.purgedAt) throw new WebhookInputError("This event's data was deleted after 30 days, so it can't be sent again");
     await recordAuditEvent(ctxOf(tenantId, audit), {
       action: "webhook.delivery.retried", entityType: "webhook_delivery", entityId: row.id,
       summary: `Webhook delivery retried to ${safeHost(ep.url)}`, metadata: metaOf(audit, ep.url, { eventId: row.eventId }), actorType: audit.actorType,
@@ -209,4 +246,22 @@ export async function retryDelivery(
     return { id: row.id, endpointId: row.endpointId, eventId: row.eventId, attempts: 0, isTest: row.isTest };
   });
   return attemptDelivery(tenantId, claimed, transport);
+}
+
+/**
+ * What the dashboard shows for a failed attempt. The stored value is a short
+ * class; anything connection-level reads "could not connect" — never a raw
+ * socket error code, which would let an owner probe what sits behind a host.
+ */
+export function deliveryErrorLabel(error: string | null): string {
+  if (!error) return "failed";
+  if (error === "timeout") return "timed out";
+  if (error.startsWith("connection_error")) return "could not connect";
+  if (error.startsWith("http_")) return `HTTP ${error.slice(5)}`;
+  const known: Record<string, string> = {
+    blocked_address: "address not allowed", https_required: "https required", invalid_url: "invalid URL",
+    port_not_allowed: "port not allowed", secret_unavailable: "signing secret unavailable",
+    endpoint_missing: "endpoint deleted", payload_purged: "event data deleted after 30 days",
+  };
+  return known[error] ?? "failed";
 }

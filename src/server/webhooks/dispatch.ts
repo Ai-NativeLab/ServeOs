@@ -7,6 +7,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { notify } from "@/server/notifications/service";
 import { webhookDeliveries, webhookDeliveryAttempts, webhookEndpoints, webhookEvents } from "./schema";
 import { decryptSecret, signWebhook } from "./crypto";
+import { payloadForEndpoint, personalFieldsSent } from "./outbox";
 import { DELIVERY_TIMEOUT_MS, type WebhookTransport, type WebhookResponse } from "./transport";
 
 export const MAX_ATTEMPTS = 8;
@@ -28,23 +29,38 @@ export function backoffMs(attempts: number): number {
 
 type Claimed = { id: string; endpointId: string; eventId: string; attempts: number; isTest: boolean };
 
-/** The exact bytes sent, rebuilt identically on every attempt from the stored event. */
-export function eventBody(e: { id: string; type: string; createdAt: Date; payload: unknown }): string {
+/** The exact bytes sent, rebuilt identically on every attempt from the stored event and the endpoint's options. */
+export function eventBody(
+  e: { id: string; type: string; createdAt: Date; payload: unknown },
+  includeCustomerContact = true,
+): string {
   return JSON.stringify({
     id: `evt_${e.id.replace(/-/g, "")}`,
     type: e.type,
     created_at: e.createdAt.toISOString(),
     api_version: "v1",
-    data: e.payload,
+    data: payloadForEndpoint(e.type, (e.payload ?? {}) as Record<string, unknown>, includeCustomerContact),
   });
 }
+
+/** Results where the request never left ServeOS: nothing was disclosed. */
+const NOT_SENT = new Set(["endpoint_missing", "secret_unavailable", "payload_purged", "blocked_address", "https_required", "invalid_url", "port_not_allowed"]);
+
+/** One delivery that sent customer personal data to a third party. */
+export type Disclosure = { endpointId: string; host: string; eventId: string; eventType: string; orderId: string | null; fields: string[] };
 
 /**
  * One attempt for one claimed delivery: sign, send, log, then either settle
  * (2xx), schedule a retry, or go dead. Counts toward the endpoint's
  * consecutive failures (test sends excepted) and disables it at the threshold.
+ *
+ * A send that carried personal data is pushed to `disclosures` (the drain
+ * records one audit event per batch); with no sink it is recorded on its own
+ * (a manual retry is a batch of one).
  */
-export async function attemptDelivery(tenantId: string, d: Claimed, transport: WebhookTransport): Promise<WebhookResponse> {
+export async function attemptDelivery(
+  tenantId: string, d: Claimed, transport: WebhookTransport, disclosures?: Disclosure[],
+): Promise<WebhookResponse> {
   const loaded = await withTenant(tenantId, async (tx) => {
     const [endpoint] = await tx.select().from(webhookEndpoints).where(eq(webhookEndpoints.id, d.endpointId)).limit(1);
     const [event] = await tx.select().from(webhookEvents).where(eq(webhookEvents.id, d.eventId)).limit(1);
@@ -54,13 +70,15 @@ export async function attemptDelivery(tenantId: string, d: Claimed, transport: W
   let result: WebhookResponse;
   if (!endpoint || !event) {
     result = { statusCode: null, error: "endpoint_missing", durationMs: 0 };
+  } else if (event.payloadPurgedAt) {
+    result = { statusCode: null, error: "payload_purged", durationMs: 0 };
   } else {
     let secret: string | null = null;
     try { secret = decryptSecret(endpoint.secretCiphertext); } catch { secret = null; }
     if (!secret) {
       result = { statusCode: null, error: "secret_unavailable", durationMs: 0 };
     } else {
-      const body = eventBody(event);
+      const body = eventBody(event, endpoint.includeCustomerContact);
       const ts = Math.floor(Date.now() / 1000);
       result = await transport({
         url: endpoint.url,
@@ -74,10 +92,56 @@ export async function attemptDelivery(tenantId: string, d: Claimed, transport: W
           "serveos-signature": signWebhook(secret, ts, body),
         },
       });
+      const fields = personalFieldsSent(event.type, endpoint.includeCustomerContact);
+      if (fields.length > 0 && !(result.error && NOT_SENT.has(result.error))) {
+        const order = (event.payload as { order?: { id?: string } }).order;
+        const disclosure: Disclosure = {
+          endpointId: endpoint.id, host: safeHost(endpoint.url), eventId: event.id, eventType: event.type,
+          orderId: order?.id ?? null, fields,
+        };
+        if (disclosures) disclosures.push(disclosure);
+        else await recordDisclosures(tenantId, [disclosure]);
+      }
     }
   }
   await recordResult(tenantId, d, result);
   return result;
+}
+
+/**
+ * The disclosure record: ONE audit event per delivery batch (a drain run's
+ * sends for one tenant, or one manual retry) saying which receivers got which
+ * orders' personal data and which fields — never the values.
+ */
+export async function recordDisclosures(tenantId: string, list: Disclosure[]): Promise<void> {
+  if (list.length === 0) return;
+  const byEndpoint = new Map<string, { endpointId: string; host: string; orderIds: Set<string>; eventTypes: Set<string>; fields: Set<string>; deliveries: number }>();
+  for (const x of list) {
+    const r = byEndpoint.get(x.endpointId)
+      ?? { endpointId: x.endpointId, host: x.host, orderIds: new Set(), eventTypes: new Set(), fields: new Set(), deliveries: 0 };
+    if (x.orderId) r.orderIds.add(x.orderId);
+    r.eventTypes.add(x.eventType);
+    x.fields.forEach((f) => r.fields.add(f));
+    r.deliveries++;
+    byEndpoint.set(x.endpointId, r);
+  }
+  const recipients = [...byEndpoint.values()].map((r) => ({
+    endpointId: r.endpointId, host: r.host, deliveries: r.deliveries,
+    orderIds: [...r.orderIds], eventTypes: [...r.eventTypes], fields: [...r.fields],
+  }));
+  const hosts = recipients.map((r) => r.host).join(", ");
+  await withTenant(tenantId, (tx) => recordAuditEvent(
+    { tenantId, actorUserId: null, fingerprint: emptyFingerprint() },
+    {
+      action: "webhook.personal_data_disclosed",
+      entityType: "webhook_endpoint",
+      entityId: recipients.length === 1 ? recipients[0].endpointId : "batch",
+      summary: `Customer personal data sent by webhook to ${hosts} (${list.length} deliver${list.length === 1 ? "y" : "ies"})`,
+      metadata: { deliveries: list.length, recipients },
+      actorType: "system",
+    },
+    tx,
+  ));
 }
 
 async function recordResult(tenantId: string, d: Claimed, r: WebhookResponse): Promise<void> {
@@ -85,7 +149,8 @@ async function recordResult(tenantId: string, d: Claimed, r: WebhookResponse): P
   const attempts = d.attempts + 1;
   await withTenant(tenantId, async (tx) => {
     const now = new Date();
-    const dead = !ok && (d.isTest || attempts >= MAX_ATTEMPTS);
+    // A purged event can never be sent again: dead at once, not retried.
+    const dead = !ok && (d.isTest || attempts >= MAX_ATTEMPTS || r.error === "payload_purged");
     // Settle the delivery FIRST: if its endpoint was deleted while the request
     // was in flight, the cascade took the delivery too and there is nothing
     // to log against (an attempt row would fail its foreign key).
@@ -252,33 +317,48 @@ export async function drainWebhookDeliveries(
     ? [opts.tenantId]
     : shuffle((await db.select({ id: tenants.id }).from(tenants)).map((t) => t.id));
 
-  type Turn = { tenantId: string; spentMs: number; sent: number };
-  let queue: Turn[] = tenantIds.map((tenantId) => ({ tenantId, spentMs: 0, sent: 0 }));
-  let succeeded = 0;
-  let failed = 0;
-  while (queue.length > 0) {
-    const next: Turn[] = [];
-    for (const turn of queue) {
-      if (clock() + DELIVERY_TIMEOUT_MS > deadline) return { succeeded, failed };
-      const t0 = clock();
-      try {
-        const d = await claimOne(turn.tenantId);
-        if (!d) continue; // nothing due: this tenant is done for the run
-        const r = await attemptDelivery(turn.tenantId, d, transport);
-        if (r.statusCode !== null && r.statusCode >= 200 && r.statusCode < 300) succeeded++;
-        else failed++;
-      } catch (e) {
-        // Name only: a driver error can carry query parameters (payload values).
-        console.error(`[webhooks] drain failed for tenant ${turn.tenantId}: ${e instanceof Error ? e.name : "error"}`);
-        continue; // dropped for this run; the stall window reclaims its claimed row
+  type Turn = { tenantId: string; spentMs: number; sent: number; disclosures: Disclosure[] };
+  const turns: Turn[] = tenantIds.map((tenantId) => ({ tenantId, spentMs: 0, sent: 0, disclosures: [] }));
+  try {
+    return await runTurns(turns);
+  } finally {
+    // One disclosure record per tenant per run (the batch), whatever ended it.
+    for (const turn of turns) {
+      if (turn.disclosures.length === 0) continue;
+      try { await recordDisclosures(turn.tenantId, turn.disclosures); } catch (e) {
+        console.error(`[webhooks] disclosure record failed for tenant ${turn.tenantId}: ${e instanceof Error ? e.name : "error"}`);
       }
-      turn.spentMs += clock() - t0;
-      turn.sent++;
-      if (turn.sent < limit && turn.spentMs < budget) next.push(turn);
     }
-    queue = next;
   }
-  return { succeeded, failed };
+
+  async function runTurns(all: Turn[]): Promise<{ succeeded: number; failed: number }> {
+    let queue = [...all];
+    let succeeded = 0;
+    let failed = 0;
+    while (queue.length > 0) {
+      const next: Turn[] = [];
+      for (const turn of queue) {
+        if (clock() + DELIVERY_TIMEOUT_MS > deadline) return { succeeded, failed };
+        const t0 = clock();
+        try {
+          const d = await claimOne(turn.tenantId);
+          if (!d) continue; // nothing due: this tenant is done for the run
+          const r = await attemptDelivery(turn.tenantId, d, transport, turn.disclosures);
+          if (r.statusCode !== null && r.statusCode >= 200 && r.statusCode < 300) succeeded++;
+          else failed++;
+        } catch (e) {
+          // Name only: a driver error can carry query parameters (payload values).
+          console.error(`[webhooks] drain failed for tenant ${turn.tenantId}: ${e instanceof Error ? e.name : "error"}`);
+          continue; // dropped for this run; the stall window reclaims its claimed row
+        }
+        turn.spentMs += clock() - t0;
+        turn.sent++;
+        if (turn.sent < limit && turn.spentMs < budget) next.push(turn);
+      }
+      queue = next;
+    }
+    return { succeeded, failed };
+  }
 }
 
 function shuffle<T>(xs: T[]): T[] {

@@ -66,7 +66,7 @@ describe("done when: outside script → product via API → signed order.created
     const s = await seedStoreWithKey(["orders:read"]);
     const { secret: apiKey } = await createApiKey(s.tenantId, { name: "Outside script", scopes: ["products:read", "products:write"] }, s.ownerAudit);
     const { secret: signingSecret } = await createWebhookEndpoint(
-      s.tenantId, { url: "https://hooks.example.com/serveos", events: ["order.created"] }, s.ownerAudit,
+      s.tenantId, { url: "https://hooks.example.com/serveos", events: ["order.created"], personalDataAcknowledged: true }, s.ownerAudit,
       async () => [{ address: "93.184.216.34", family: 4 }],
     );
     const rx = startReceiver(signingSecret);

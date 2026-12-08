@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { requireIntegrationsPermission } from "../../integrations-permission";
 import { listWebhookEndpoints } from "@/server/webhooks/endpoints";
-import { WEBHOOK_EVENT_TYPES } from "@/server/webhooks/outbox";
+import { WEBHOOK_EVENT_TYPES, ALWAYS_SENT_PERSONAL_FIELDS, CONTACT_FIELDS, PERSONAL_FIELD_LABELS, eventCarriesPersonalData } from "@/server/webhooks/outbox";
 import { CreateEndpointForm } from "./CreateEndpointForm";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { EmptyState } from "@/components/dashboard/EmptyState";
@@ -11,6 +11,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 export default async function WebhooksPage() {
   const { tenantId } = await requireIntegrationsPermission();
   const endpoints = await listWebhookEndpoints(tenantId);
+  const personalData = Object.fromEntries(WEBHOOK_EVENT_TYPES.map((e) => [e, eventCarriesPersonalData(e)
+    ? { always: ALWAYS_SENT_PERSONAL_FIELDS.map((f) => PERSONAL_FIELD_LABELS[f]), contact: CONTACT_FIELDS.map((f) => PERSONAL_FIELD_LABELS[f]) }
+    : { always: [], contact: [] }]));
 
   return (
     <>
@@ -20,7 +23,7 @@ export default async function WebhooksPage() {
       />
       <Card className="p-5 max-w-xl mb-6">
         <h2 className="eyebrow text-primary mb-3">Add an endpoint</h2>
-        <CreateEndpointForm events={[...WEBHOOK_EVENT_TYPES]} />
+        <CreateEndpointForm events={[...WEBHOOK_EVENT_TYPES]} personalData={personalData} />
       </Card>
 
       <h2 className="eyebrow text-muted-foreground mb-3">Endpoints</h2>

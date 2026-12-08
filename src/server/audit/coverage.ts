@@ -109,6 +109,7 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/webhooks/endpoints.ts",
   "src/server/webhooks/outbox.ts",
   "src/server/webhooks/dispatch.ts",
+  "src/server/webhooks/retention.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -448,6 +449,7 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
   "idempotency.releaseIdempotent": "frees a replay record after a 5xx/429 so the client can retry; nothing was written",
   "idempotency.sweepIdempotencyKeys": "housekeeping delete of replay records older than 24 hours",
   "outbox.enqueueWebhookEvent": "outbox rows written on the caller's transaction, beside the domain event that caller already records (order.placed, order.status_changed, order.marked_paid / payment.confirmed, catalog.product.*)",
+  "retention.purgeWebhookPayloads": "retention housekeeping: empties webhook event payloads older than 30 days (the delivery log and its audit trail stay); not an actor's action",
   "dispatch.recordResult": "delivery bookkeeping: the attempt log row IS the record of each send; the one state change with consequences (auto-disable) emits webhook.endpoint.auto_disabled in countFailure",
   // Forward references — land with later specs; the guardrail enforces they emit then.
   "forward:refund.*": "Spec 3 refunds must emit refund.* via recordAuditEvent",

@@ -34,7 +34,7 @@ async function store() {
 }
 
 async function endpoint(s: { tenantId: string; ownerAudit: Parameters<typeof createWebhookEndpoint>[2] }, events = ["order.created"]) {
-  return createWebhookEndpoint(s.tenantId, { url: "https://hooks.example.com/serveos?token=abc", events }, s.ownerAudit, publicDns);
+  return createWebhookEndpoint(s.tenantId, { url: "https://hooks.example.com/serveos?token=abc", events, personalDataAcknowledged: true }, s.ownerAudit, publicDns);
 }
 
 function placeTestOrder(s: { tenantId: string; branchId: string; productId: string }) {
