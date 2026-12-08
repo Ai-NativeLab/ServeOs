@@ -18,6 +18,7 @@ import { etaSubmissions } from "@/server/fiscal/schema";
 import { notifyFiscalFailure } from "@/server/fiscal/effects";
 import { redactedCause } from "@/lib/redacted-cause";
 import { computeRefundVat } from "./refund-vat";
+import { enqueueWebhookEvent, orderEventData } from "@/server/webhooks/outbox";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -371,6 +372,12 @@ export async function issueRefund(
       .update(orders)
       .set({ paymentStatus, updatedAt: new Date() })
       .where(eq(orders.id, input.orderId));
+    // #262: integrators learn of refunds (POS and dashboard alike). A refund
+    // moves payment_status, not the order's status, hence its own event type.
+    await enqueueWebhookEvent(tx, actor.tenantId, "order.refunded", () => orderEventData(tx, input.orderId, {
+      previous_payment_status: order.paymentStatus,
+      refund: { id: refund.id, kind: input.kind, total_amount: money(thisTotal) },
+    }));
 
     // 8b. Fiscal family of the sale being refunded (EG + ETA-active only) — see
     //     step 10 for what each answer does. Read here so the audit event below

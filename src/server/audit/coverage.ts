@@ -98,6 +98,19 @@ export const AUDITED_SERVICE_FILES = [
   "src/server/banners/service.ts",
   "src/server/subscription/service.ts",
   "src/server/onboarding/service.ts",
+  // Public API v1 (#262). keys.ts holds the owner's key lifecycle (audited);
+  // rate-limit.ts and idempotency.ts are request bookkeeping, listed so their
+  // writers are dispositioned here rather than invisible.
+  "src/server/public-api/keys.ts",
+  "src/server/public-api/rate-limit.ts",
+  "src/server/public-api/idempotency.ts",
+  "src/server/public-api/pii-reads.ts",
+  // Outbound webhooks (#262): owner endpoint management emits; the outbox and
+  // the delivery worker are dispositioned below.
+  "src/server/webhooks/endpoints.ts",
+  "src/server/webhooks/outbox.ts",
+  "src/server/webhooks/dispatch.ts",
+  "src/server/webhooks/retention.ts",
 ];
 
 export type MutatingSymbol = { file: string; name: string };
@@ -426,6 +439,20 @@ export const AUDIT_ALLOWLIST: Record<string, string> = {
    * entry is worded so nobody reads it as a clean bill of health.
    */
   "settings.applySettingsPatch": "PARTIAL: the three direct callers emit on the same tx, but the patchTenantSettings path (setVatRate/setVatEnabled/setPricesIncludeVat/setServiceChargeRate/setAllowNegativeStock) emits NOTHING — a real tenancy-domain gap, ticketed, not fixed under a fiscal task's foreign-touch rule",
+  // Public API v1 (#262).
+  "keys.insertKey": "private helper; both callers (createApiKey, rotateApiKey) emit api_key.created / api_key.rotated on the same tx",
+  "keys.revokeInTx": "private helper; both callers (revokeApiKey, rotateApiKey) emit api_key.revoked / api_key.rotated on the same tx",
+  "keys.touchLastUsed": "last-used timestamp bookkeeping (at most once a minute per key), not a domain mutation; the writes made WITH the key are audited by the services",
+  "rate-limit.consumeRateLimit": "per-key request counter (a throttle ledger, like the enquiries IP ledger), not a domain mutation",
+  "rate-limit.sweepRateLimitWindows": "housekeeping delete of expired throttle windows",
+  "idempotency.beginIdempotent": "stores a replay record for an Idempotency-Key; the write it guards is audited by its own service",
+  "idempotency.completeIdempotent": "stores the response for replay; the write it guards is audited by its own service",
+  "idempotency.releaseIdempotent": "frees a replay record after a 5xx/429 so the client can retry; nothing was written",
+  "pii-reads.queueApiPiiRead": "pending personal-data read, folded into the chain as customer.pii_viewed by flushApiPiiReads (one per request); kept off the request path so no API read takes the chain lock",
+  "idempotency.sweepIdempotencyKeys": "housekeeping delete of replay records older than 24 hours",
+  "outbox.enqueueWebhookEvent": "outbox rows written on the caller's transaction, beside the domain event that caller already records (order.placed, order.status_changed, order.marked_paid / payment.confirmed, catalog.product.*)",
+  "retention.purgeWebhookPayloads": "retention housekeeping: empties webhook event payloads older than 30 days (the delivery log and its audit trail stay); not an actor's action",
+  "dispatch.recordResult": "delivery bookkeeping: the attempt log row IS the record of each send; the one state change with consequences (auto-disable) emits webhook.endpoint.auto_disabled in countFailure",
   // Forward references — land with later specs; the guardrail enforces they emit then.
   "forward:refund.*": "Spec 3 refunds must emit refund.* via recordAuditEvent",
   // NOTE: `forward:eta.*` was retired here — Spec 11's worker emits

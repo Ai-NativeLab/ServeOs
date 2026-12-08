@@ -122,3 +122,16 @@ describe("fiscal:manage (Spec 11)", () => {
     expect(PERMISSIONS).toContain("fiscal:manage");
   });
 });
+
+describe("integrations:manage (#262 public API and webhooks)", () => {
+  it("is held by owner ONLY", () => {
+    // An API key reads customer personal data and changes orders with no human
+    // in the loop; a webhook endpoint ships order data to a third party.
+    expect(ROLE_PERMISSIONS.owner).toContain("integrations:manage");
+    expect(ROLE_PERMISSIONS.manager).not.toContain("integrations:manage");
+    expect(ROLE_PERMISSIONS.staff).not.toContain("integrations:manage");
+    expect(ROLE_PERMISSIONS.pharmacist).not.toContain("integrations:manage");
+    expect(ROLE_PERMISSIONS.super_admin).not.toContain("integrations:manage");
+    expect(PERMISSIONS).toContain("integrations:manage");
+  });
+});

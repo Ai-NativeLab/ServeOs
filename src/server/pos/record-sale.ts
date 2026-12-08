@@ -14,6 +14,7 @@ import type { SyncReceipt } from "./sync-receipt";
 import { NoOpenShiftError, PaymentNeedsVerificationError, PosForbiddenError, PosSaleError } from "./errors";
 import type { PosCashierContext } from "./require-cashier";
 import { recordAuditEvent } from "@/server/audit/service";
+import { enqueueWebhookEvent, orderEventData } from "@/server/webhooks/outbox";
 import { isFiscalEnabled } from "@/server/fiscal/enqueue";
 import { redactedCause } from "@/lib/redacted-cause";
 import { enqueueAndFinalizeInvoice, enqueueAndFinalizeReceipt } from "@/server/fiscal/finalize";
@@ -334,6 +335,11 @@ export async function recordSale(ctx: PosCashierContext, input: RecordSaleInput)
       // refuses pending_verification outright.
       const paymentStatus = paymentStatusFor(placed.total);
       await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, placed.orderId));
+      // #262: a sale that settles the bill is an order.paid for integrators
+      // (placeOrder queues order.created after this hook, with this status).
+      if (paymentStatus === "paid") {
+        await enqueueWebhookEvent(tx, ctx.tenantId, "order.paid", () => orderEventData(tx, placed.orderId));
+      }
 
       // Emit the audit chain for this sale on the SAME tx. order.placed was already
       // appended by placeOrder above; discount.* rows come next, and sale.recorded
@@ -552,6 +558,10 @@ export async function addTender(
     const paymentStatus: "paid" | "partially_paid" = paidAmount >= total - 0.001 ? "paid" : "partially_paid";
 
     await tx.update(orders).set({ paymentStatus, updatedAt: new Date() }).where(eq(orders.id, orderId));
+    // #262: the tender that settles the bill is the order.paid (a retried one is not).
+    if (!already && order.paymentStatus !== "paid" && paymentStatus === "paid") {
+      await enqueueWebhookEvent(tx, ctx.tenantId, "order.paid", () => orderEventData(tx, orderId));
+    }
 
     // Only a genuinely new tender advances the chain — a retried clientPaymentId
     // is idempotent and must not append a second audit row.

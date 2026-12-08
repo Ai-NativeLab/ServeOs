@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 export const ZERO_HASH = "0".repeat(64);
 
-export type AuditActorType = "user" | "system" | "device" | "customer";
+export type AuditActorType = "user" | "system" | "device" | "customer" | "api_key";
 
 export type CanonicalInput = {
   prevHash: string;

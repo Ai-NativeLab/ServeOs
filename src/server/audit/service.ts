@@ -24,6 +24,9 @@ export type AuditActorInput = {
   actorType?: AuditActorType;
   fingerprint: AuditFingerprint;
   roleKey?: string | null;
+  /** Set when the actor is a public API key (actorType "api_key"); services
+   *  put it in the event metadata, which is inside the hash chain. */
+  apiKeyId?: string | null;
 };
 
 export type AuditEventInput = {

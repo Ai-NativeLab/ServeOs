@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { scheduleWebhookDrain } from "@/server/webhooks/kick";
 import { requirePosDevice } from "@/server/pos/require-device";
 import { posAuthResponse } from "@/server/pos/errors";
 import { transitionStatus } from "@/server/ordering/service";
@@ -35,6 +36,7 @@ export async function POST(req: NextRequest) {
       "POS",
       { fingerprint: webFingerprint(req) },
     );
+    scheduleWebhookDrain(device.tenantId); // #262: the order.status_changed it queued
     return NextResponse.json({ id: order.id, status: order.status });
   } catch (e) {
     // #187 review: the state machine's refusals (payment_not_verified,

@@ -1,0 +1,47 @@
+# Drives the outbound webhook drain (GET /api/webhooks/worker) every 5 minutes
+# (#262). Same reasoning and shape as fiscal-worker.yml: Vercel Hobby rejects
+# sub-daily crons, so vercel.json keeps only a daily backstop and this schedule
+# provides the retry cadence. Public API writes and storefront orders already
+# kick a per-tenant drain right after their response, so this run is mostly
+# retries with backoff.
+#
+# Configuration (repo settings; until both exist every run warns and exits 0):
+#   - variable WEBHOOK_WORKER_URL: e.g. https://<prod host>/api/webhooks/worker
+#   - secret   CRON_SECRET: the same value as the production Vercel env var.
+name: webhook-worker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: webhook-worker
+  cancel-in-progress: false
+
+jobs:
+  drain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Call the webhook worker
+        env:
+          WEBHOOK_WORKER_URL: ${{ vars.WEBHOOK_WORKER_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_WORKER_URL:-}" ]; then
+            echo "::warning::repo variable WEBHOOK_WORKER_URL is not set; skipping the webhook drain"
+            exit 0
+          fi
+          if [ -z "${CRON_SECRET:-}" ]; then
+            echo "::warning::repo secret CRON_SECRET is not set; skipping the webhook drain"
+            exit 0
+          fi
+          curl --silent --show-error --fail-with-body --max-time 290 \
+            -H @<(printf 'Authorization: Bearer %s\n' "$CRON_SECRET") \
+            "$WEBHOOK_WORKER_URL"
+          echo

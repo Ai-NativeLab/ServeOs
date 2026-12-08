@@ -12,6 +12,8 @@ export const SETTINGS_TABS: SettingsTab[] = [
   { label: "Staff", href: "/dashboard/settings/staff", permission: "staff:invite" },
   { label: "Billing", href: "/dashboard/settings/billing", permission: "billing:manage" },
   { label: "POS devices", href: "/dashboard/settings/pos-devices", permission: "tenant:manage" },
+  { label: "API keys", href: "/dashboard/settings/api-keys", permission: "integrations:manage" },
+  { label: "Webhooks", href: "/dashboard/settings/webhooks", permission: "integrations:manage" },
 ];
 
 export function visibleSettingsTabs(roleKeys: RoleKey[]): SettingsTab[] {

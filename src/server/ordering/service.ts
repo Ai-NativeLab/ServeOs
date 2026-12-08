@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, isNull, notInArray, sql } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
+import { withTenant, type Tx } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
@@ -32,6 +32,7 @@ import { publishTenantEvent } from "@/server/realtime/publish";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
+import { enqueueWebhookEvent, orderEventData } from "@/server/webhooks/outbox";
 import type { AuditActorType } from "@/server/audit/canonical";
 
 export type PlaceOrderLine = {
@@ -720,9 +721,15 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     }
 
     const placed: PlaceOrderResult = { orderId: order.id, orderNumber, statusToken, total: totals.total, itemIds: inserted.map((i) => i.id) };
-    // Last statement before the transaction returns: a throw here rolls back
-    // the order, its items, the stock deduction, and order.placed together.
+    // A throw here rolls back the order, its items, the stock deduction, and
+    // order.placed together.
     await input.onPlaced?.(tx, placed);
+    // Outbox (#262): on this transaction, so a rolled-back order never emits.
+    // One indexed SELECT for a tenant with no webhook endpoint. AFTER onPlaced,
+    // so the payload is the order as committed — a POS sale settles its
+    // payment status inside onPlaced, and an integrator must not be told a
+    // paid sale is unpaid.
+    await enqueueWebhookEvent(tx, tenantId, "order.created", () => orderEventData(tx, order.id));
     return placed;
   });
 
@@ -866,6 +873,8 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         summary: `Order cancelled by customer`, metadata: { reason: "cancelled_by_customer" }, actorType: "customer" },
       tx,
     );
+    // #262: a customer walking away is a status change like any other for integrators.
+    await enqueueWebhookEvent(tx, tenantId, "order.status_changed", () => orderEventData(tx, order.id, { previous_status: order.status }));
     return updated;
   });
   // Post-commit (see placeOrder). A customer walking away must reach the
@@ -934,7 +943,17 @@ export async function ordersThisMonthCount(tenantId: string): Promise<number> {
   return Number(row.c);
 }
 
-export async function transitionStatus(tenantId: string, orderId: string, to: OrderStatus, userId: string, reason?: string, audit?: { fingerprint: AuditFingerprint }): Promise<Order> {
+/**
+ * `userId` is null when the change comes from a public API key (#262): the
+ * key is then the actor (`audit.actorType: "api_key"`, `audit.apiKeyId` in the
+ * event metadata) and the status-history row names no user.
+ */
+export async function transitionStatus(
+  tenantId: string, orderId: string, to: OrderStatus, userId: string | null, reason?: string,
+  audit?: { fingerprint: AuditFingerprint; actorType?: AuditActorType; apiKeyId?: string | null },
+  /** Run last on the transition's own transaction (the public API stores its idempotency record here). */
+  opts: { inTx?: (tx: Tx, order: Order) => Promise<void> } = {},
+): Promise<Order> {
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const updated = await withTenant(tenantId, async (tx) => {
@@ -974,9 +993,12 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
       { tenantId, branchId: updated.branchId, actorUserId: userId, fingerprint: audit?.fingerprint ?? emptyFingerprint() },
       { action: "order.status_changed", entityType: "order", entityId: orderId,
         summary: `Order status ${order.status} → ${to}`,
-        metadata: { before: order.status, after: to, reason: reason ?? null }, actorType: "user" },
+        metadata: { before: order.status, after: to, reason: reason ?? null, ...(audit?.apiKeyId ? { apiKeyId: audit.apiKeyId } : {}) },
+        actorType: audit?.actorType ?? "user" },
       tx,
     );
+    await enqueueWebhookEvent(tx, tenantId, "order.status_changed", () => orderEventData(tx, orderId, { previous_status: order.status }));
+    await opts.inTx?.(tx, updated);
     return updated;
   });
   // Post-commit (see placeOrder): the queue screens the customer and the till
@@ -1010,6 +1032,7 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
         summary: `Order marked paid`, metadata: { total: updated.total }, actorType: "user" },
       tx,
     );
+    await enqueueWebhookEvent(tx, tenantId, "order.paid", () => orderEventData(tx, orderId));
     return updated;
   });
   // Post-commit (see placeOrder).
@@ -1081,6 +1104,7 @@ export async function confirmOrderPayment(
       },
       tx,
     );
+    await enqueueWebhookEvent(tx, tenantId, "order.paid", () => orderEventData(tx, orderId));
     return updated;
   });
   // Post-commit (see placeOrder). The payments queue is a shared work list —

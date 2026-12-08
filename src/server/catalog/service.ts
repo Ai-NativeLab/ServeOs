@@ -1,6 +1,7 @@
-import { and, count, eq, inArray, isNull, or } from "drizzle-orm";
-import { withTenant } from "@/db/with-tenant";
-import { checkQuota } from "@/server/entitlements/service";
+import { and, count, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { withTenant, type Tx } from "@/db/with-tenant";
+import { checkQuota, quotaLimit } from "@/server/entitlements/service";
+import { QuotaExceededError } from "@/server/entitlements/errors";
 import { getTenantById } from "@/server/tenancy";
 import { requireCapability, type VerticalId } from "@/server/verticals";
 import {
@@ -28,6 +29,7 @@ import {
 import { recordAuditEvent, type AuditActorInput } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { bumpCatalogVersion } from "./version";
+import { enqueueWebhookEvent, productEventData } from "@/server/webhooks/outbox";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -47,8 +49,16 @@ function auditCtx(tenantId: string, audit?: AuditActorInput) {
 }
 /** Every catalog event carries the actor's roleKey (null for system) in metadata. */
 function auditMeta(audit: AuditActorInput | undefined, extra: Record<string, unknown> = {}) {
-  return { roleKey: audit?.roleKey ?? null, ...extra };
+  // A public API write names its key (#262); absent for every dashboard path.
+  return { roleKey: audit?.roleKey ?? null, ...(audit?.apiKeyId ? { apiKeyId: audit.apiKeyId } : {}), ...extra };
 }
+
+/**
+ * Optional hook run on the write's own transaction, after the write and its
+ * audit event: the public API stores its idempotency record here, so the
+ * stored response commits or rolls back with the write it describes.
+ */
+export type InTxHook<T> = { inTx?: (tx: Tx, row: T) => Promise<void> };
 
 // ── categories ───────────────────────────────────────────────────────────────
 
@@ -64,7 +74,7 @@ export async function listCategories(tenantId: string): Promise<Category[]> {
   );
 }
 
-export async function createCategory(tenantId: string, input: CreateCategoryInput, audit?: AuditActorInput): Promise<Category> {
+export async function createCategory(tenantId: string, input: CreateCategoryInput, audit?: AuditActorInput, opts: InTxHook<Category> = {}): Promise<Category> {
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.insert(categories).values({ ...input, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, audit), {
@@ -72,11 +82,12 @@ export async function createCategory(tenantId: string, input: CreateCategoryInpu
       summary: `Category "${row.nameEn}" created`, metadata: auditMeta(audit), actorType: audit?.actorType,
     }, tx);
     await bumpCatalogVersion(tenantId, tx);
+    await opts.inTx?.(tx, row);
     return row;
   });
 }
 
-export async function updateCategory(tenantId: string, categoryId: string, input: UpdateCategoryInput, audit?: AuditActorInput): Promise<Category> {
+export async function updateCategory(tenantId: string, categoryId: string, input: UpdateCategoryInput, audit?: AuditActorInput, opts: InTxHook<Category> = {}): Promise<Category> {
   return withTenant(tenantId, async (tx) => {
     const [row] = await tx.update(categories)
       .set(input)
@@ -88,6 +99,7 @@ export async function updateCategory(tenantId: string, categoryId: string, input
       summary: `Category "${row.nameEn}" updated`, metadata: auditMeta(audit), actorType: audit?.actorType,
     }, tx);
     await bumpCatalogVersion(tenantId, tx);
+    await opts.inTx?.(tx, row);
     return row;
   });
 }
@@ -158,14 +170,24 @@ export async function getProduct(tenantId: string, productId: string): Promise<P
   };
 }
 
-export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput): Promise<Product> {
+export async function createProduct(tenantId: string, input: CreateProductInput, audit?: AuditActorInput, opts: InTxHook<Product> = {}): Promise<Product> {
   // Explicitly this tenant's products — see the note in createBranch on why a
   // quota count must not lean on RLS alone.
   const [{ value }] = await withTenant(tenantId, (tx) =>
     tx.select({ value: count() }).from(products).where(eq(products.tenantId, tenantId)),
   );
   await checkQuota(tenantId, "products", Number(value));
+  // Read before the transaction (a plan read inside it would take a second
+  // pool connection while this one is held — see issueRefund's note).
+  const limit = await quotaLimit(tenantId, "products");
   return withTenant(tenantId, async (tx) => {
+    // The count above is advisory: parallel creates (an API integration
+    // syncing a catalogue) would all pass it. Re-count under a per-tenant
+    // product-quota lock so count-then-insert is atomic. A key of its own,
+    // NOT the audit chain's: product creates must not queue behind checkout.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`quota:products:${tenantId}`})::bigint)`);
+    const [{ held }] = await tx.select({ held: count() }).from(products).where(eq(products.tenantId, tenantId));
+    if (Number(held) >= limit) throw new QuotaExceededError("products", limit, Number(held));
     const [row] = await tx.insert(products).values({ ...input, tenantId }).returning();
     await recordAuditEvent(auditCtx(tenantId, audit), {
       action: "catalog.product.created", entityType: "product", entityId: row.id,
@@ -173,11 +195,13 @@ export async function createProduct(tenantId: string, input: CreateProductInput,
       metadata: auditMeta(audit, { basePrice: row.basePrice }), actorType: audit?.actorType,
     }, tx);
     await bumpCatalogVersion(tenantId, tx);
+    await enqueueWebhookEvent(tx, tenantId, "product.created", async () => productEventData(row));
+    await opts.inTx?.(tx, row);
     return row;
   });
 }
 
-export async function updateProduct(tenantId: string, productId: string, input: UpdateProductInput, audit?: AuditActorInput): Promise<Product> {
+export async function updateProduct(tenantId: string, productId: string, input: UpdateProductInput, audit?: AuditActorInput, opts: InTxHook<Product> = {}): Promise<Product> {
   return withTenant(tenantId, async (tx) => {
     const [before] = await tx.select().from(products).where(eq(products.id, productId)).limit(1);
     const [row] = await tx.update(products)
@@ -199,6 +223,8 @@ export async function updateProduct(tenantId: string, productId: string, input: 
       }, tx);
     }
     await bumpCatalogVersion(tenantId, tx);
+    await enqueueWebhookEvent(tx, tenantId, "product.updated", async () => productEventData(row));
+    await opts.inTx?.(tx, row);
     return row;
   });
 }
