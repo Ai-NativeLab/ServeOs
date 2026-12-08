@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 import type { db } from "@/db/client";
 import { recordAuditEvent } from "@/server/audit/service";
 import { emptyFingerprint } from "@/server/audit/fingerprint";
+import { withdrawConsent } from "@/server/messaging/consent";
 import { whatsappOptOuts } from "./schema";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -48,6 +49,9 @@ export async function applyOptOutKeyword(
   const word = normalise(text);
 
   if (STOP_WORDS.has(word)) {
+    // #229: STOP also withdraws WhatsApp MARKETING consent, so a later START
+    // brings back order updates only — offers need a fresh checkout opt-in.
+    await withdrawConsent(tx, tenantId, "whatsapp", waId, "whatsapp_stop");
     const inserted = await tx.insert(whatsappOptOuts).values({ tenantId, waId })
       .onConflictDoNothing({ target: [whatsappOptOuts.tenantId, whatsappOptOuts.waId] })
       .returning({ id: whatsappOptOuts.id });

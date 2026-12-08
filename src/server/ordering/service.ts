@@ -33,6 +33,7 @@ import { emptyFingerprint } from "@/server/audit/fingerprint";
 import { enqueueStatusUpdate } from "@/server/whatsapp/status-updates";
 import { enqueueOrderEmail, type OrderEmailEvent } from "@/server/messaging/order-emails";
 import { getMessagingSettings } from "@/server/messaging/settings";
+import { recordCheckoutConsent } from "@/server/messaging/consent";
 import { PRESCRIPTION_CLAIM_MAX_AGE_MS } from "@/server/prescriptions/service";
 import type { AuditActorType } from "@/server/audit/canonical";
 
@@ -118,6 +119,13 @@ export type PlaceOrderInput = {
    * `orders.whatsappOptIn`.
    */
   whatsappOptIn?: boolean;
+  /**
+   * #229: the customer ticked the checkout's SEPARATE, unchecked-by-default
+   * offers box. Web orders only; recorded as `marketing_consents` rows with
+   * the server-rendered wording (`recordCheckoutConsent`). A literal true or
+   * absent — never inferred from the order-updates box or an email on file.
+   */
+  marketingOptIn?: boolean;
   cashierUserId?: string;
   /** Server-resolved from the customer session — NEVER accepted from a client body. */
   customerId?: string;
@@ -665,6 +673,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     await tx.insert(orderStatusEvents).values({ tenantId, orderId: order.id, fromStatus: null, toStatus: "pending" });
     // #229: the "we received your order" email, when the store sends them.
     await enqueueOrderEmail(tx, order, "placed", tenant);
+    if (input.marketingOptIn === true) {
+      await recordCheckoutConsent(tx, tenant, order, { fingerprint: input.audit?.fingerprint ?? emptyFingerprint() });
+    }
 
     // Inventory deduction — atomic with the order because it runs on THIS tx. A
     // retail shortfall throws OutOfStockError and rolls the whole order back, so

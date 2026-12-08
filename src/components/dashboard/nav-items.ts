@@ -37,6 +37,8 @@ export function dashboardNavItems(roleKeys: RoleKey[], catalogLabel = "Menu", co
   // could never be used.
   if (country === "EG" && has("fiscal:manage")) items.push({ label: "Fiscal", href: "/dashboard/fiscal", icon: "fiscal" });
   if (has("customers:manage")) items.push({ label: "Customers", href: "/dashboard/customers", icon: "customers" });
+  // #229: order emails, offers consent, campaigns — owner + manager.
+  if (has("marketing:manage")) items.push({ label: "Marketing", href: "/dashboard/marketing", icon: "marketing" });
   // Pharmacy only in practice — the permission exists nowhere else.
   if (has("rx:review")) items.push({ label: "Prescriptions", href: "/dashboard/prescriptions", icon: "prescriptions" });
 

@@ -60,6 +60,8 @@ export async function POST(req: NextRequest) {
     customerEmail: typeof body.customerEmail === "string" ? body.customerEmail : undefined,
     // Consent is a literal `true` or it is absent — never a truthy coercion.
     whatsappOptIn: body.whatsappOptIn === true,
+    // #229: the separate offers box — likewise a literal `true` or absent.
+    marketingOptIn: body.marketingOptIn === true,
     notes: typeof body.notes === "string" ? body.notes : undefined,
     areaId: typeof body.areaId === "string" ? body.areaId : undefined,
     addressText: typeof body.addressText === "string" ? body.addressText : undefined,

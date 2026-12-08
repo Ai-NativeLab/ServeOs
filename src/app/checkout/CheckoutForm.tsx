@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { checkoutEmailError, checkoutEmailPayload } from "./checkout-email";
 import { CHECKOUT_WHATSAPP_COPY, checkoutWhatsappPayload } from "./checkout-whatsapp";
 import { checkoutEmailOffered, checkoutEmailLabel, CHECKOUT_EMAIL_LABELS } from "./checkout-messaging";
+import { checkoutMarketingCopy, checkoutMarketingPayload } from "./checkout-marketing";
 
 export type SlotOption = { iso: string; label: string; day: "Today" | "Tomorrow" };
 type Area = { id: string; nameEn: string; nameAr: string; deliveryFee: string; minOrderAmount: string; etaMinutes: number | null };
@@ -41,6 +42,8 @@ export function CheckoutForm({
   whatsappUpdates = false,
   orderEmails = false,
   marketing = false,
+  marketingWhatsapp = false,
+  storeName = "",
   customer = null,
   initialCart,
   rxProductIds = [],
@@ -67,6 +70,10 @@ export function CheckoutForm({
   orderEmails?: boolean;
   /** #229: the store runs campaigns (offers box; email field offered). */
   marketing?: boolean;
+  /** #229: the offers box may mention WhatsApp (connected number, plan has it). */
+  marketingWhatsapp?: boolean;
+  /** The store's name, as the offers box must name the business. */
+  storeName?: string;
   customer?: { id: string; name: string; email: string } | null;
   /** Test seam only: production hydrates the cart from localStorage inside the
    *  form (see the sync effect below). Passing it from the server is impossible
@@ -93,6 +100,9 @@ export function CheckoutForm({
   const [address, setAddress] = useState(initialAddress);
   const [email, setEmail] = useState(initialEmail);
   const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  // #229: the SEPARATE offers box — unchecked by default, never pre-ticked.
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const marketingCopy = checkoutMarketingCopy({ storeName, whatsapp: marketingWhatsapp });
   const [notes, setNotes] = useState("");
   const [payMethod, setPayMethod] = useState<string>("cash");
   const [payRef, setPayRef] = useState("");
@@ -203,6 +213,7 @@ export function CheckoutForm({
           customerName: name, customerPhone: phone, notes,
           ...checkoutEmailPayload(emailOffered, email),
           ...checkoutWhatsappPayload(whatsappUpdates, whatsappOptIn),
+          ...checkoutMarketingPayload(marketing, marketingOptIn),
           areaId: fulfillment === "delivery" ? areaId : undefined,
           addressText: fulfillment === "delivery" ? address : undefined,
           scheduledFor: when === "scheduled" ? slotIso : undefined,
@@ -499,6 +510,16 @@ export function CheckoutForm({
             </Label>
             <Input id="co-email" placeholder="you@example.com" type="email" inputMode="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
           </div>
+        )}
+        {marketing && (
+          <label htmlFor="co-offers" className="flex items-start gap-2 text-sm text-ink">
+            <input id="co-offers" type="checkbox" className="mt-1" checked={marketingOptIn} onChange={(e) => setMarketingOptIn(e.target.checked)} />
+            <span>
+              {marketingCopy.en}
+              <span className="block text-xs text-muted-foreground">{marketingCopy.hintEn}</span>
+              <span className="block text-xs text-muted-foreground" dir="rtl" lang="ar">{marketingCopy.ar} — {marketingCopy.hintAr}</span>
+            </span>
+          </label>
         )}
         {fulfillment === "delivery" && (
           <>

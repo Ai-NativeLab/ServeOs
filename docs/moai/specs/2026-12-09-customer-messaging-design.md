@@ -63,6 +63,9 @@ exactly as before: no new checkout field, no new email, no new worker effect.
 | Sends **START** | resumes | **does not** resume: needs a new checkout opt-in | — | — |
 | Clicks the unsubscribe link in a marketing email (one click, no login; also RFC 8058 one-click POST) | — | — | continues | withdrawn |
 
+* A customer who said STOP and later ticks the offers box again gets a fresh
+  consent row, but nothing is sent on WhatsApp until they also send START: the
+  STOP record outranks every consent.
 * Every campaign message re-checks, at send time: the consent row is still
   `granted`, and for WhatsApp there is no `whatsapp_opt_outs` row.
 * Meta also lets users stop marketing from the app; such a send is accepted

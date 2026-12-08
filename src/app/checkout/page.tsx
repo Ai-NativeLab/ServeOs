@@ -112,6 +112,8 @@ export default async function CheckoutPage({
           fiscalEnabled={fiscalEnabled}
           orderEmails={messaging.orderEmailsEnabled}
           marketing={messaging.marketingEnabled}
+          marketingWhatsapp={messaging.marketingEnabled && whatsappUpdates}
+          storeName={tenant.name}
           whatsappUpdates={whatsappUpdates}
           branchId={branch.id}
           branchName={branch.name}

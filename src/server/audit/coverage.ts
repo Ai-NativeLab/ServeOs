@@ -57,6 +57,8 @@ export const AUDITED_SERVICE_FILES = [
   // transactional order emails (outbox rows; the send is audited by the worker).
   "src/server/messaging/settings.ts",
   "src/server/messaging/order-emails.ts",
+  // Marketing consent: marketing.consent_granted / marketing.consent_withdrawn.
+  "src/server/messaging/consent.ts",
   "src/server/customers/service.ts",
   "src/server/prescriptions/service.ts",
   "src/server/notifications/service.ts",

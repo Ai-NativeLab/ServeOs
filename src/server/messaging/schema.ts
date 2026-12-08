@@ -1,4 +1,4 @@
-import { pgTable, uuid, boolean, integer, timestamp, uniqueIndex } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, uuid, text, boolean, integer, timestamp, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { tenants } from "@/server/tenancy/schema";
 
 /**
@@ -26,3 +26,50 @@ export const messagingSettings = pgTable("messaging_settings", {
 }, (t) => [uniqueIndex("messaging_settings_tenant").on(t.tenantId)]);
 
 export type MessagingSettingsRow = typeof messagingSettings.$inferSelect;
+
+export const marketingChannelEnum = pgEnum("marketing_channel", ["email", "whatsapp"]);
+export const marketingConsentStatusEnum = pgEnum("marketing_consent_status", ["granted", "withdrawn"]);
+
+/**
+ * MARKETING consent (#229) — separate from, and never inferred from, an order's
+ * transactional consent (`orders.whatsapp_opt_in`, `orders.customer_email`).
+ * One row per store, channel and address: the address is the lower-cased email
+ * or the WhatsApp id. Written only from the checkout's own unticked offers box,
+ * with the exact wording shown and the time; a later grant refreshes the row,
+ * and every grant and withdrawal is also an audit event, so the full history
+ * lives in the audit chain. Campaigns send ONLY to `granted` rows, re-checked at
+ * the moment of sending.
+ */
+export const marketingConsents = pgTable("marketing_consents", {
+  id: uuid("id").defaultRandom().primaryKey(),
+  tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
+  channel: marketingChannelEnum("channel").notNull(),
+  address: text("address").notNull(),
+  /** The order's phone as stored on `orders.customer_phone` — how segments and
+   *  results find this customer's orders. */
+  phone: text("phone").notNull(),
+  customerId: uuid("customer_id"),
+  /** The order the box was ticked on. */
+  orderId: uuid("order_id"),
+  status: marketingConsentStatusEnum("status").notNull().default("granted"),
+  /** The exact sentence(s) the customer agreed to, as the server rendered them. */
+  wording: text("wording").notNull(),
+  /** The language(s) the wording was shown in, e.g. `en+ar`. */
+  locale: text("locale").notNull(),
+  /** Where it was given: `checkout`. */
+  source: text("source").notNull(),
+  grantedAt: timestamp("granted_at", { withTimezone: true }).notNull().defaultNow(),
+  withdrawnAt: timestamp("withdrawn_at", { withTimezone: true }),
+  /** email_link | whatsapp_stop */
+  withdrawnVia: text("withdrawn_via"),
+  /** The secret in this address's unsubscribe link: one click, no login. */
+  unsubscribeToken: text("unsubscribe_token").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("marketing_consents_tenant_channel_address").on(t.tenantId, t.channel, t.address),
+  uniqueIndex("marketing_consents_unsubscribe_token").on(t.unsubscribeToken),
+  index("marketing_consents_tenant_phone").on(t.tenantId, t.phone),
+]);
+
+export type MarketingConsent = typeof marketingConsents.$inferSelect;
+export type MarketingChannel = (typeof marketingChannelEnum.enumValues)[number];
