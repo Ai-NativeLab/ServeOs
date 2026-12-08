@@ -205,12 +205,17 @@ function isEmailShaped(email: string): boolean {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
 }
 
-/** The id of a published landing page of the transaction's store, or null. */
-async function publishedLandingPageId(tx: Tx, id: string): Promise<string | null> {
+/**
+ * The id of a published landing page of the transaction's store, or null —
+ * and only when the order is for that page's own product (every line), so a
+ * page id replayed with another cart is not credited with it.
+ */
+async function landingPageForOrder(tx: Tx, id: string, productIds: string[]): Promise<string | null> {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
-  const [row] = await tx.select({ id: landingPages.id }).from(landingPages)
+  const [row] = await tx.select({ id: landingPages.id, productId: landingPages.productId }).from(landingPages)
     .where(and(eq(landingPages.id, id), isNotNull(landingPages.published))).limit(1);
-  return row?.id ?? null;
+  if (!row?.productId || productIds.length === 0 || productIds.some((p) => p !== row.productId)) return null;
+  return row.id;
 }
 
 export async function placeOrder(tenantId: string, input: PlaceOrderInput): Promise<PlaceOrderResult> {
@@ -615,7 +620,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // Landing-page attribution (#239): recorded only for one of THIS store's
     // published landing pages (RLS scopes the read); anything else is ignored,
     // never refused — the order itself is exactly the same either way.
-    const landingPageId = input.landingPageId ? await publishedLandingPageId(tx, input.landingPageId) : null;
+    const landingPageId = input.landingPageId
+      ? await landingPageForOrder(tx, input.landingPageId, input.lines.map((l) => l.productId))
+      : null;
 
     const [order] = await tx.insert(orders).values({
       tenantId, branchId: input.branchId, orderNumber,
