@@ -40,14 +40,18 @@ curl https://app.serveos.example/api/public/v1/products \
 ```
 
 - A key belongs to exactly one business. There is no tenant parameter anywhere; the key decides.
-- A missing, malformed, unknown or revoked key is always `401 invalid_api_key` (the response does not say which).
+- A missing, malformed, unknown or revoked key is always `401 invalid_api_key` (the response does not say which). Past 30 requests a minute from one address with a well-formed key that does not work, that address gets `429 rate_limited` for the rest of the minute (any key).
 - If the business is suspended or not yet live, every key answers `403 tenant_unavailable`.
 - **Rotate** issues a new key with the same name and scopes and revokes the old one at once. For zero downtime, create a second key, deploy it, then revoke the first.
 - At most 10 active keys per business.
 
 Writes made with a key appear in the business's audit log with the key as the
-actor. Reads of customer personal data (any orders or customers endpoint) are
-recorded too.
+actor. Reads of customer personal data (any orders or customers endpoint, and
+`POST /orders/{id}/status`, whose response is an order) are recorded too: one
+entry per request naming the records and fields, never the values. They are
+written to the audit log by the scheduled worker, so they appear within a few
+minutes of the request. An idempotent replay of such a response is recorded
+again, marked as a replay.
 
 ## Scopes
 
@@ -97,6 +101,7 @@ Every error has the same shape:
 | HTTP | `code` | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_json` | Body is not valid JSON |
+| 413 | `payload_too_large` | Body larger than 64 KB |
 | 400 | `invalid_parameter` | A query parameter or the `Idempotency-Key` header is malformed (`details.parameter`) |
 | 400 | `invalid_cursor` | Cursor not issued by this API |
 | 401 | `invalid_api_key` | Missing, malformed, unknown or revoked key |
@@ -114,8 +119,10 @@ Every error has the same shape:
 
 ## Rate limits
 
-120 requests per key per minute (fixed one-minute windows). Every
-authenticated response includes:
+120 requests per key per minute, and 240 per business across all its keys
+(fixed one-minute windows): creating more keys does not raise what one
+business can send. Every authenticated response includes the figures of
+whichever limit is closer to running out:
 
 | Header | Meaning |
 | --- | --- |
@@ -131,11 +138,12 @@ Refused requests count, so back off rather than retrying in a loop.
 Send `Idempotency-Key: <1–255 printable ASCII characters>` on any `POST` or
 `PATCH` to make retries safe:
 
-- the first request runs and its response is stored for 24 hours;
+- the first request runs and its response is stored for 24 hours, in the same transaction as the write, so a write that happened always has its stored response;
 - a retry with the same key and the **same** method, path and body gets the stored response, with `Idempotent-Replayed: true`, and does nothing again;
 - the same key with a different request is `422 idempotency_key_reused`;
 - while the first request is still running, a retry gets `409 idempotency_in_progress`;
-- `5xx` and `429` responses are not stored, so a retry with the same key runs again.
+- `5xx` and `429` responses are not stored, so a retry with the same key runs again (unless the write itself committed: then the retry gets its stored response);
+- after 24 hours a key is forgotten: the same key is a new request, whatever it carries.
 
 Keys are scoped to the API key. Use a UUID per logical operation.
 
@@ -339,14 +347,26 @@ shown once.
 
 | Type | When | `data` |
 | --- | --- | --- |
-| `order.created` | An order is placed (storefront, WhatsApp, POS) | `{ "order": <order with items> }` |
-| `order.status_changed` | An order's status changes (dashboard, POS, API) | `{ "order": …, "previous_status": "pending" }` |
-| `order.paid` | An order is marked paid, or an offline payment is confirmed | `{ "order": … }` |
+| `order.created` | An order is placed (storefront, WhatsApp, POS). A POS sale's payload already carries its settled `payment_status` | `{ "order": <order> }` |
+| `order.status_changed` | An order's status changes (dashboard, POS including voids, API, a customer cancelling their own order) | `{ "order": …, "previous_status": "pending" }` |
+| `order.paid` | An order is marked paid, an offline payment is confirmed, a POS sale is fully paid, or a POS tender settles the bill | `{ "order": … }` |
+| `order.refunded` | Money is refunded on an order (POS or dashboard), fully or partly | `{ "order": …, "previous_payment_status": "paid", "refund": { "id", "kind", "total_amount" } }` (`kind` is `full` or `partial`) |
 | `product.created` | A product is created | `{ "product": <product> }` |
 | `product.updated` | A product is updated | `{ "product": <product> }` |
 | `webhook.test` | "Send test event" in the dashboard | `{ "message": "…" }` |
 
-`<order>` and `<product>` are the same shapes as the API responses.
+`<order>` is the same shape as `GET /orders/{id}` (with `items` and
+`status_history`); `<product>` is the same shape as the products API.
+
+**Customer personal data.** Order events always carry the customer's account
+id (if any), the order notes and the payment reference. The customer's name,
+phone, email and delivery address are sent **only if the owner ticked "Include
+customer contact details"** for that endpoint; otherwise those fields are
+present with `null` values. The owner must acknowledge what an endpoint will
+receive before creating it. Every delivery batch that carried personal data is
+recorded in the audit log (receiver, orders, field names). Event data is
+deleted from ServeOS 30 days after the event; such an event can no longer be
+retried.
 
 ### Request
 
@@ -364,12 +384,13 @@ ServeOS-Signature: v1=4f0a…(64 hex)
 
 ### Delivery rules
 
-- Answer with any **2xx** within **10 seconds**. Anything else — another status, a timeout, a connection error — is a failed attempt. Redirects are **not** followed (a 3xx is a failure).
+- Acknowledge first, process later: answer with any **2xx** within **10 seconds** (ideally well under 5). Anything else — another status, a timeout, a connection error — is a failed attempt. Redirects are **not** followed (a 3xx is a failure).
 - Failed deliveries are retried with exponential backoff (after about 1, 2, 4, 8, 16, 32 and 60 minutes); after **8** attempts in total the delivery is marked dead. The owner can **Retry** it from the dashboard.
 - Delivery is **at least once** and **not ordered**. De-duplicate on `ServeOS-Event-Id`; use `order.updated_at` / `status_history` rather than arrival order.
+- If most of an endpoint's last 20 deliveries took longer than **5 seconds**, it is **throttled** to one delivery a minute (events queue, none are dropped) and the owner is warned; full speed resumes once it answers quickly again.
 - After **15 consecutive** failed attempts the endpoint is **disabled** and the owner is notified. Queued deliveries wait and resume when the owner re-enables it; no new events are queued while it is disabled.
-- Deliveries leave within seconds of a storefront order or an API write, otherwise within about 5 minutes.
-- Endpoint URLs must be `https` and must resolve to public addresses: private, loopback, link-local and other reserved addresses are refused at registration and at every delivery.
+- Deliveries leave within seconds of a storefront order, a POS sale, a dashboard or API change, otherwise within about 5 minutes.
+- Endpoint URLs must be `https` on port **443 or 8443** and must resolve to public addresses: private, loopback, link-local and other reserved addresses are refused at registration and at every delivery. Deliveries never go through a proxy.
 
 ### Verifying signatures
 
@@ -415,11 +436,17 @@ def verify_serveos_webhook(secret: str, raw_body: bytes, headers) -> bool:
 | Variable | Purpose |
 | --- | --- |
 | `WEBHOOK_SECRET_KEY` | 32 bytes (64 hex chars or base64) encrypting endpoint signing secrets at rest. **Required in production** to create or sign webhooks; dev and test use a fixed development key. Changing it makes existing endpoints' secrets unreadable (their deliveries fail with `secret_unavailable`; recreate the endpoints). |
-| `PUBLIC_API_RATE_LIMIT_PER_MINUTE` | Optional; default 120. |
+| `PUBLIC_API_RATE_LIMIT_PER_MINUTE` | Optional; per key, default 120. |
+| `PUBLIC_API_TENANT_RATE_LIMIT_PER_MINUTE` | Optional; per business across its keys, default twice the per-key limit. |
+| `PUBLIC_API_UNAUTH_LIMIT_PER_MINUTE` | Optional; failed well-formed keys per address, default 30. |
 | `CRON_SECRET` | Existing; also gates `GET /api/webhooks/worker`. |
 
 The drain runs from `.github/workflows/webhook-worker.yml` every 5 minutes
 (repo variable `WEBHOOK_WORKER_URL` + secret `CRON_SECRET`) with a daily
 Vercel cron as backstop, and also right after public API writes and storefront
-orders. The same tick deletes expired rate-limit windows and idempotency
-records.
+orders, POS sales and tenders, refunds and dashboard order changes (a short,
+tenant-only drain). Each run is round-robin across businesses with a per-business
+time budget and an overall deadline, so one slow receiver cannot delay the others.
+The same tick deletes expired rate-limit windows and idempotency records,
+empties webhook event data older than 30 days, and writes pending API
+personal-data reads to the audit log.

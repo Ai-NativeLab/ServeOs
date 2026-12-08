@@ -263,3 +263,47 @@ last response code and Retry.
   no POS route, response or offline behaviour changes.
 - `updated_since` filters (no `updated_at` on products/customers today).
 - An OpenAPI document (the Markdown reference is the contract for v1).
+
+## 13. Security review fixes (2026-12-08)
+
+These supersede the matching statements above where they differ.
+
+- **Drain fairness.** Round-robin across tenants (shuffled, one delivery per
+  turn), 30 s per-tenant budget and a 240 s deadline per worker run, checked
+  before every send so a full 10 s timeout still fits; a tenant whose turn
+  throws is dropped for that run only. Claims are one row at a time. The
+  post-response kick drains only the writing tenant (5 deliveries / 15 s /
+  25 s) and now also follows POS sales, tenders, refunds and status changes,
+  dashboard status changes, mark-paid, payment confirm/reject and customer
+  self-cancel. An endpoint whose last 20 deliveries were mostly over 5 s is
+  throttled to one delivery a minute (`slow_since`, `throttled_until`),
+  audited `webhook.endpoint.throttled`, owners warned once per spell. A
+  delivery whose endpoint was deleted mid-send settles without an attempt row.
+- **Personal data.** Order events always carry customer id, notes and payment
+  reference; name, phone, email and delivery address only for an endpoint with
+  `include_customer_contact` (default off, null otherwise, stripped per
+  endpoint at send time). Creating an order-event endpoint requires the owner's
+  acknowledgement. Each delivery batch that sent personal data records one
+  `webhook.personal_data_disclosed` event. `webhook_events.payload` is emptied
+  after 30 days (`payload_purged_at`); a purged event is never sent or retried.
+  Delivery attempts hold no bodies.
+- **API personal-data reads** are queued in `api_pii_reads` (tenant RLS) on the
+  request path, with no audit-chain lock, and folded into the chain by the
+  worker, still one `customer.pii_viewed` per request. Idempotency records keep
+  the response's personal-data view and a replay records it again; records older
+  than 24 h are never replayed, swept or not. The idempotency response is stored
+  on the write's own transaction (services take an `inTx` hook), so a failure
+  after commit cannot free the key.
+- **Events.** `order.created` is queued after `placeOrder`'s `onPlaced`, so a
+  POS sale's payload has its settled payment status; `order.paid` on a fully
+  paid POS sale or a settling tender; `order.status_changed` on customer
+  self-cancel; new additive `order.refunded` (a refund moves `payment_status`,
+  not `status`); order payloads include `status_history`.
+- **SSRF.** `::ffff:0:0/96` (IPv4-translated) blocked outright; ports 443 and
+  8443 only (registration and delivery); dedicated https agent with no proxy
+  settings; connection failures stored as `connection_error` without the socket
+  code, shown as "could not connect".
+- **Limits.** Per tenant (default 2 × the per-key limit) as well as per key;
+  30 failed well-formed keys per address per minute; 64 KB request body cap
+  (`413 payload_too_large`); product quota re-counted under a per-tenant lock
+  in the insert transaction.
