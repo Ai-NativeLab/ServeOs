@@ -254,9 +254,12 @@ export async function closeRun(actor: ReconActor, runId: string, opts: { now?: D
   if (actor.userId === null) throw new ReconciliationForbiddenError();
   const closedByUserId = actor.userId;
   return withTenant(actor.tenantId, async (tx) => {
+    // Same lock order as runDailyClose — the day's advisory lock, then the run
+    // row — so a close and a re-run of the same day can never deadlock.
+    const [peek] = await tx.select({ businessDate: reconciliationRuns.businessDate }).from(reconciliationRuns).where(eq(reconciliationRuns.id, runId)).limit(1);
+    if (!peek) throw new RunNotFoundError();
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`recon:${actor.tenantId}:${peek.businessDate}`})::bigint)`);
     const [run] = await tx.select().from(reconciliationRuns).where(eq(reconciliationRuns.id, runId)).limit(1).for("update");
-    if (!run) throw new RunNotFoundError();
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`recon:${actor.tenantId}:${run.businessDate}`})::bigint)`);
     if (run.status !== "open") throw new RunNotOpenError(run.status);
     if (run.provisional || (opts.now ?? new Date()) < run.windowEnd) throw new RunProvisionalError();
     const exceptions = await tx.select().from(reconciliationExceptions).where(eq(reconciliationExceptions.runId, runId));
@@ -351,7 +354,7 @@ export async function tenantToday(tenantId: string, now = new Date()): Promise<{
 
 /**
  * For every live tenant, runs yesterday (in the tenant's time zone) if that
- * day has no run yet. Called hourly, so each tenant's day is picked up soon
+ * day has no run yet, or only one taken before the day ended. Called hourly, so each tenant's day is picked up soon
  * after its own midnight. Never closes a day: closing is a person's review.
  */
 export async function runScheduledDailyCloses(
@@ -366,8 +369,9 @@ export async function runScheduledDailyCloses(
   for (const t of live) {
     const day = previousDate(localDate(now, t.timezone));
     try {
+      // A run taken while the day was still going (provisional) is redone.
       const existing = await listRunsForDay(t.id, day);
-      if (existing.length) { skipped += 1; continue; }
+      if (existing.some((r) => r.status !== "superseded" && !r.provisional)) { skipped += 1; continue; }
       const gateway = opts.gatewayFor ? await opts.gatewayFor(t.id) : undefined;
       await runDailyClose({ tenantId: t.id, userId: null }, day, { now, ...(gateway !== undefined ? { gateway } : {}) });
       ran += 1;

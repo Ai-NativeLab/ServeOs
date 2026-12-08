@@ -199,4 +199,13 @@ describe("daily close", () => {
       expect(runs).toEqual([expect.objectContaining({ businessDate: DAY, status: "open", runByUserId: null, provisional: false })]);
     }
   });
+
+  it("the schedule redoes a day that only has a run taken before it ended", async () => {
+    const s = await seedReconTenant();
+    const early = await runDailyClose(owner(s), DAY, { gateway: null, now: cairo("2026-12-01T18:00:00") });
+    expect(early.run.provisional).toBe(true);
+    expect(await runScheduledDailyCloses(new Date("2026-12-02T01:30:00Z"), { gatewayFor: async () => null })).toMatchObject({ ran: 1 });
+    const runs = await withTenant(s.tenantId, (tx) => tx.select().from(reconciliationRuns));
+    expect(runs.map((r) => [r.status, r.provisional]).sort()).toEqual([["open", false], ["superseded", true]]);
+  });
 });
