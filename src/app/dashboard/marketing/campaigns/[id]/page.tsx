@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requireMarketingPermission } from "../../../marketing-permission";
-import { previewCampaign, MessagingError } from "@/server/messaging";
+import { previewCampaign, campaignResults, MessagingError } from "@/server/messaging";
+import { formatMoney } from "@/lib/money";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -31,6 +32,12 @@ export default async function CampaignPage({ params, searchParams }: {
     throw e;
   }
   const { campaign: c } = preview;
+  const results = c.status === "draft" || c.status === "scheduled" ? null : await campaignResults(ctx.tenantId, id);
+  const SKIP_LABELS: Record<string, string> = {
+    no_consent: "consent withdrawn", opted_out: "replied STOP", frequency_cap: "weekly limit reached",
+    plan_limit: "plan's monthly messages used up", template_unavailable: "template no longer approved",
+    feature_unavailable: "WhatsApp not on plan", account_unlinked: "no WhatsApp number", cancelled: "campaign cancelled",
+  };
   const fmt = (d: Date | null) => (d ? d.toLocaleString("en-GB", { timeZone: ctx.tenant.timezone }) : "—");
 
   return (
@@ -56,6 +63,29 @@ export default async function CampaignPage({ params, searchParams }: {
           {c.completedAt && <div className="text-xs text-muted-foreground">Finished {fmt(c.completedAt)}</div>}
         </Card>
       </div>
+
+      {results && (
+        <Card className="p-5 mb-6">
+          <div className="eyebrow text-muted-foreground mb-3">Results</div>
+          <dl className="grid grid-cols-2 gap-4 sm:grid-cols-6 text-sm" data-testid="results">
+            {([
+              ["Recipients", results.recipients], ["Sent", results.sent], ["Delivered", results.delivered],
+              ["Failed", results.failed], ["Opted out after", results.optedOutAfter], ["Orders in 7 days", results.orders.count],
+            ] as const).map(([k, v]) => (
+              <div key={k}><dt className="text-muted-foreground">{k}</dt><dd className="font-display text-2xl font-bold text-ink">{v}</dd></div>
+            ))}
+          </dl>
+          <p className="text-xs text-muted-foreground mt-3">
+            Revenue from those orders: {formatMoney(Number(results.orders.revenue), ctx.tenant.currency)}. Orders placed by recipients within 7 days of their message — placed after, not necessarily because of it.
+            Delivered counts only what the provider reported.
+          </p>
+          {Object.keys(results.skipped).length > 0 && (
+            <p className="text-xs text-muted-foreground mt-1">
+              Not sent: {Object.entries(results.skipped).map(([r, n]) => `${n} ${SKIP_LABELS[r] ?? r}`).join(", ")}.
+            </p>
+          )}
+        </Card>
+      )}
 
       {preview.costWarning && (
         <Card className="p-4 mb-4 border-amber-400">

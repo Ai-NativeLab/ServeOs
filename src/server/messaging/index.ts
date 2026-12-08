@@ -20,3 +20,4 @@ export {
 } from "./campaigns";
 export { drainCampaigns, inQuietHours } from "./campaign-worker";
 export { MessagingError } from "./errors";
+export { campaignResults, type CampaignResults } from "./results";
