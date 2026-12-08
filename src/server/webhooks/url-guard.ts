@@ -58,9 +58,20 @@ export function isBlockedAddress(address: string): boolean {
   const mapped = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff;
   const nat64 = g[0] === 0x64 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0;
   const compat = g.slice(0, 6).every((x) => x === 0) && !(g[6] === 0 && g[7] <= 1); // deprecated ::a.b.c.d
+  // IPv4-translated (SIIT, ::ffff:0:a.b.c.d, ::ffff:0:0/96): never a real
+  // receiver, and a stack that honours it reaches the embedded IPv4 — refuse.
+  const translated = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0;
+  if (translated) return true;
   if (mapped || nat64 || compat) return blocked.check(embeddedV4(g), "ipv4");
   return blocked.check(address, "ipv6");
 }
+
+/**
+ * Webhooks go to the standard HTTPS ports only. Any public port would let a
+ * tenant aim signed POSTs at arbitrary services (mail, databases, admin
+ * panels) on any public host, with ServeOS as the source.
+ */
+export const ALLOWED_WEBHOOK_PORTS = new Set(["", "443", "8443"]);
 
 export type Resolver = (host: string) => Promise<{ address: string; family: number }[]>;
 const systemResolver: Resolver = (host) => lookup(host, { all: true, verbatim: true });
@@ -77,6 +88,7 @@ export async function assertSafeWebhookUrl(raw: string, resolve: Resolver = syst
   if (url.protocol !== "https:") throw new UnsafeWebhookUrlError("must use https");
   if (url.username || url.password) throw new UnsafeWebhookUrlError("must not contain credentials");
   if (raw.length > 2000) throw new UnsafeWebhookUrlError("too long");
+  if (!ALLOWED_WEBHOOK_PORTS.has(url.port)) throw new UnsafeWebhookUrlError("port must be 443 or 8443");
   const host = url.hostname.replace(/^\[|\]$/g, "");
   if (isIP(host)) {
     if (isBlockedAddress(host)) throw new UnsafeWebhookUrlError("points at a private or reserved address");

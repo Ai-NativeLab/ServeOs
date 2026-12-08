@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { decryptSecret, encryptSecret, generateSigningSecret, signWebhook, verifyWebhookSignature, WebhookKeyNotConfiguredError } from "./crypto";
-import { httpsTransport, guardedLookup } from "./transport";
+import { Agent, globalAgent } from "node:https";
+import { httpsTransport, guardedLookup, classifyTransportError, webhookAgent } from "./transport";
 
 afterEach(() => {
   delete process.env.WEBHOOK_SECRET_KEY;
@@ -48,7 +49,7 @@ describe("httpsTransport", () => {
     expect((await httpsTransport({ url: "http://example.com/x", headers: {}, body: "{}" })).error).toBe("https_required");
     expect((await httpsTransport({ url: "https://10.0.0.1/x", headers: {}, body: "{}" })).error).toBe("blocked_address");
     expect((await httpsTransport({ url: "https://[::1]:8443/x", headers: {}, body: "{}" })).error).toBe("blocked_address");
-    const viaDns = await httpsTransport({ url: "https://localhost:9/x", headers: {}, body: "{}" });
+    const viaDns = await httpsTransport({ url: "https://localhost/x", headers: {}, body: "{}" });
     expect(viaDns.statusCode).toBeNull();
     expect(viaDns.error).toBe("blocked_address");
   });
@@ -56,5 +57,28 @@ describe("httpsTransport", () => {
   it("guardedLookup refuses a name that resolves to loopback", async () => {
     const blocked = await new Promise<string | null>((r) => guardedLookup("localhost", {}, (err) => r(err ? err.message : null)));
     expect(blocked).toBe("blocked_address");
+  });
+});
+
+describe("httpsTransport hardening (#262 review)", () => {
+  it("refuses any port but 443 and 8443 before connecting", async () => {
+    expect((await httpsTransport({ url: "https://93.184.216.34:9/x", headers: {}, body: "{}" })).error).toBe("port_not_allowed");
+    expect((await httpsTransport({ url: "https://93.184.216.34:6379/x", headers: {}, body: "{}" })).error).toBe("port_not_allowed");
+    expect((await httpsTransport({ url: "https://localhost:9/x", headers: {}, body: "{}" })).error).toBe("port_not_allowed");
+  });
+
+  it("records a connection failure as a class, never the socket error code", () => {
+    for (const code of ["ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND", "EPROTO"]) {
+      const e = Object.assign(new Error(`connect ${code} 10.0.0.1:443`), { code });
+      expect(classifyTransportError(e)).toBe("connection_error");
+    }
+    expect(classifyTransportError(Object.assign(new Error("blocked_address"), { code: "EBLOCKED" }))).toBe("blocked_address");
+    expect(classifyTransportError(new Error("timeout"))).toBe("timeout");
+  });
+
+  it("uses its own agent, which never takes proxy settings from the environment", () => {
+    expect(webhookAgent).toBeInstanceOf(Agent);
+    expect(webhookAgent).not.toBe(globalAgent);
+    expect((webhookAgent as unknown as { options: Record<string, unknown> }).options.proxyEnv).toBeUndefined();
   });
 });

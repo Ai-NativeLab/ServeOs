@@ -51,3 +51,18 @@ describe("assertSafeWebhookUrl", () => {
       .rejects.toThrow("does not resolve");
   });
 });
+
+describe("hardening (#262 review)", () => {
+  it.each(["::ffff:0:10.0.0.1", "::ffff:0:a00:1", "::ffff:0:127.0.0.1", "::ffff:0:93.184.216.34"])(
+    "blocks the IPv4-translated form %s (::ffff:0:0/96 is never a webhook receiver)", (addr) => expect(isBlockedAddress(addr)).toBe(true),
+  );
+
+  it("allows only ports 443 and 8443", async () => {
+    const pub = answers("93.184.216.34");
+    await expect(assertSafeWebhookUrl("https://hooks.example.com:443/x", pub)).resolves.toBeInstanceOf(URL);
+    await expect(assertSafeWebhookUrl("https://hooks.example.com:8443/x", pub)).resolves.toBeInstanceOf(URL);
+    for (const port of [80, 22, 25, 5432, 6379, 8080, 9200]) {
+      await expect(assertSafeWebhookUrl(`https://hooks.example.com:${port}/x`, pub)).rejects.toThrow("port");
+    }
+  });
+});
