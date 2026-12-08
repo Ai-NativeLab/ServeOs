@@ -311,6 +311,7 @@ export default async function FiscalPage({
             <p className="text-sm font-medium">Fee lines</p>
             <FeeLineFields prefix="feeServiceCharge" label="Service charge" value={wire?.feeLines?.serviceCharge} />
             <FeeLineFields prefix="feeDelivery" label="Delivery fee" value={wire?.feeLines?.delivery} />
+            <FeeLineFields prefix="feePaymentFee" label="Payment method fee" value={wire?.feeLines?.paymentFee} />
           </div>
 
           <div><SubmitButton>Save configuration</SubmitButton></div>

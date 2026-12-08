@@ -66,10 +66,11 @@ export function OnlinePaymentPanel({
   }, [refresh, state]);
 
   if (state === "closed") return null;
-  const tone = state === "paid" ? "border-emerald-500/30 bg-emerald-500/10" : state === "expired" ? "border-destructive/30 bg-destructive/10" : "border-primary-ink/15 bg-primary/10";
+  const tone = state === "paid" || state === "deposit_paid" ? "border-emerald-500/30 bg-emerald-500/10" : state === "expired" ? "border-destructive/30 bg-destructive/10" : "border-primary-ink/15 bg-primary/10";
   return (
     <div role="status" data-testid="online-payment" data-state={state} className={`mt-4 rounded-2xl border px-4 py-3 text-sm font-semibold text-ink ${tone}`}>
       {state === "paid" && t("order.payPaidOnline")}
+      {state === "deposit_paid" && t("order.payDepositPaidOnline")}
       {state === "expired" && t("order.payExpired")}
       {state === "awaiting" && (
         <>

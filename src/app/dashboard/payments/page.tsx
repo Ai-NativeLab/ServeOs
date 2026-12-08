@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { requirePaymentsPermission } from "../payments-permission";
 import { listAwaitingPaymentOrders } from "@/server/ordering/service";
 import { canTransition } from "@/server/ordering/state-machine";
@@ -11,6 +12,7 @@ import { SubmitButton } from "@/components/dashboard/SubmitButton";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { resolveProofViews } from "./proof-view";
+import { amountToVerify } from "./amount-to-verify";
 
 export default async function PaymentsQueuePage() {
   const ctx = await requirePaymentsPermission();
@@ -29,6 +31,9 @@ export default async function PaymentsQueuePage() {
         title="Awaiting payment confirmation"
         description="Confirm you received the transfer, then the order proceeds. Fulfilled orders cannot be cancelled — uncollected payments on completed orders must be handled via manual write-off or refund adjustments."
       />
+      <p className="mb-4 text-sm">
+        <Link href="/dashboard/payments/outside-till" className="text-primary hover:underline">Balances collected outside the till, by day →</Link>
+      </p>
       {orders.length === 0 ? (
         <EmptyState title="Nothing awaiting confirmation" />
       ) : (
@@ -36,6 +41,7 @@ export default async function PaymentsQueuePage() {
           {orders.map((o) => {
             const canCancel = canTransition(o.status, "cancelled", o.fulfillmentType);
             const proof = proofs.get(o.id) ?? { kind: "none" as const };
+            const amount = amountToVerify(o);
             return (
               <Card key={o.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-3 text-sm">
@@ -60,7 +66,12 @@ export default async function PaymentsQueuePage() {
                 <div>
                   <div className="font-medium text-ink">#{o.orderNumber} · {o.customerName}</div>
                   <div className="text-muted-foreground">
-                    {o.paymentMethod} · ref {o.paymentReference ?? "—"} · {Number(o.total).toFixed(2)} · <span className="capitalize">{o.status}</span>
+                    {o.paymentMethod} · ref {o.paymentReference ?? "—"} · <span className="capitalize">{o.status}</span>
+                  </div>
+                  {/* #232 review: the amount this transfer must show — the deposit on a deposit order, never the whole total. */}
+                  <div className="text-ink" data-testid="amount-to-verify">
+                    {amount.label}: <span className="font-mono font-semibold">{amount.due}</span>
+                    {amount.context && <span className="text-muted-foreground"> ({amount.context})</span>}
                   </div>
                   {(proof.kind === "image" || proof.kind === "link") && (
                     <a href={proof.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">

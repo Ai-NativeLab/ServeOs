@@ -679,6 +679,9 @@ export async function reconcileMissingReceipts(
         gt(orders.placedAt, floor),
         sql`${orders.status} not in ('cancelled','rejected')`,
         sql`${orders.paymentStatus} not in ('unpaid','pending_verification')`,
+        // #232: a deposit order files its ONE receipt at full payment, not at the
+        // deposit (design §6) — `recordBalancePayment` / `addTender` enqueue it then.
+        sql`not (${orders.depositAmount} is not null and ${orders.paymentStatus} = 'partially_paid')`,
         // ANY order-carrying document satisfies this, not just an `e_receipt`.
         // ONE SALE, ONE DOCUMENT FAMILY — a B2B sale (round 2, Task 5) enqueues
         // an `e_invoice` INSTEAD of a receipt, so a `docType = 'e_receipt'`

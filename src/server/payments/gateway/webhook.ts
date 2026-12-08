@@ -12,6 +12,7 @@ import { paymentAttempts, paymentGatewayEvents, type PaymentAttempt, type Paymen
 import { loadTenantGateway, resolveDisconnectedGatewayTenant, resolveGatewayTenant } from "./config";
 import { peekWebhookAccount } from "./registry";
 import { toMinorUnits } from "./minor-units";
+import { amountDueUpFront } from "@/lib/deposit";
 import { WebhookPayloadError, WebhookSignatureError } from "./errors";
 import type { GatewayProvider, ParsedWebhook, PaymentGateway, RawWebhook } from "./types";
 
@@ -306,7 +307,11 @@ export async function decide(
   // #49 review: a not-live (test) payment pays only an attempt created in test
   // mode — i.e. the owner's preview — and never on a live connection.
   if (!p.isLive && (config.mode === "live" || attempt.mode !== "test")) return flag(tx, tenantId, order, attempt, p, "test_payment_on_live", finish);
-  if (p.amountMinor !== attempt.amountMinor || p.currency !== attempt.currency || attempt.amountMinor !== toMinorUnits(order.total)) {
+  // #232: a deposit order is paid its stored deposit up front, every other
+  // order its total — the same figure `startOrderPayment` asked the gateway for.
+  const dueUpFront = amountDueUpFront(order);
+  const isDeposit = order.depositAmount !== null;
+  if (p.amountMinor !== attempt.amountMinor || p.currency !== attempt.currency || attempt.amountMinor !== toMinorUnits(dueUpFront)) {
     return flag(tx, tenantId, order, attempt, p, "amount_mismatch", finish);
   }
   if (order.status === "cancelled" || order.status === "rejected") return flag(tx, tenantId, order, attempt, p, "paid_after_cancel", finish);
@@ -326,7 +331,7 @@ export async function decide(
   await tx.insert(orderPayments).values({
     tenantId, orderId: order.id,
     method: order.paymentMethod === "wallet" ? "wallet" : "card",
-    amount: order.total,
+    amount: dueUpFront,
     takenByUserId: null,
     clientPaymentId: `gateway:${provider}:${p.processorTxnId}`,
     gatewayProvider: provider,
@@ -340,7 +345,7 @@ export async function decide(
       attemptId: attempt.id,
     },
   });
-  const [updated] = await tx.update(orders).set({ paymentStatus: "paid", updatedAt: new Date() })
+  const [updated] = await tx.update(orders).set({ paymentStatus: isDeposit ? "partially_paid" : "paid", updatedAt: new Date() })
     .where(and(eq(orders.id, order.id), eq(orders.paymentStatus, "unpaid"))).returning();
   if (!updated) throw new Error("order payment state moved under its own row lock");
   await tx.update(paymentAttempts).set({ status: "succeeded", processorTxnId: p.processorTxnId, updatedAt: new Date() })
@@ -350,7 +355,7 @@ export async function decide(
     {
       action: "payment.gateway_captured", entityType: "order", entityId: order.id,
       summary: `Online payment confirmed by ${provider} for order #${order.orderNumber}`,
-      metadata: { provider, processorTxnId: p.processorTxnId, gatewayOrderId: p.gatewayOrderId, amount: order.total, currency: p.currency, method: order.paymentMethod, isLive: p.isLive, attemptId: attempt.id },
+      metadata: { provider, processorTxnId: p.processorTxnId, gatewayOrderId: p.gatewayOrderId, amount: dueUpFront, currency: p.currency, method: order.paymentMethod, isLive: p.isLive, attemptId: attempt.id, ...(isDeposit ? { deposit: true } : {}) },
       actorType: "system",
     },
     tx,

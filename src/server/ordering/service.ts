@@ -4,7 +4,8 @@ import { withTenant } from "@/db/with-tenant";
 import { requireFeature, incrementUsage } from "@/server/entitlements/service";
 import { getCheckoutPricing, getAllowNegativeStock } from "@/server/tenancy/settings";
 import { deductForOrderLine, reverseOrderDeductions } from "@/server/inventory/service";
-import { computeOrderTotals, computeLineTotal } from "@/lib/order-totals";
+import { computeCheckoutTotals, computeLineTotal } from "@/lib/order-totals";
+import { getPaymentMethodRule } from "@/server/payments/deposits/method-rules";
 import { computeDimensionalUnitPrice } from "@/server/catalog/dimensional-pricing";
 import { isDimensionalUom } from "@/server/catalog/uom";
 import { customers } from "@/server/customers/schema";
@@ -28,8 +29,12 @@ import { canTransition } from "./state-machine";
 import { isValidCustomerPhone, normalizePhone } from "@/lib/phone";
 import { getGatewayCheckoutTerms } from "@/server/payments/gateway/config";
 import { paymentAttempts, paymentGatewayEvents } from "@/server/payments/gateway/schema";
-import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError } from "./errors";
+import { AwaitingOnlinePaymentError, OnlinePaymentNotCancellableError, PaidOrderNotCancellableError } from "./errors";
 import { attemptInFlight } from "@/server/payments/gateway/timing";
+import { getDepositPolicy, depositRequiredByCustomerRisk } from "@/server/payments/deposits/policy";
+import { DepositPaymentMethodError, BalanceDueError, DepositNotCancellableError } from "@/server/payments/deposits/errors";
+import { orderPayments } from "@/server/pos/tender-schema";
+import { computeDeposit, depositApplies, balanceDue } from "@/lib/deposit";
 import { OrderValidationError, PrescriptionRequiredError, InvalidPhoneError, BranchNotAcceptingOrdersError, AreaNotDeliverableError, MinimumOrderNotMetError, OrderNotFoundError, InvalidTransitionError, InvalidScheduleError, TotalMismatchError, PaymentNotVerifiedError, OutOfStockError } from "./errors";
 import { recordAuditEvent, type AuditFingerprint } from "@/server/audit/service";
 import { publishTenantEvent } from "@/server/realtime/publish";
@@ -289,6 +294,14 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
   // The inventory FIFO deduction below still applies `allowNegative` on every
   // channel as the transactional backstop.
   const channel = input.channel ?? "web";
+  // #232: read outside the transaction (its own connection), web orders only.
+  // The customer-risk hook cannot assess anyone yet (no order protection), so
+  // an enabled policy applies to every shopper.
+  const depositPolicy = channel === "web" && depositRequiredByCustomerRisk({ customerId: input.customerId, customerPhone: input.customerPhone }) !== "deposit_waived"
+    ? await getDepositPolicy(tenantId)
+    : null;
+  // #232: the store's fee/discount for this payment method — web orders only.
+  const methodRule = channel === "web" ? await getPaymentMethodRule(tenantId, paymentMethod) : null;
   const refuseOutOfStock = input.replay ? false : channel === "pos" ? !allowNegative : true;
 
   let scheduledFor: Date | null = null;
@@ -552,7 +565,9 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     // discount further reduces that before computeOrderTotals — called
     // exactly once — applies the service charge and VAT to the final base.
     const orderDiscount = Math.min(Math.max(0, (input.orderDiscountAmount ?? 0) + tradeDiscountAmount), subtotal);
-    const totals = computeOrderTotals(pricing, subtotal - orderDiscount, deliveryFee);
+    // #232: computeCheckoutTotals is computeOrderTotals plus the payment-method
+    // rule (none off the web, and none for most stores — then identical).
+    const totals = computeCheckoutTotals(pricing, subtotal - orderDiscount, deliveryFee, methodRule);
 
     // The register must never quietly charge a different amount than the one
     // shown to the customer. A stale cached catalog lands here.
@@ -563,6 +578,14 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
     if (!input.replay && input.expectedTotal !== undefined && Math.abs(input.expectedTotal - totals.total) > 0.001) {
       throw new TotalMismatchError(input.expectedTotal, totals.total);
     }
+
+    // #232: the deposit, from the server's own total, decided once here and
+    // stored on the order. A deposit is paid online or by transfer — never in
+    // cash on delivery, which would make it no deposit at all.
+    const depositAmount = depositPolicy && depositApplies(depositPolicy, { channel, fulfillmentType: input.fulfillmentType, total: money(totals.total) })
+      ? computeDeposit(money(totals.total), depositPolicy.percent)
+      : null;
+    if (depositAmount !== null && paymentMethod === "cash") throw new DepositPaymentMethodError();
 
     // 5. Order number (per-tenant max+1). Acquire the per-tenant advisory lock
     // only now — after all validation I/O — so concurrent checkouts serialize
@@ -641,12 +664,15 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       vatAmount: money(totals.vatAmount),
       serviceChargeAmount: totals.serviceChargeAmount > 0 ? money(totals.serviceChargeAmount) : null,
       deliveryFee: money(totals.deliveryFee),
-      discountAmount: money(orderDiscount),
+      discountAmount: money(orderDiscount + totals.paymentMethodDiscount),
+      paymentMethodDiscount: money(totals.paymentMethodDiscount),
+      paymentMethodFee: money(totals.paymentMethodFee),
       discountReason: input.orderDiscountReason ?? null,
       total: money(totals.total),
       statusToken,
       scheduledFor,
       paymentDueAt: isGatewayPaid ? new Date(now.getTime() + gatewayWindowMinutes * 60_000) : null,
+      depositAmount,
       // Replay: the till's own clock, not whenever the reconnect happened to
       // flush this event — see the `replay` field's doc comment.
       ...(input.replay ? { placedAt: input.replay.occurredAt } : {}),
@@ -838,6 +864,7 @@ export async function expireUnpaidOnlineOrder(tenantId: string, orderId: string,
   if (!expired) return false;
   await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [orderId] });
   await publishTenantEvent(tenantId, { type: "stock.changed", entityIds: [orderId] });
+  await flagRefundDueAfterClose(expired, null);
   return true;
 }
 
@@ -852,6 +879,12 @@ export async function expireOverdueOnlineOrders(tenantId: string, now: Date = ne
   let n = 0;
   for (const o of due) if (await expireUnpaidOnlineOrder(tenantId, o.id, now)) n++;
   return n;
+}
+
+/** #232: what a deposit order still owes — its total less every tender — on the caller's transaction. */
+async function depositBalance(tx: Parameters<Parameters<typeof withTenant>[1]>[0], order: Order): Promise<string> {
+  const tenders = await tx.select({ amount: orderPayments.amount }).from(orderPayments).where(eq(orderPayments.orderId, order.id));
+  return balanceDue(order.total, tenders.map((t) => t.amount));
 }
 
 /** A card/wallet order the gateway has not (yet) confirmed payment for. */
@@ -960,7 +993,11 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
   const tenant = await getTenantById(tenantId);
   const caps = getCapabilities((tenant?.vertical ?? "restaurant") as VerticalId);
   const cancelled = await withTenant(tenantId, async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.statusToken, token)).limit(1);
+    // #232 review: LOCKED, so a merchant confirming the shopper's transfer at
+    // this moment is serialized with the cancel — whichever commits first,
+    // the other sees it. Unlocked, a confirm that landed between this read and
+    // the UPDATE below left a cancelled order holding a confirmed deposit.
+    const [order] = await tx.select().from(orders).where(eq(orders.statusToken, token)).for("update").limit(1);
     if (!order) throw new OrderNotFoundError();
     if (order.status !== "pending" || !canTransition(order.status, "cancelled", order.fulfillmentType)) {
       throw new InvalidTransitionError(order.status, "cancelled");
@@ -974,13 +1011,20 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
         .from(paymentAttempts).where(and(eq(paymentAttempts.orderId, order.id), eq(paymentAttempts.status, "created")));
       if (open.some((a) => attemptInFlight(a, order.paymentDueAt, new Date()))) throw new OnlinePaymentNotCancellableError("in_flight");
     }
-    // The status guard in the WHERE makes the UPDATE itself the serialization
-    // point: under READ COMMITTED it re-evaluates against the latest committed
-    // row version after any blocking writer commits, so exactly one concurrent
-    // writer wins and the loser sees no row.
+    // #232: confirmed money (a deposit, a verified transfer, anything the
+    // store recorded) is money the store holds — the store cancels, so it is
+    // refunded (design §5). Judged on the tenders as well as the status.
+    const [tender] = await tx.select({ id: orderPayments.id }).from(orderPayments).where(eq(orderPayments.orderId, order.id)).limit(1);
+    if (tender || !(SHOPPER_CANCELLABLE_PAYMENT as readonly string[]).includes(order.paymentStatus)) {
+      throw order.depositAmount !== null ? new DepositNotCancellableError() : new PaidOrderNotCancellableError();
+    }
+    // The guards in the WHERE make the UPDATE itself the serialization point
+    // as well (defence in depth behind the lock above): under READ COMMITTED
+    // it re-evaluates against the latest committed row version, so a payment
+    // confirmed meanwhile leaves no row to cancel.
     const [updated] = await tx.update(orders)
       .set({ status: "cancelled", cancelReason: "cancelled_by_customer", updatedAt: new Date() })
-      .where(and(eq(orders.id, order.id), eq(orders.status, "pending")))
+      .where(and(eq(orders.id, order.id), eq(orders.status, "pending"), inArray(orders.paymentStatus, SHOPPER_CANCELLABLE_PAYMENT)))
       .returning();
     if (!updated) throw new InvalidTransitionError(order.status, "cancelled");
     await restockOrderItems(tx, tenantId, order.id, caps);
@@ -1000,7 +1044,24 @@ export async function cancelOrderByToken(tenantId: string, token: string, audit?
   // kitchen as fast as any other status change — the relaxed poll is not
   // where staff should learn about it.
   await publishTenantEvent(tenantId, { type: "orders.changed", entityIds: [cancelled.id] });
+  await flagRefundDueAfterClose(cancelled, null);
   return cancelled;
+}
+
+/** Payment states a shopper may still walk away from: nothing has been confirmed. */
+const SHOPPER_CANCELLABLE_PAYMENT: ("unpaid" | "pending_verification")[] = ["unpaid", "pending_verification"];
+
+/**
+ * #232 review: EVERY path that closes a deposit order runs this after commit,
+ * so money taken by hand on a cancelled or rejected order always raises the
+ * owner's alert and the `payment.deposit_refund_due` audit event. A no-op when
+ * nothing was taken by hand (the guards above make that the normal case for
+ * the shopper and expiry paths). Never throws.
+ */
+async function flagRefundDueAfterClose(order: Pick<Order, "id" | "tenantId" | "depositAmount">, userId: string | null): Promise<void> {
+  if (order.depositAmount === null) return;
+  const { flagDepositRefundDue } = await import("@/server/payments/deposits/refund-sources");
+  await flagDepositRefundDue(order.tenantId, order.id, userId);
 }
 
 export async function getOrder(tenantId: string, orderId: string): Promise<OrderDetail> {
@@ -1036,13 +1097,16 @@ export async function listAwaitingPaymentOrders(tenantId: string): Promise<Order
 /** The compact order shape the dashboard list (SSR + polling endpoint) renders. */
 export type OrderRow = Pick<Order, "id" | "orderNumber" | "customerName" | "fulfillmentType" | "total" | "status" | "paymentStatus"> & {
   scheduledFor: string | null;
+  /** #232: what is still due on a deposit order whose deposit is in (from `orderBalances`); null otherwise. */
+  balanceDue: string | null;
 };
 
-export function toOrderRow(o: Order): OrderRow {
+export function toOrderRow(o: Order, balanceDue: string | null = null): OrderRow {
   const { id, orderNumber, customerName, fulfillmentType, total, status, paymentStatus } = o;
   return {
     id, orderNumber, customerName, fulfillmentType, total, status, paymentStatus,
     scheduledFor: o.scheduledFor ? o.scheduledFor.toISOString() : null,
+    balanceDue,
   };
 }
 
@@ -1087,6 +1151,11 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
     if (isAwaitingOnlinePayment(order) && to !== "cancelled" && to !== "rejected") {
       throw new AwaitingOnlinePaymentError(to);
     }
+    // #232: a deposit order is complete only once its balance is recorded —
+    // that is what completes the payment (dashboard "Record balance" or the till).
+    if (to === "completed" && order.depositAmount !== null && order.paymentStatus === "partially_paid") {
+      throw new BalanceDueError(await depositBalance(tx, order));
+    }
     const RELEASE_TARGETS: readonly OrderStatus[] = ["ready", "out_for_delivery", "completed"];
     if (order.paymentStatus === "pending_verification" && RELEASE_TARGETS.includes(to)) {
       throw new PaymentNotVerifiedError(to);
@@ -1121,11 +1190,16 @@ export async function transitionStatus(tenantId: string, orderId: string, to: Or
   // back through the gateway — or, if the gateway does not confirm, alerts the
   // owner. Never fails the cancel itself: the order IS cancelled either way.
   if ((to === "cancelled" || to === "rejected") && (updated.paymentMethod === "card" || updated.paymentMethod === "wallet")
-    && (updated.paymentStatus === "paid" || updated.paymentStatus === "partially_refunded")) {
+    && (updated.paymentStatus === "paid" || updated.paymentStatus === "partially_refunded"
+      // #232: a deposit captured online is refunded the same way.
+      || (updated.depositAmount !== null && updated.paymentStatus === "partially_paid"))) {
     // Imported lazily: the gateway refund module imports this one.
     const { refundCancelledOnlineOrder } = await import("@/server/payments/gateway/refunds");
     await refundCancelledOnlineOrder(tenantId, orderId, userId);
   }
+  // #232: money a deposit order took BY HAND cannot go back automatically —
+  // the owner is alerted to refund it and record that (design §5).
+  if (to === "cancelled" || to === "rejected") await flagRefundDueAfterClose(updated, userId);
   return updated;
 }
 
@@ -1146,6 +1220,9 @@ export async function markPaid(tenantId: string, orderId: string, userId: string
     }
     // #49: only the gateway's verified callback can pay an online order.
     if (isAwaitingOnlinePayment(order)) throw new AwaitingOnlinePaymentError("paid");
+    // #232: "mark paid" writes no tender, so on a deposit order it would hide
+    // the balance from every sum. The balance is recorded as a tender instead.
+    if (order.depositAmount !== null) throw new BalanceDueError(await depositBalance(tx, order));
     const [updated] = await tx.update(orders)
       .set({ paymentStatus: "paid", updatedAt: new Date() })
       .where(eq(orders.id, orderId)).returning();
@@ -1192,8 +1269,12 @@ export async function confirmOrderPayment(
     // Mirrors markPaid's terminal-state guard: a cancelled/rejected order can't be paid.
     if (order.status === "cancelled" || order.status === "rejected") throw new PaymentAlreadyResolvedError();
     // Guarded UPDATE serializes against concurrent writers (see cancelOrderByToken).
+    // #232: a confirmed offline DEPOSIT is part of the money, not all of it —
+    // it becomes a tender (so the balance, the refund ceiling and every report
+    // are sums), and the order is partially paid until the balance is recorded.
+    const isDeposit = order.depositAmount !== null;
     const [updated] = await tx.update(orders)
-      .set({ paymentStatus: "paid", updatedAt: new Date() })
+      .set({ paymentStatus: isDeposit ? "partially_paid" : "paid", updatedAt: new Date() })
       .where(and(
         eq(orders.id, orderId),
         eq(orders.paymentStatus, "pending_verification"),
@@ -1201,6 +1282,13 @@ export async function confirmOrderPayment(
       ))
       .returning();
     if (!updated) throw new PaymentAlreadyResolvedError();
+    if (isDeposit) {
+      await tx.insert(orderPayments).values({
+        tenantId, orderId, method: "other", amount: updated.depositAmount as string,
+        reference: `${updated.paymentMethod}:${updated.paymentReference ?? ""}`.slice(0, 200),
+        takenByUserId: userId, shiftId: null, clientPaymentId: `deposit:${orderId}`,
+      });
+    }
 
     // Accepting money is a financial state change with a named actor, so it
     // belongs in the chain (D1). The rejection path is audited too, via the
@@ -1221,6 +1309,7 @@ export async function confirmOrderPayment(
           paymentMethod: updated.paymentMethod,
           paymentReference: updated.paymentReference ?? null,
           total: updated.total,
+          ...(isDeposit ? { deposit: updated.depositAmount } : {}),
         },
         actorType: userId ? "user" : "system",
       },

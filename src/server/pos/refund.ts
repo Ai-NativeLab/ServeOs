@@ -18,6 +18,7 @@ import { etaSubmissions } from "@/server/fiscal/schema";
 import { notifyFiscalFailure } from "@/server/fiscal/effects";
 import { redactedCause } from "@/lib/redacted-cause";
 import { computeRefundVat } from "./refund-vat";
+import { refundableBySource } from "@/server/payments/deposits/refund-sources";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -54,6 +55,14 @@ export type RefundInput = {
   clientRefundId: string;
   shiftId?: string | null;
   grantToken?: string;
+  /**
+   * #232 review, deposit orders only: where this refund goes back — `online`
+   * through the gateway (the online deposit) or `in_person` (money taken by
+   * hand, including a card-terminal balance). Omitted, it follows how the
+   * order's card money was taken, and is refused when that is ambiguous.
+   * Ignored on every other order.
+   */
+  source?: "online" | "in_person";
 };
 
 /**
@@ -246,10 +255,20 @@ export type RefundResult = {
  * (record-sale.ts), this one runs INSIDE the refund's own transaction on
  * purpose, because the refund has not yet been handed to a customer.
  */
+/**
+ * #232: set only by `refundOrder` for a DEPOSIT order. `byHandOnly` bounds this
+ * refund by the money taken by hand (tenders with no gateway) less what was
+ * already refunded by hand — the online deposit goes back only through the
+ * gateway. `allowClosedOrder`: a cancelled deposit order still holds the
+ * money the customer paid, and recording its manual refund must be possible.
+ */
+export type DepositRefundPolicy = { byHandOnly?: boolean; allowClosedOrder?: boolean };
+
 export async function issueRefund(
   actor: RefundActor,
   input: RefundInput,
   gatewayRefund?: GatewayRefundRecord,
+  depositPolicy?: DepositRefundPolicy,
 ): Promise<RefundResult> {
   // Malformed body: a caller that omitted lines/payments gets a clean
   // PosRefundError here — the refund route maps it to 400, never a 500.
@@ -311,7 +330,7 @@ export async function issueRefund(
     // 1–2. Lock the order row and check it and the branch — see
     //      `lockRefundableOrder`.
     const order = await lockRefundableOrder(tx, actor, input.orderId, {
-      allowClosedOrder: gatewayRefund?.allowClosedOrder,
+      allowClosedOrder: gatewayRefund?.allowClosedOrder || depositPolicy?.allowClosedOrder,
     });
 
     // 3. Idempotency — INSIDE withTenant because refunds is RLS-scoped (unlike
@@ -344,6 +363,12 @@ export async function issueRefund(
     const { netPaid, items, alreadyReturned } = await checkRefundAgainstOrder(tx, {
       orderId: input.orderId, kind: input.kind, lines, thisTotal,
     });
+    if (depositPolicy?.byHandOnly) {
+      const { byHandMinor } = await refundableBySource(tx, input.orderId);
+      if (Math.round(thisTotal * 100) > byHandMinor) {
+        throw new PosRefundError("Refund exceeds what was paid in person (or by transfer) that is still refundable — the online deposit is refunded by card");
+      }
+    }
 
     // 5b. The VAT this refund takes back, computed from the order's STORED
     //     figures now that the line amounts are settled. The math itself lives

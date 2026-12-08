@@ -1,0 +1,2 @@
+ALTER TABLE "order_payments" ADD COLUMN "collected_via" text;--> statement-breakpoint
+ALTER TABLE "order_payments" ADD CONSTRAINT "order_payments_collected_via" CHECK ("order_payments"."collected_via" is null or "order_payments"."collected_via" in ('courier','bank_transfer','card_terminal','other'));

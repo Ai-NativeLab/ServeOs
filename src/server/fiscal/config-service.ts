@@ -197,7 +197,7 @@ const wireContextSchema = z.object({
   }),
   syndicateLicenseNumber: z.string().trim().optional(),
   feeLines: z
-    .object({ serviceCharge: feeLineSchema.optional(), delivery: feeLineSchema.optional() })
+    .object({ serviceCharge: feeLineSchema.optional(), delivery: feeLineSchema.optional(), paymentFee: feeLineSchema.optional() })
     .optional(),
   buyerIdThreshold: decimalSchema.optional(),
 });

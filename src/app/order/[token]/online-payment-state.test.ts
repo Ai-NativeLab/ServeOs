@@ -14,4 +14,13 @@ describe("onlinePaymentState", () => {
     expect(onlinePaymentState({ ...base, status: "cancelled", cancelReason: "payment_expired" })).toBe("expired");
     expect(onlinePaymentState({ ...base, status: "cancelled", cancelReason: "cancelled_by_customer" })).toBe("closed");
   });
+  // #232 review: a deposit paid online is not the order paid — the balance is still due.
+  it("says the deposit is paid, not the order, while a balance is due; a closed deposit order shows no panel", () => {
+    const deposit = { ...base, depositAmount: "27.00" };
+    expect(onlinePaymentState({ ...deposit, paymentStatus: "partially_paid" })).toBe("deposit_paid");
+    expect(onlinePaymentState({ ...deposit, paymentStatus: "paid", status: "completed" })).toBe("paid");
+    expect(onlinePaymentState({ ...deposit, paymentStatus: "partially_paid", status: "cancelled", cancelReason: "out_of_stock" })).toBe("closed");
+    expect(onlinePaymentState({ ...deposit, paymentStatus: "refunded", status: "cancelled", cancelReason: "out_of_stock" })).toBe("closed");
+    expect(onlinePaymentState({ ...deposit, status: "cancelled", cancelReason: "payment_expired" })).toBe("expired");
+  });
 });

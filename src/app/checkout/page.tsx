@@ -16,6 +16,7 @@ import { CheckoutForm, type SlotOption } from "./CheckoutForm";
 import { isEtaActivated } from "@/server/fiscal/enqueue";
 import { getCheckoutGatewayMethods } from "@/server/payments/gateway/config";
 import { PREVIEW_COOKIE, verifyPreviewToken } from "@/server/payments/gateway/preview";
+import { getDepositPolicy, checkoutPaymentMethodRules } from "@/server/payments/deposits";
 
 export default async function CheckoutPage({
   searchParams,
@@ -47,7 +48,7 @@ export default async function CheckoutPage({
   const caps = getCapabilities(tenant.vertical as VerticalId);
   // #49 review: a test-mode gateway is shown only to the owner's verified preview.
   const gatewayPreview = verifyPreviewToken((await cookies()).get(PREVIEW_COOKIE)?.value, tenant.id);
-  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, gatewayMethods] = await Promise.all([
+  const [branches, pricing, offlineMethods, me, rxProductIds, fiscalEnabled, gatewayMethods, depositPolicy, methodRules] = await Promise.all([
     listBranches(tenant.id),
     getCheckoutPricing(tenant.id),
     // #174 last AC: a stored row that fails validation is warned about in
@@ -67,6 +68,10 @@ export default async function CheckoutPage({
     tenant.country === "EG" ? isEtaActivated(tenant.id) : false,
     // #49: empty unless the store connected its own Paymob account.
     getCheckoutGatewayMethods(tenant.id, { preview: gatewayPreview }),
+    // #232: shown so the shopper sees the deposit before paying; placeOrder recomputes it.
+    getDepositPolicy(tenant.id),
+    // #232 review: a fee is not charged while the store files ETA e-receipts.
+    checkoutPaymentMethodRules(tenant.id),
   ]);
   // No silent fallback: resolve only an explicit ?branch= or the single branch.
   const branch =
@@ -127,6 +132,8 @@ export default async function CheckoutPage({
           customer={me ? { id: me.id, name: me.name, email: me.email } : null}
           country={tenant.country}
           rxProductIds={rxProductIds}
+          depositPolicy={depositPolicy}
+          methodRules={Object.fromEntries(methodRules.map(({ method, kind, valueType, value }) => [method, { kind, valueType, value }]))}
         />
       </div>
     </main>

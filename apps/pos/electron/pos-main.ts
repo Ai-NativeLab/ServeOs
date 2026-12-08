@@ -1026,6 +1026,31 @@ export class PosMain {
     return { ok: true, status: body.status ?? toStatus };
   }
 
+  /**
+   * #232: takes the BALANCE of a deposit order in cash at the till — one tender
+   * of the amount the server listed (`balanceDue`), through the same payments
+   * route as any added tender. The server caps it at what is owed, refuses an
+   * unconfirmed deposit and needs an open drawer for cash.
+   */
+  async collectBalance(orderId: string, balance: string): Promise<AdvanceOrderResult> {
+    if (!this.device) return { ok: false, code: "error", message: "Not paired" };
+    const amount = Number(balance);
+    if (!/^\d+(\.\d{1,2})?$/.test(balance) || !(amount > 0)) return { ok: false, code: "error", message: "Nothing to collect" };
+    let res: Response;
+    try {
+      res = await fetch(`${this.baseUrl}/api/pos/v1/sales/${encodeURIComponent(orderId)}/payments`, {
+        method: "POST",
+        headers: this.authHeaders(),
+        body: JSON.stringify({ method: "cash", amount, clientPaymentId: crypto.randomUUID() }),
+      });
+    } catch {
+      return { ok: false, code: "offline", message: "Could not reach the server — try again" };
+    }
+    const body = (await res.json().catch(() => ({}))) as { paymentStatus?: string; error?: string; code?: string };
+    if (!res.ok) return { ok: false, code: body.code ?? "error", message: body.error ?? `Could not record the balance (${res.status})` };
+    return { ok: true, status: body.paymentStatus ?? "paid" };
+  }
+
   /** Finalized-sale search. Only pos:sell is needed to LOOK a sale up — the
    *  privileged refund step is resolved server-side via issueRefund. */
   async listSales(search: SalesSearch = {}): Promise<SalesRow[]> {

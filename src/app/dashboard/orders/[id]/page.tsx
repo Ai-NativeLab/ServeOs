@@ -5,8 +5,12 @@ import { getOrder } from "@/server/ordering/service";
 import { getSale } from "@/server/pos/sales-history";
 import { nextStatuses } from "@/server/ordering/state-machine";
 import type { OrderStatus } from "@/server/ordering/schema";
-import { transitionOrderAction, markPaidAction } from "./actions";
+import { transitionOrderAction, markPaidAction, recordBalanceAction } from "./actions";
+import { randomUUID } from "node:crypto";
+import { balanceDue } from "@/lib/deposit";
+import { depositRefundSplit } from "@/server/payments/deposits";
 import { RefundForm } from "./RefundForm";
+import { amountToVerify } from "../../payments/amount-to-verify";
 import { orderRefundsViaGateway, listUnsettledGatewayRefunds } from "@/server/payments/gateway/refunds";
 import { resolveGatewayRefundAction } from "./refund-actions";
 import { B2bInvoiceForm } from "./B2bInvoiceForm";
@@ -50,11 +54,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
   // release targets and say why; cancel/reject stay available so a blocked
   // order is never stuck.
   const releaseBlocked = order.paymentStatus === "pending_verification";
+  const toVerify = amountToVerify(order);
   const RELEASE_TARGETS: OrderStatus[] = ["ready", "out_for_delivery", "completed"];
   const actions = releaseBlocked
     ? nextStatuses(order.status, order.fulfillmentType).filter((to) => !RELEASE_TARGETS.includes(to))
     : nextStatuses(order.status, order.fulfillmentType);
-  const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected");
+  // #232: a deposit order's balance — recorded below; until then it cannot be completed.
+  const depositBalance = order.depositAmount !== null ? balanceDue(order.total, sale.tenders.map((t) => t.amount)) : null;
+  const balanceOpen = depositBalance !== null && order.paymentStatus === "partially_paid" && order.status !== "cancelled" && order.status !== "rejected";
+  const depositSplit = order.depositAmount !== null ? await depositRefundSplit(tenantId, id) : null;
+  const advance = actions.filter((to) => to !== "cancelled" && to !== "rejected" && !(balanceOpen && to === "completed"));
   const danger = actions.filter((to) => to === "cancelled" || to === "rejected");
   const netPaidRemaining = Math.round(
     (sale.tenders.reduce((s, t) => s + Number(t.amount), 0) -
@@ -161,6 +170,15 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
                 <span className="font-medium">Total</span>
                 <span className="font-display text-xl font-bold">{Number(order.total).toFixed(2)}</span>
               </div>
+              {order.depositAmount !== null && depositBalance !== null && (
+                <>
+                  <div className="flex justify-between"><span>Deposit ({order.paymentStatus === "unpaid" || order.paymentStatus === "pending_verification" ? "not confirmed yet" : "paid"})</span><span className="font-mono">{Number(order.depositAmount).toFixed(2)}</span></div>
+                  <div className="flex justify-between font-medium text-ink">
+                    <span>Balance due on {order.fulfillmentType === "delivery" ? "delivery" : "pickup"}</span>
+                    <span className="font-mono">{Number(depositBalance).toFixed(2)}</span>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </Card>
@@ -174,10 +192,26 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         ))}
         {releaseBlocked && (
           <span className="self-center rounded-md border border-status-danger-fg/30 bg-status-danger-fg/10 px-3 py-1.5 text-xs font-medium text-status-danger-fg">
-            Resolve the payment in the <Link href="/dashboard/payments" className="underline">payments queue</Link> before handing over.
+            Resolve the payment in the <Link href="/dashboard/payments" className="underline">payments queue</Link> before handing over
+            {" "}({toVerify.label.toLowerCase()}: {toVerify.due}{toVerify.context ? `, ${toVerify.context}` : ""}).
           </span>
         )}
-        {order.paymentStatus === "unpaid" && (
+        {balanceOpen && (
+          <ToastForm action={recordBalanceAction.bind(null, id)} successMessage="Balance recorded — order paid" className="flex flex-wrap items-center gap-2">
+            <input type="hidden" name="clientPaymentId" value={`dash:${randomUUID()}`} />
+            {/* #232 review: money recorded here is OUTSIDE the till (no shift, no X/Z) — never plain cash. Counter cash is taken at the till. */}
+            <select name="collectedVia" defaultValue="courier" aria-label="Balance collected" className="h-9 rounded-md border border-input bg-transparent px-2 text-sm">
+              <option value="courier">Collected by courier</option>
+              <option value="bank_transfer">Bank transfer</option>
+              <option value="card_terminal">Card terminal</option>
+              <option value="other">Other</option>
+            </select>
+            <input name="reference" required placeholder="Reference (courier, transfer or slip no.)" className="h-9 w-64 rounded-md border border-input bg-transparent px-2 text-sm" />
+            <SubmitButton>Record balance {Number(depositBalance).toFixed(2)}</SubmitButton>
+            <span className="w-full text-xs text-muted-foreground">Cash at the counter? Take it at the till so it is in the shift. Balances recorded here appear in the <Link href="/dashboard/payments/outside-till" className="underline">collected outside the till</Link> report.</span>
+          </ToastForm>
+        )}
+        {order.paymentStatus === "unpaid" && order.depositAmount === null && (
           <ToastForm action={markPaidAction.bind(null, id)} successMessage="Order marked paid">
             <SubmitButton variant="outline">Mark paid</SubmitButton>
           </ToastForm>
@@ -291,14 +325,16 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       )}
 
       {/* #49 review: a cancelled/rejected order paid online still holds the customer's money — it stays refundable through the gateway. */}
-      {canRefund && netPaidRemaining > 0.001 && ((order.status !== "cancelled" && order.status !== "rejected") || onlineRefund) && (
+      {/* #232: a deposit order is refunded once it is cancelled or fully paid — never while it is going ahead on its deposit. */}
+      {canRefund && netPaidRemaining > 0.001 && !balanceOpen && ((order.status !== "cancelled" && order.status !== "rejected") || onlineRefund || order.depositAmount !== null) && (
         <RefundForm
           orderId={id}
           items={sale.items.map((i) => ({ id: i.id, nameEn: i.nameEn, quantity: i.quantity, lineTotal: i.lineTotal }))}
           priorLineQtys={priorLineQtys}
           netPaidRemaining={netPaidRemaining}
           onlineMethod={onlineRefund?.method ?? null}
-          voidable={onlineRefund?.method === "card" && sale.refunds.length === 0}
+          voidable={onlineRefund?.method === "card" && sale.refunds.length === 0 && order.depositAmount === null}
+          depositSplit={depositSplit}
         />
       )}
 

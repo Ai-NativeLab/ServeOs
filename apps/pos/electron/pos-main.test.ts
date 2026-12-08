@@ -427,3 +427,33 @@ describe("saleFiscalStatus", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("collecting the balance of a deposit order (#232)", () => {
+  it("posts ONE cash tender of the balance shown to the order's payments route", async () => {
+    const pos = await pairedPos(BACKEND_A);
+    const fetchFn = stubFetch(jsonResponse(200, { orderId: "order-1", paymentStatus: "paid", paidAmount: 136.8, total: 136.8 }));
+
+    const res = await pos.collectBalance("order-1", "109.80");
+
+    expect(res).toEqual({ ok: true, status: "paid" });
+    const [url, init] = fetchFn.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${BACKEND_A}/api/pos/v1/sales/order-1/payments`);
+    expect(init.method).toBe("POST");
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ method: "cash", amount: 109.8 });
+    expect(typeof body.clientPaymentId).toBe("string");
+  });
+
+  it("hands the server's refusal to the renderer (no shift, deposit not confirmed)", async () => {
+    const pos = await pairedPos(BACKEND_A);
+    stubFetch(jsonResponse(409, { error: "Open a shift before taking cash" }));
+    expect(await pos.collectBalance("order-1", "109.80")).toEqual({ ok: false, code: "error", message: "Open a shift before taking cash" });
+  });
+
+  it("refuses a malformed amount without calling the server", async () => {
+    const pos = await pairedPos(BACKEND_A);
+    const fetchFn = stubFetch();
+    expect((await pos.collectBalance("order-1", "abc")).ok).toBe(false);
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+});
