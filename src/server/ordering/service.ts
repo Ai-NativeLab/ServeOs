@@ -644,6 +644,7 @@ export async function placeOrder(tenantId: string, input: PlaceOrderInput): Prom
       // G14: the funnel's `order_placed`, first-party ids only.
       await recordOrderFunnelEvent(tx, tenantId, order.id, "order_placed", {
         visitorId: input.attribution.visitorId ?? null, sessionId: input.attribution.funnelSessionId ?? null,
+        declined: input.attribution.funnelDeclined === true,
       });
     }
 

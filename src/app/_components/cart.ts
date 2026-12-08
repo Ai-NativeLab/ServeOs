@@ -8,7 +8,7 @@ function trackAdd(item: { productId: string; variantId?: string | null }, name: 
   if (quantity <= 0) return;
   emitStorefrontEvent({
     name: "add_to_cart",
-    items: [{ id: catalogItemId(item), name, price: unitPrice, quantity }],
+    items: [{ id: catalogItemId(item), productId: item.productId, name, price: unitPrice, quantity }],
     value: Math.round(unitPrice * quantity * 100) / 100,
   });
 }

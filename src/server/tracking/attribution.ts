@@ -25,6 +25,8 @@ export type OrderAttributionInput = {
   visitorId?: string | null;
   /** G14: the funnel session cookie (`serveos_fsid`); used only for the funnel's `order_placed`. */
   funnelSessionId?: string | null;
+  /** G14: the shopper explicitly declined (`serveos_consent=denied`): no funnel event for this order. */
+  funnelDeclined?: boolean;
 };
 
 const bound = (v: string | null | undefined, max: number) => (typeof v === "string" && v !== "" ? v.slice(0, max) : null);

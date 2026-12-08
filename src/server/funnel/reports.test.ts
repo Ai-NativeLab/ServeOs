@@ -6,7 +6,9 @@ import { sanitizeAttribution } from "@/lib/tracking/attribution";
 import { seedTrackingStore, webOrder } from "@/server/tracking/test-helpers";
 import { recordBeaconEvent } from "./record";
 import { rollUpAndPurgeFunnel } from "./retention";
-import { getFunnelReport, parseFunnelRange, localToday } from "./reports";
+import { getFunnelReport, parseFunnelRange, localToday, SOURCE_PAGE_SIZE } from "./reports";
+import { withTenant } from "@/db/with-tenant";
+import { funnelRollupState, funnelSourceDaily } from "./schema";
 
 const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
@@ -30,7 +32,7 @@ describe("G14 done-when: the funnel report", () => {
     const { tenant, branch, pizza } = await seedTrackingStore("fn-report");
     const [owner] = await db.insert(users).values({ tenantId: tenant.id, name: "Owner" }).returning();
     const beacon = (n: number, event: "visit" | "product_view" | "add_to_cart" | "checkout_start", source: string | null = null, campaign: string | null = null) =>
-      recordBeaconEvent(tenant.id, { visitorId: uuid(n), sessionId: uuid(100 + n), newSession: event === "visit" }, {
+      recordBeaconEvent(tenant.id, { visitorId: uuid(n), sessionId: uuid(100 + n) }, {
         event, productId: event === "visit" ? null : pizza.id, source: event === "visit" ? (source ?? "direct") : null, campaign,
       });
     // Ten sessions visit (six from the Eid campaign); six view; four add; three start checkout; two order.
@@ -60,7 +62,8 @@ describe("G14 done-when: the funnel report", () => {
     // Which campaign brings completed orders.
     const eidRow = report.sources.find((s) => s.source === "facebook" && s.campaign === "eid")!;
     expect(eidRow).toMatchObject({ visits: 6, ordersPlaced: 2, ordersCompleted: 1, deliveredShare: 0.5, netRevenue: 200 });
-    expect(report.sources.find((s) => s.source === "direct")).toMatchObject({ visits: 4, ordersPlaced: 0 });
+    // Four direct visits and no orders: under the threshold, so grouped as "other".
+    expect(report.sources.find((s) => s.source === "other")).toMatchObject({ visits: 4, ordersPlaced: 0 });
     expect(report.sources[0].campaign).toBe("eid");
 
     const p = report.products.find((x) => x.productId === pizza.id)!;
@@ -70,9 +73,9 @@ describe("G14 done-when: the funnel report", () => {
   it("gives the same answer from rollups as from raw events", async () => {
     const { tenant, pizza } = await seedTrackingStore("fn-same");
     for (let n = 1; n <= 3; n++) {
-      await recordBeaconEvent(tenant.id, { visitorId: uuid(n), sessionId: uuid(100 + n), newSession: true, now: new Date("2026-12-03T10:00:00Z") },
+      await recordBeaconEvent(tenant.id, { visitorId: uuid(n), sessionId: uuid(100 + n), now: new Date("2026-12-03T10:00:00Z") },
         { event: "visit", productId: null, source: "tiktok", campaign: "launch" });
-      await recordBeaconEvent(tenant.id, { visitorId: uuid(n), sessionId: uuid(100 + n), newSession: false, now: new Date("2026-12-03T10:01:00Z") },
+      await recordBeaconEvent(tenant.id, { visitorId: uuid(n), sessionId: uuid(100 + n), now: new Date("2026-12-03T10:01:00Z") },
         { event: "product_view", productId: pizza.id, source: null, campaign: null });
     }
     const range = { from: "2026-12-01", to: "2026-12-05" };
@@ -84,5 +87,25 @@ describe("G14 done-when: the funnel report", () => {
     expect(rolled.products).toEqual(live.products);
     expect(rolled.sources).toEqual(live.sources);
     expect(rolled.totals.visits).toBe(3);
+  });
+
+  it("folds a flood of made-up sources with no orders into one \"other\" line, and paginates the rest", async () => {
+    const { tenant } = await seedTrackingStore("fn-flood");
+    const day = "2026-12-03";
+    await withTenant(tenant.id, async (tx) => {
+      // 200 junk labels with one visit each, and 30 real campaigns with ten.
+      await tx.insert(funnelSourceDaily).values(Array.from({ length: 200 }, (_, i) => ({ tenantId: tenant.id, day, source: `junk${i}`, campaign: `x${i}`, visits: 1 })));
+      await tx.insert(funnelSourceDaily).values(Array.from({ length: 30 }, (_, i) => ({ tenantId: tenant.id, day, source: "facebook", campaign: `c${String(i).padStart(2, "0")}`, visits: 10 })));
+      await tx.insert(funnelRollupState).values({ tenantId: tenant.id, rolledThrough: "2026-12-05" });
+    });
+    const range = { from: "2026-12-01", to: "2026-12-05" };
+    const first = await getFunnelReport(tenant.id, range);
+    expect(first.sourcePage).toEqual({ page: 0, pageSize: SOURCE_PAGE_SIZE, total: 31 });
+    expect(first.sources).toHaveLength(SOURCE_PAGE_SIZE);
+    const second = await getFunnelReport(tenant.id, range, { sourcePage: 1 });
+    expect(second.sources).toHaveLength(31 - SOURCE_PAGE_SIZE);
+    const all = [...first.sources, ...second.sources];
+    expect(all.filter((s) => s.source === "other")).toEqual([expect.objectContaining({ source: "other", campaign: "", visits: 200 })]);
+    expect(all.some((s) => s.source.startsWith("junk"))).toBe(false);
   });
 });

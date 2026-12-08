@@ -1,5 +1,5 @@
 import { requireReportsPermission, canFinancialReports } from "../reports-permission";
-import { getFunnelReport, parseFunnelRange, localToday, type FunnelReport } from "@/server/funnel";
+import { getFunnelReport, parseFunnelRange, parseSourcePage, localToday, SOURCE_MIN_VISITS, type FunnelReport } from "@/server/funnel";
 import { PageHeader } from "@/components/dashboard/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -12,11 +12,11 @@ import { ReportsNav } from "../ReportsNav";
 const pct = (v: number | null) => (v === null ? "—" : `${(v * 100).toFixed(1)}%`);
 
 /** G14: where shoppers drop off, and which campaign brings completed orders. */
-export default async function FunnelPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string }> }) {
+export default async function FunnelPage({ searchParams }: { searchParams: Promise<{ from?: string; to?: string; sources?: string }> }) {
   const ctx = await requireReportsPermission();
   const params = await searchParams;
   const range = parseFunnelRange(params, localToday(ctx.tenant.timezone));
-  const report = await getFunnelReport(ctx.tenantId, range);
+  const report = await getFunnelReport(ctx.tenantId, range, { sourcePage: parseSourcePage(params.sources) });
   const money = canFinancialReports(ctx);
 
   return (
@@ -36,9 +36,9 @@ export default async function FunnelPage({ searchParams }: { searchParams: Promi
         <FunnelSteps report={report} />
         <Card className="grid grid-cols-2 gap-4 p-5 sm:grid-cols-4" data-testid="funnel-kpis">
           <Kpi label="Conversion rate" value={pct(report.conversionRate)} hint="Sessions with an order ÷ visits" />
-          <Kpi label="Orders placed" value={String(report.orders.placed)} />
-          <Kpi label="Delivered share" value={pct(report.orders.deliveredShare)} hint="Completed ÷ placed" />
-          {money && <Kpi label="Net revenue" value={formatMoney(report.orders.netRevenue, report.currency)} hint="Completed orders, net of VAT, delivery and refunds" />}
+          <Kpi label="Orders placed" value={String(report.orders.placed)} hint="Web orders placed in the range" />
+          <Kpi label="Delivered share" value={pct(report.orders.deliveredShare)} hint="Of those, now completed ÷ placed" />
+          {money && <Kpi label="Net revenue" value={formatMoney(report.orders.netRevenue, report.currency)} hint="Completed orders: goods after discounts, excluding VAT and delivery, minus refunds" />}
         </Card>
         <SourcesTable report={report} money={money} />
         <ProductsTable report={report} />
@@ -89,9 +89,15 @@ function FunnelSteps({ report }: { report: FunnelReport }) {
 }
 
 function SourcesTable({ report, money }: { report: FunnelReport; money: boolean }) {
+  const { page, pageSize, total } = report.sourcePage;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  const link = (p: number) => `?${new URLSearchParams({ from: report.range.from, to: report.range.to, sources: String(p + 1) })}`;
   return (
     <Card className="p-5" data-testid="funnel-sources">
       <h2 className="mb-2 font-semibold">Sources and campaigns</h2>
+      <p className="mb-2 text-xs text-muted-foreground">
+        Sources and campaigns with no orders and fewer than {SOURCE_MIN_VISITS} visits are grouped as “other”.
+      </p>
       {report.sources.length === 0 ? <p className="text-sm text-muted-foreground">No visits or orders in this range.</p> : (
         <Table>
           <TableHeader><TableRow>
@@ -112,6 +118,13 @@ function SourcesTable({ report, money }: { report: FunnelReport; money: boolean 
             ))}
           </TableBody>
         </Table>
+      )}
+      {pages > 1 && (
+        <nav className="mt-3 flex items-center gap-3 text-sm" aria-label="Sources pages" data-testid="funnel-sources-pages">
+          {page > 0 ? <a className="underline" href={link(page - 1)}>Previous</a> : <span className="text-muted-foreground">Previous</span>}
+          <span className="tabular-nums">Page {page + 1} of {pages}</span>
+          {page + 1 < pages ? <a className="underline" href={link(page + 1)}>Next</a> : <span className="text-muted-foreground">Next</span>}
+        </nav>
       )}
     </Card>
   );
@@ -148,12 +161,16 @@ function DailyTable({ report }: { report: FunnelReport }) {
   return (
     <Card className="p-5" data-testid="funnel-daily">
       <h2 className="mb-2 font-semibold">By day</h2>
+      <p className="mb-2 text-xs text-muted-foreground">
+        A session counts on the day it started, even if it ran past midnight. Orders count on the day they were placed;
+        “of which completed” are those orders now completed, the same figures as the totals above.
+      </p>
       {report.days.length === 0 ? <p className="text-sm text-muted-foreground">No activity in this range.</p> : (
         <Table>
           <TableHeader><TableRow>
             <TableHead>Day</TableHead><TableHead className="text-right">Visits</TableHead><TableHead className="text-right">Product views</TableHead>
             <TableHead className="text-right">Add to cart</TableHead><TableHead className="text-right">Checkouts</TableHead>
-            <TableHead className="text-right">Orders</TableHead><TableHead className="text-right">Completed</TableHead><TableHead className="text-right">Conversion</TableHead>
+            <TableHead className="text-right">Orders placed</TableHead><TableHead className="text-right">Of which completed</TableHead><TableHead className="text-right">Conversion</TableHead>
           </TableRow></TableHeader>
           <TableBody>
             {report.days.map((d) => (

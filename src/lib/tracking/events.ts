@@ -19,6 +19,9 @@ export type TrackedItem = {
   /** True when `id` is a product whose variant is not chosen yet: the feeds
    *  list it only as `item_group_id`, so it is sent as a product group. */
   group?: boolean;
+  /** The product a variant id belongs to (first-party funnel steps are per
+   *  product); absent when `id` is the product itself. */
+  productId?: string;
 };
 
 /**

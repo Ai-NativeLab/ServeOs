@@ -100,7 +100,8 @@ export async function POST(req: NextRequest) {
     // event needs about the browser. Consent is the shopper's cookie, never a
     // body field.
     attribution: (() => {
-      const adConsent = hasAdConsent(parseConsent(jar.get(CONSENT_COOKIE)?.value));
+      const consent = parseConsent(jar.get(CONSENT_COOKIE)?.value);
+      const adConsent = hasAdConsent(consent);
       return {
         data: sanitizeAttribution(body.attribution),
         adConsent,
@@ -119,6 +120,8 @@ export async function POST(req: NextRequest) {
         visitorId: parseVisitorId(jar.get(VISITOR_COOKIE)?.value),
         // G14: the funnel session the order closes (a random first-party id).
         funnelSessionId: parseVisitorId(jar.get(FUNNEL_SESSION_COOKIE)?.value),
+        // G14: an explicit decline stops funnel recording for this browser.
+        funnelDeclined: consent === "denied",
       };
     })(),
     // Storefront placement — the actor stays a `customer`; capture the request

@@ -1,20 +1,26 @@
 import { test, expect } from "@playwright/test";
 
 // Requires: `npm run db:seed` (owner@roma.com / owner1234, slug roma).
-// G14 (#241): a shopper's visit to the storefront reaches the first-party
+// G14 (#241): shoppers' visits to the storefront reach the first-party
 // beacon, and the owner sees it on Analytics → Funnel with the drop-off steps,
 // the campaign table and the per-day table.
 
-test("a storefront visit shows up on the owner's funnel report", async ({ page, browser }) => {
-  const shopper = await browser.newContext();
-  const shop = await shopper.newPage();
-  const beacon = shop.waitForRequest((r) => r.url().endsWith("/api/funnel") && r.method() === "POST");
-  await shop.goto("http://roma.serveos.localhost:3000/?utm_source=e2e&utm_campaign=funnel-check");
-  const req = await beacon;
-  // navigator.sendBeacon's body is not exposed to Playwright; the campaign row
-  // on the report below proves what was sent.
-  expect((await req.response())?.status()).toBe(204);
-  await shopper.close();
+test("storefront visits show up on the owner's funnel report", async ({ page, browser }) => {
+  // Five shoppers (five sessions) from one campaign: a campaign with no orders
+  // and fewer than five visits is folded into "other" on the report.
+  for (let i = 0; i < 5; i++) {
+    const shopper = await browser.newContext();
+    const shop = await shopper.newPage();
+    const beacon = shop.waitForRequest((r) => r.url().endsWith("/api/funnel") && r.method() === "POST");
+    await shop.goto("http://roma.serveos.localhost:3000/?utm_source=e2e&utm_campaign=funnel-check");
+    // The server-rendered page carries the token the beacon must present.
+    await expect(shop.locator("body")).toHaveAttribute("data-funnel-token", /\S+/);
+    const req = await beacon;
+    // navigator.sendBeacon's body is not exposed to Playwright; the campaign
+    // row on the report below proves what was recorded.
+    expect((await req.response())?.status()).toBe(204);
+    await shopper.close();
+  }
 
   await page.goto("/login");
   await page.getByPlaceholder("e.g. roma").fill("roma");

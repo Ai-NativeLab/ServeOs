@@ -143,7 +143,7 @@ export function CheckoutForm({
   useEffect(() => {
     if (checkoutTracked.current || cart.lines.length === 0) return;
     checkoutTracked.current = true;
-    const items = cart.lines.map((l) => ({ id: catalogItemId(l), name: l.nameEn, price: l.unitPrice, quantity: l.quantity }));
+    const items = cart.lines.map((l) => ({ id: catalogItemId(l), productId: l.productId, name: l.nameEn, price: l.unitPrice, quantity: l.quantity }));
     emitStorefrontEvent({ name: "initiate_checkout", items, value: itemsValue(items) });
   }, [cart.lines]);
 

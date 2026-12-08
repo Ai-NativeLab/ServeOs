@@ -1,10 +1,12 @@
-import { and, count, eq, gte } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { withTenant, type Tx } from "@/db/with-tenant";
 import { products } from "@/server/catalog/schema";
 import { orderAttribution } from "@/server/tracking/schema";
-import { normalizeSourceFilter } from "@/lib/tracking/attribution";
+import { normalizeCampaign, normalizeSource } from "@/lib/funnel/labels";
 import { parseVisitorId } from "@/lib/tracking/visitor";
 import { BEACON_EVENTS, type BeaconEventName } from "@/lib/funnel/beacon";
+import { takeFunnelBudget, VISITOR_EVENTS_PER_MINUTE } from "./budget";
+import { visitorHash } from "./keys";
 import { funnelEvents } from "./schema";
 
 /**
@@ -15,18 +17,20 @@ import { funnelEvents } from "./schema";
  * (allowlisted in `audit/coverage.ts`, as the payment-proof upload is). The
  * order events ride on the order's own transaction, beside `order.placed` /
  * `order.status_changed`.
+ *
+ * Nothing stored identifies a person: the visitor is a per-day salted hash
+ * (`./keys`), labels are normalised with email- or phone-like values dropped
+ * (`@/lib/funnel/labels`).
  */
-
-/** Per visitor, per minute (spec A5). */
-export const VISITOR_EVENTS_PER_MINUTE = 60;
-const CAMPAIGN_MAX = 200;
-const CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g;
+export { VISITOR_EVENTS_PER_MINUTE };
 
 export type BeaconInput = {
   event: BeaconEventName;
   productId: string | null;
   source: string | null;
   campaign: string | null;
+  /** The page token the server-rendered page issued (verified by the route). */
+  token: string | null;
 };
 
 /** The beacon body (already size-bounded by the route), or null when malformed. */
@@ -43,57 +47,63 @@ export function parseBeaconBody(raw: string): BeaconInput | null {
   if (!event) return null;
   const productId = parseVisitorId(typeof b.p === "string" ? b.p : null);
   if (event !== "visit" && !productId) return null;
-  const campaign = typeof b.c === "string" ? b.c.replace(CONTROL, "").trim().slice(0, CAMPAIGN_MAX).trim() || null : null;
+  const visit = event === "visit";
   return {
     event,
-    productId: event === "visit" ? null : productId,
-    source: event === "visit" ? (normalizeSourceFilter(typeof b.s === "string" ? b.s : null) ?? "direct") : null,
-    campaign: event === "visit" ? campaign : null,
+    productId: visit ? null : productId,
+    source: visit ? normalizeSource(typeof b.s === "string" ? b.s : null) : null,
+    campaign: visit ? normalizeCampaign(typeof b.c === "string" ? b.c : null) : null,
+    token: typeof b.k === "string" && b.k.length <= 80 ? b.k : null,
   };
 }
 
 export type BeaconOutcome = "recorded" | "duplicate_visit" | "rate_limited" | "unknown_product";
 
 /**
- * Records one beacon event for a known visitor. `newSession` says whether the
- * request arrived without a live session cookie: a visit is recorded only
- * then, so a visit is a session start (spec A4).
+ * Records one beacon event for a known visitor in a known session (or none:
+ * only a visit starts a session, so another event without one is recorded
+ * with no session). A second visit in a session is dropped by the database
+ * (one visit per session, a unique index), atomically.
  */
 export async function recordBeaconEvent(
   tenantId: string,
-  ctx: { visitorId: string; sessionId: string; newSession: boolean; now?: Date },
-  input: BeaconInput,
+  ctx: { visitorId: string; sessionId: string | null; now?: Date },
+  input: Pick<BeaconInput, "event" | "productId" | "source" | "campaign">,
 ): Promise<BeaconOutcome> {
   const now = ctx.now ?? new Date();
-  if (input.event === "visit" && !ctx.newSession) return "duplicate_visit";
+  const hash = await visitorHash(ctx.visitorId, now);
+  if (!(await takeFunnelBudget(`v:${tenantId}:${hash}`, VISITOR_EVENTS_PER_MINUTE, now))) return "rate_limited";
   return withTenant(tenantId, async (tx) => {
-    const [{ n }] = await tx.select({ n: count() }).from(funnelEvents).where(and(
-      eq(funnelEvents.tenantId, tenantId), eq(funnelEvents.visitorId, ctx.visitorId),
-      gte(funnelEvents.occurredAt, new Date(now.getTime() - 60_000)),
-    ));
-    if (Number(n) >= VISITOR_EVENTS_PER_MINUTE) return "rate_limited";
     if (input.productId) {
       const [p] = await tx.select({ id: products.id }).from(products)
         .where(and(eq(products.tenantId, tenantId), eq(products.id, input.productId))).limit(1);
       if (!p) return "unknown_product";
     }
-    await tx.insert(funnelEvents).values({
-      tenantId, occurredAt: now, event: input.event, visitorId: ctx.visitorId, sessionId: ctx.sessionId,
+    const inserted = await tx.insert(funnelEvents).values({
+      tenantId, occurredAt: now, event: input.event, visitorHash: hash, sessionId: ctx.sessionId,
       productId: input.productId, source: input.source, campaign: input.campaign,
-    });
-    return "recorded";
+    }).onConflictDoNothing().returning({ id: funnelEvents.id });
+    return inserted.length > 0 ? "recorded" : "duplicate_visit";
   });
 }
 
 /**
  * `order_placed` / `order_completed` for a WEB order, on the order's own
- * transaction. The visitor id comes from the order's attribution row when the
- * caller does not have it (completion happens in the dashboard, days later).
+ * transaction. `order_placed` is skipped when the shopper declined (the order
+ * route passes `declined`); `order_completed` only follows an `order_placed`
+ * that was recorded, so a declined shopper's order leaves no funnel trace.
  */
 export async function recordOrderFunnelEvent(
   tx: Tx, tenantId: string, orderId: string, event: "order_placed" | "order_completed",
-  ids: { visitorId?: string | null; sessionId?: string | null } = {},
+  ids: { visitorId?: string | null; sessionId?: string | null; declined?: boolean } = {},
 ): Promise<void> {
+  if (ids.declined) return;
+  const now = new Date();
+  if (event === "order_completed") {
+    const [placed] = await tx.select({ id: funnelEvents.id }).from(funnelEvents)
+      .where(and(eq(funnelEvents.orderId, orderId), eq(funnelEvents.event, "order_placed"))).limit(1);
+    if (!placed) return;
+  }
   // Re-validated here: the caller's ids come from cookies, and a malformed one
   // must cost the order nothing (it is simply not linked).
   let visitorId = parseVisitorId(ids.visitorId);
@@ -102,5 +112,9 @@ export async function recordOrderFunnelEvent(
       .where(eq(orderAttribution.orderId, orderId)).limit(1);
     visitorId = a?.visitorId ?? null;
   }
-  await tx.insert(funnelEvents).values({ tenantId, event, orderId, visitorId, sessionId: parseVisitorId(ids.sessionId) });
+  await tx.insert(funnelEvents).values({
+    tenantId, event, orderId, occurredAt: now,
+    visitorHash: visitorId ? await visitorHash(visitorId, now) : null,
+    sessionId: event === "order_placed" ? parseVisitorId(ids.sessionId) : null,
+  });
 }

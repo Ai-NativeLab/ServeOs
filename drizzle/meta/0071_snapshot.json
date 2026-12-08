@@ -1,5 +1,5 @@
 {
-  "id": "fc37132d-56ff-490f-9329-3a3a527680b4",
+  "id": "4f00e4f5-cfc5-4e29-bc02-da15d501355e",
   "prevId": "dc1b8bf4-618a-4725-a147-03f0999b73a9",
   "version": "7",
   "dialect": "postgresql",
@@ -11982,20 +11982,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": 0
-        },
-        "orders_placed": {
-          "name": "orders_placed",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "orders_completed": {
-          "name": "orders_completed",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         }
       },
       "indexes": {
@@ -12042,6 +12028,38 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.funnel_day_keys": {
+      "name": "funnel_day_keys",
+      "schema": "",
+      "columns": {
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "secret": {
+          "name": "secret",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.funnel_events": {
       "name": "funnel_events",
       "schema": "",
@@ -12073,9 +12091,9 @@
           "primaryKey": false,
           "notNull": true
         },
-        "visitor_id": {
-          "name": "visitor_id",
-          "type": "uuid",
+        "visitor_hash": {
+          "name": "visitor_hash",
+          "type": "text",
           "primaryKey": false,
           "notNull": false
         },
@@ -12132,8 +12150,8 @@
           "method": "btree",
           "with": {}
         },
-        "funnel_events_tenant_visitor_time": {
-          "name": "funnel_events_tenant_visitor_time",
+        "funnel_events_tenant_session": {
+          "name": "funnel_events_tenant_session",
           "columns": [
             {
               "expression": "tenant_id",
@@ -12142,13 +12160,7 @@
               "nulls": "last"
             },
             {
-              "expression": "visitor_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "occurred_at",
+              "expression": "session_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -12158,12 +12170,148 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "funnel_events_one_visit_per_session": {
+          "name": "funnel_events_one_visit_per_session",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "event = 'visit'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
         "funnel_events_tenant_id_tenants_id_fk": {
           "name": "funnel_events_tenant_id_tenants_id_fk",
           "tableFrom": "funnel_events",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.funnel_order_daily": {
+      "name": "funnel_order_daily",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "campaign": {
+          "name": "campaign",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "orders_placed": {
+          "name": "orders_placed",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "orders_completed": {
+          "name": "orders_completed",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "net_revenue": {
+          "name": "net_revenue",
+          "type": "numeric",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'0'"
+        }
+      },
+      "indexes": {
+        "funnel_order_daily_key": {
+          "name": "funnel_order_daily_key",
+          "columns": [
+            {
+              "expression": "tenant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "day",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "source",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "campaign",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "funnel_order_daily_tenant_id_tenants_id_fk": {
+          "name": "funnel_order_daily_tenant_id_tenants_id_fk",
+          "tableFrom": "funnel_order_daily",
           "tableTo": "tenants",
           "columnsFrom": [
             "tenant_id"
@@ -12275,6 +12423,46 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.funnel_rate_buckets": {
+      "name": "funnel_rate_buckets",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_start": {
+          "name": "window_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "count": {
+          "name": "count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "funnel_rate_buckets_key_window_start_pk": {
+          "name": "funnel_rate_buckets_key_window_start_pk",
+          "columns": [
+            "key",
+            "window_start"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.funnel_rollup_state": {
       "name": "funnel_rollup_state",
       "schema": "",
@@ -12289,7 +12477,38 @@
           "name": "rolled_through",
           "type": "date",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "orders_checked_at": {
+          "name": "orders_checked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "failures": {
+          "name": "failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "failing_since": {
+          "name": "failing_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "alerted_at": {
+          "name": "alerted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

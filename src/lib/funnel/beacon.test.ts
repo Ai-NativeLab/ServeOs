@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { beaconForEvent, visitBeacon } from "./beacon";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { beaconForEvent, sendFunnelBeacon, visitBeacon } from "./beacon";
 
 const item = { id: "p-1", name: "Pizza", price: 100, quantity: 2 };
 
@@ -20,5 +20,40 @@ describe("funnel beacon payloads", () => {
       fbclid: "abc", ttclid: null, gclid: null, referrer: "https://m.facebook.com/", landingPath: "/p/pizza", firstSeenAt: 1,
     };
     expect(visitBeacon(a)).toEqual({ e: "visit", s: "facebook", c: "eid" });
+  });
+});
+
+describe("funnel beacon: per product, token-bound, and silent after a decline", () => {
+  it("reports a variant line under its PRODUCT, since funnel steps are per product", () => {
+    const variantLine = { id: "v-1", productId: "p-1", name: "Shirt", price: 50, quantity: 1 };
+    expect(beaconForEvent({ name: "add_to_cart", items: [variantLine], value: 50 })).toEqual({ e: "add_to_cart", p: "p-1" });
+  });
+
+  function browser(opts: { token?: string; cookie?: string }) {
+    const sent: string[] = [];
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", { cookie: opts.cookie ?? "", body: { dataset: opts.token ? { funnelToken: opts.token } : {} } });
+    vi.stubGlobal("navigator", { sendBeacon: (_: string, blob: Blob) => { void blob.text().then((t) => sent.push(t)); return true; } });
+    return sent;
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("carries the page's token, and sends nothing without one", async () => {
+    let sent = browser({ token: "abc.def" });
+    sendFunnelBeacon({ e: "visit", s: "direct" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent.map((b) => JSON.parse(b))).toEqual([{ e: "visit", s: "direct", k: "abc.def" }]);
+    vi.unstubAllGlobals();
+    sent = browser({});
+    sendFunnelBeacon({ e: "visit", s: "direct" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toEqual([]);
+  });
+
+  it("sends nothing once the shopper has declined", async () => {
+    const sent = browser({ token: "abc.def", cookie: "serveos_consent=denied" });
+    sendFunnelBeacon({ e: "visit", s: "direct" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toEqual([]);
   });
 });
