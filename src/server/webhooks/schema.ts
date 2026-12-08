@@ -21,6 +21,15 @@ export const webhookEndpoints = pgTable("webhook_endpoints", {
   status: webhookEndpointStatusEnum("status").notNull().default("active"),
   disabledReason: text("disabled_reason"),
   consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+  /**
+   * Customer contact fields (name, phone, email, delivery address) are
+   * stripped from this endpoint's order payloads unless the owner opted in.
+   */
+  includeCustomerContact: boolean("include_customer_contact").notNull().default(false),
+  /** Set while most recent deliveries are slow (see dispatch.ts): the start of the slow spell. */
+  slowSince: timestamp("slow_since", { withTimezone: true }),
+  /** While slow, the endpoint is not claimed again before this instant. */
+  throttledUntil: timestamp("throttled_until", { withTimezone: true }),
   createdByUserId: uuid("created_by_user_id").references(() => users.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -32,6 +41,8 @@ export const webhookEvents = pgTable("webhook_events", {
   tenantId: uuid("tenant_id").notNull().references(() => tenants.id, { onDelete: "cascade" }),
   type: text("type").notNull(),
   payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  /** Set when the retention sweep emptied `payload` (30 days); such an event is never sent again. */
+  payloadPurgedAt: timestamp("payload_purged_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [index("webhook_events_tenant_created").on(t.tenantId, t.createdAt)]);
 
